@@ -41,7 +41,7 @@ While modifying code, you may include a small, behaviour-preserving simplificati
 ## Post-merge response (only when GitHub confirms a merge)
 
 1. **`Did you know?`** — one beginner-friendly Python concept in plain language with a tiny example (vary topics).
-2. **Model-cost notice** — whether the next slice can use Haiku (low/medium/high effort) or needs a stronger model, with one line of reasoning.
+2. **Model-cost notice** — whether the next slice can use Hydrogen or Neon (low/medium/high effort) or needs a stronger model, with one line of reasoning.
 
 ## Documentation ownership
 
