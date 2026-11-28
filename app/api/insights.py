@@ -14,7 +14,15 @@ import threading
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from app.api.dashboard import _week_reader
 from app.api.dependencies import get_librarian
+from discovery.faded_favorites import (
+    DEFAULT_LIMIT as FADED_DEFAULT_LIMIT,
+    MAX_LIMIT as FADED_MAX_LIMIT,
+    QUIET_DAYS as FADED_QUIET_DAYS,
+    WINDOW_DAYS as FADED_WINDOW_DAYS,
+    FadedFavoritesCache,
+)
 from intelligence.api import INSIGHTS_DEFAULT_LIMIT, INSIGHTS_MAX_LIMIT, build_insights_body, build_taste_body
 from intelligence.insights import (
     accept_card, dismiss_anniversary, dismiss_blind_spot, dismiss_canon, dismiss_gem, dismiss_series,
@@ -47,6 +55,7 @@ _ACTIONS = {
     ANNIVERSARY_KIND: (dismiss_anniversary, restore_anniversary),
 }
 _LOCK = threading.Lock()
+_FADED_FAVORITES = FadedFavoritesCache()
 
 
 class CardKey(BaseModel):
@@ -99,6 +108,27 @@ def insights_taste(librarian=Depends(get_librarian)):
             db.close()
     except Exception:
         raise HTTPException(status_code=502, detail="Could not read taste profiles.")
+
+
+def _owned_view(librarian):
+    from app.api.search import owned_view  # pylint: disable=import-outside-toplevel
+    return owned_view(librarian)
+
+
+@router.get("/api/insights/faded-favorites")
+def insights_faded_favorites(limit: int = FADED_DEFAULT_LIMIT, librarian=Depends(get_librarian)):
+    """True time-windowed heavy-rotation albums gone quiet (MacHome Slice 7)."""
+    if not 1 <= limit <= FADED_MAX_LIMIT:
+        raise HTTPException(status_code=400, detail=f"limit must be between 1 and {FADED_MAX_LIMIT}")
+    view = _owned_view(librarian)
+    if view.data is None:
+        return {
+            "items": [],
+            "source": "library_unavailable",
+            "window_days": FADED_WINDOW_DAYS,
+            "quiet_days": FADED_QUIET_DAYS,
+        }
+    return _FADED_FAVORITES.response(_week_reader(librarian), view.data.albums, limit=limit)
 
 
 def _change(librarian, kind, action):
