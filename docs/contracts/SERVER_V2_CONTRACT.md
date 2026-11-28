@@ -140,6 +140,14 @@ Served by `app/api/insight_lens_status.py`; logic in `intelligence/insights/refr
 - The lens refresh loop (`app/services/insights_refresh.py`) runs two jobs, `insights_forgotten_gems` and `insights_provider_lenses`. The status reads both and answers one result: `status` (newest run of either job, the highest run id), `last_good` (newest succeeded run of either job), `running` (true while either job has a running run), `min_interval` (the loop cadence, `CHECK_SECONDS`, 21600 seconds) and `retry_after` (seconds until the loop is next due: `last_good.finished_at` plus `min_interval`, minus now, clamped at 0; 0 when no run has succeeded yet). The loop has no minimum-interval guard of its own; `retry_after` is an estimate of the next tick, and it does not know whether a lens is switched on.
 - Same shape as `GET /api/insights/taste/refresh/status`. The client writes "Refreshed 2 hours ago · next in 4 hours" from `last_good.finished_at` and `retry_after`. Read-only: it reads `job_runs` only, makes no provider call and starts no job. A store read failure is `502`.
 
+## GET /api/insights/faded-favorites (MacHome Slice 7)
+
+Served by `app/api/insights.py`; logic in `discovery/faded_favorites.py` (D-016: nothing added to `navidrome_server.py`). Fixture: `intelligence/contract-fixtures/insights_faded_favorites.json`.
+
+- Query: `limit` (1 to 20, default 4, else `400`).
+- Matches the owner's ListenBrainz listens over the last 120 days against owned Navidrome albums (`owned_view`), selecting albums with at least 5 plays between 120 and 21 days ago and 0 plays in the last 21 days, ranked by play count descending, oldest `last_played` first. Listens are cached in memory for 600 seconds.
+- Body: `items` (`album_id`, `artist`, `album`, `year`, `plays`, `peak_month`, `peak_month_plays`, `last_played` UTC ISO-8601, `days_quiet`), `source` (`listenbrainz`, `none`, `unavailable`, or `library_unavailable`), `window_days` (120), and `quiet_days` (21). When `source` is not `listenbrainz` or `items` is empty, clients fall back to Navidrome's lifetime `playCount` and `played` heuristic.
+
 ## GET /api/knowledge/{album,person,label,work,recording-works} (Phase 4)
 
 Served by `app/api/knowledge.py` (D-016: nothing added to `navidrome_server.py`). Every body is built by `KnowledgeReader` (`album_dossier`, `person_page`, `label_page`, `work_page`, `works_of_recording`) from `intelligence.sqlite3`; no provider traffic, no writes, no ownership flags. The page shapes are those the reader returns, with provenance on every credit and a `coverage` field (`pending`, `loaded`, `no_relationships_in_slice`) instead of a silent empty list.
