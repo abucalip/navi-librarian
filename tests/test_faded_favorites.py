@@ -150,7 +150,7 @@ class FadedFavoritesRouteTests(unittest.TestCase):
     def test_contract_fixture_has_expected_keys(self):
         """Contract fixture matches the documented response shape."""
         root = Path(__file__).resolve().parents[1]
-        fixture = root / "intelligence" / "contract-fixtures" / "insights_faded_favorites.json"
+        fixture = root / "tests" / "fixtures" / "insights_faded_favorites.json"
         data = json.loads(fixture.read_text(encoding="utf-8"))
         self.assertIn("items", data)
         self.assertEqual(data["source"], "listenbrainz")

@@ -142,7 +142,7 @@ Served by `app/api/insight_lens_status.py`; logic in `intelligence/insights/refr
 
 ## GET /api/insights/faded-favorites (MacHome Slice 7)
 
-Served by `app/api/insights.py`; logic in `discovery/faded_favorites.py` (D-016: nothing added to `navidrome_server.py`). Fixture: `intelligence/contract-fixtures/insights_faded_favorites.json`.
+Served by `app/api/insights.py`; logic in `discovery/faded_favorites.py` (D-016: nothing added to `navidrome_server.py`). Fixture: `tests/fixtures/insights_faded_favorites.json`.
 
 - Query: `limit` (1 to 20, default 4, else `400`).
 - Matches the owner's ListenBrainz listens over the last 120 days against owned Navidrome albums (`owned_view`), selecting albums with at least 5 plays between 120 and 21 days ago and 0 plays in the last 21 days, ranked by play count descending, oldest `last_played` first. Listens are cached in memory for 600 seconds.
