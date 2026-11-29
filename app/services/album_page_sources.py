@@ -34,7 +34,6 @@ from app.services import album_links, album_reviews, album_wikipedia, negative_m
 from app.services.apple_description import parse_editorial_notes
 from app.services.deezer_album_details import shape_album_match
 from app.services.deezer_album_matching import exact_album_matches, exact_album_release_year
-from app.services.deezer_artwork import pick_artist, select_artist_artwork
 from app.services.deezer_tracklist import shape_tracklist
 from app.services.layered_cache import Loaded
 from integrations.musicbrainz import album_year as mb_year
@@ -471,20 +470,10 @@ def has_artwork(stored) -> bool:
 
 
 def load_artist_image(get, name) -> Loaded:
-    """A larger Deezer photo of the matched artist, as a `Loaded`; a provider failure is marked retryable, not kept."""
-    result = {"artwork_url": None, "image_kind": "artist", "source": "Deezer"}
-    try:
-        response = get("https://api.deezer.com/search/artist?" + urlencode({"q": name, "limit": 8}))
-        response.raise_for_status()
-        artists = response.json().get("data") or []
-        match = select_artist_artwork(artists, name)
-        if match is not None:
-            # The larger photo of the artist that was matched, not of another artist with the same name.
-            photo = (pick_artist(artists, name) or {}).get("picture_xl")
-            result = {**match, "artwork_url": (photo or match["artwork_url"]).replace("http://", "https://", 1)}
-    except Exception:
-        return Loaded({**result, "retryable": True})
-    return Loaded(result, memory_ttl=ARTWORK_CACHE_TTL, persist=bool(result.get("artwork_url")))
+    """Resolve an artist photo (Deezer -> Apple Music -> Wikipedia); provider failure is marked retryable."""
+    from app.services import artist_photo_sources
+
+    return artist_photo_sources.load_artist_image(get, name)
 
 
 def prefetch_artist_image(read, write, get, name) -> dict:
