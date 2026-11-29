@@ -1,0 +1,118 @@
+{
+  "payload": {
+    "releases": [
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 1",
+        "release_date": "2026-11-20",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000001",
+        "release_mbid": "00000000-0000-4000-8000-000000000101",
+        "release_group_primary_type": "Album",
+        "release_group_secondary_type": null,
+        "caa_id": 123,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 2",
+        "release_date": "2026-11",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000002",
+        "release_mbid": "00000000-0000-4000-8000-000000000102",
+        "release_group_primary_type": "EP",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 3",
+        "release_date": "2027",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000003",
+        "release_mbid": "00000000-0000-4000-8000-000000000103",
+        "release_group_primary_type": "Single",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 1",
+        "release_date": "2026-11-21",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000001",
+        "release_mbid": "00000000-0000-4000-8000-000000000101",
+        "release_group_primary_type": "Album",
+        "release_group_secondary_type": null,
+        "caa_id": 123,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 4",
+        "release_date": "2026-12-05",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000004",
+        "release_mbid": "00000000-0000-4000-8000-000000000104",
+        "release_group_primary_type": "Album",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 5",
+        "release_date": "2026-02-30",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000005",
+        "release_mbid": "00000000-0000-4000-8000-000000000105",
+        "release_group_primary_type": "Album",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 6",
+        "release_date": "2026",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000006",
+        "release_mbid": "00000000-0000-4000-8000-000000000106",
+        "release_group_primary_type": "Broadcast",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      },
+      {
+        "artist_credit_name": "Fixture Artist",
+        "artist_mbids": [
+          "00000000-0000-4000-8000-000000000099"
+        ],
+        "release_name": "Fixture Release 7",
+        "release_date": "",
+        "release_group_mbid": "00000000-0000-4000-8000-000000000007",
+        "release_mbid": "00000000-0000-4000-8000-000000000107",
+        "release_group_primary_type": "Album",
+        "release_group_secondary_type": null,
+        "caa_id": null,
+        "caa_release_mbid": null
+      }
+    ]
+  }
+}

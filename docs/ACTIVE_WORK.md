@@ -41,6 +41,10 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 
 - Artist Radio/Discovery Mix previews, private saves and discovery downloads: [`contract`](contracts/RADIO_MIX_ACTIONS_CONTRACT.md). Isolated browser checks pending: browser host unavailable in the implementation session.
 
+## 2v. LB-22 personal Fresh Releases — implemented, pending review
+
+- Bounded six-hour cached personal reader and aggregate comparison CLI; sanitized comparison captured. Live overlap comparison remains open; Discover API follows in LB-23 ([plan](plans/LB.md#fresh-releases-1)).
+
 ## 2n. Simplification candidates
 
 One line each: file, simplification, why deferred. Remove when done.

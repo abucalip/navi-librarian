@@ -1,0 +1,26 @@
+{
+  "list": "new_releases",
+  "items": [
+    {
+      "artist": "Fixture Artist",
+      "album": "Fixture Release 1",
+      "mbid": "00000000-0000-4000-8000-000000000001",
+      "primary_type": "Album",
+      "first_release_date": "2026-11-20"
+    },
+    {
+      "artist": "Fixture Artist",
+      "album": "Fixture Release 8",
+      "mbid": "00000000-0000-4000-8000-000000000008",
+      "primary_type": "Album",
+      "first_release_date": "2025"
+    },
+    {
+      "artist": "Fixture Artist",
+      "album": "Fixture Release 8",
+      "mbid": "00000000-0000-4000-8000-000000000008",
+      "primary_type": "Album",
+      "first_release_date": "2025-06"
+    }
+  ]
+}
