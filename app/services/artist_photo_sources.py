@@ -185,6 +185,30 @@ def lookup_deezer_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, b
         return None, False
 
 
+_APPLE_PHOTO_TIMEOUT = 4.0
+
+
+def _pick_apple_artist_id(results: list[dict[str, Any]], artist: str) -> int | None:
+    """Pick the primary Apple Music artist ID from iTunes Search results (ordered by relevance)."""
+    cleaned_key = str(artist or "").strip().casefold()
+    wanted = apple_artist_bio.normalize_artist_name(artist)
+    if not wanted:
+        return None
+    normalized_fallback: int | None = None
+    for item in results:
+        if not isinstance(item, dict) or item.get("wrapperType") != "artist":
+            continue
+        raw_id = str(item.get("artistId", ""))
+        if not raw_id.isdigit():
+            continue
+        item_name = str(item.get("artistName") or "").strip()
+        if item_name.casefold() == cleaned_key:
+            return int(raw_id)
+        if normalized_fallback is None and apple_artist_bio.normalize_artist_name(item_name) == wanted:
+            normalized_fallback = int(raw_id)
+    return normalized_fallback
+
+
 def lookup_apple_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bool]:
     """Look up an artist photo on Apple Music. Returns ``(result_or_none, answered)``."""
     cleaned = str(name or "").strip()
@@ -200,14 +224,14 @@ def lookup_apple_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bo
                 "country": "us",
                 "limit": 10,
             },
-            timeout=apple_artist_bio.APPLE_TIMEOUT,
+            timeout=_APPLE_PHOTO_TIMEOUT,
         )
         search_response.raise_for_status()
         results = search_response.json().get("results") or []
     except Exception:
         return None, False
 
-    artist_id = apple_artist_bio._exact_artist_id(results, cleaned)
+    artist_id = _pick_apple_artist_id(results, cleaned)
     if artist_id is None:
         return None, True
 
@@ -216,7 +240,7 @@ def lookup_apple_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bo
             apple_artist_bio.APPLE_PAGE_URL.format(country="us", artist_id=artist_id),
             headers=apple_artist_bio.APPLE_HEADERS,
             follow_redirects=True,
-            timeout=apple_artist_bio.APPLE_TIMEOUT,
+            timeout=_APPLE_PHOTO_TIMEOUT,
         )
         page_response.raise_for_status()
     except Exception:
@@ -259,6 +283,64 @@ def parse_wikipedia_artist_photo(
     return None
 
 
+def _pick_music_wikidata_entity(entities: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+    """Return the best music-related Wikidata search entity for ``name``."""
+    key = str(name or "").casefold()
+    music_entities = [
+        item
+        for item in entities
+        if isinstance(item, dict)
+        and item.get("id")
+        and artist_bio._ARTIST_DESCRIPTION_RE.search(str(item.get("description") or ""))
+    ]
+    if not music_entities:
+        return None
+    music_entities.sort(
+        key=lambda item: (
+            str(item.get("label") or "").casefold() != key,
+            str(item.get("label") or "").casefold() != key.replace("the ", "", 1),
+        )
+    )
+    return music_entities[0]
+
+
+def _fetch_enwiki_title(get, qid: str) -> str | None:
+    """Resolve a Wikidata QID to its English Wikipedia page title via ``wbgetentities``."""
+    try:
+        response = get(
+            _WIKIDATA_API_URL,
+            params={
+                "action": "wbgetentities",
+                "ids": qid,
+                "props": "sitelinks",
+                "sitefilter": "enwiki",
+                "format": "json",
+            },
+            headers=_WIKIPEDIA_HEADERS,
+            timeout=3.0,
+        )
+        response.raise_for_status()
+        entity = (response.json().get("entities") or {}).get(qid) or {}
+        title = ((entity.get("sitelinks") or {}).get("enwiki") or {}).get("title")
+        return str(title).strip() if isinstance(title, str) and title.strip() else None
+    except Exception:
+        return None
+
+
+def _fetch_wikipedia_summary(get, title: str) -> tuple[dict[str, Any], bool]:
+    """Fetch a Wikipedia REST page summary. Returns ``(summary_dict, answered)``."""
+    summary_url = _WIKIPEDIA_SUMMARY_URL + quote(title.replace(" ", "_"), safe="")
+    try:
+        response = get(summary_url, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
+        if response.status_code == 200:
+            return response.json(), True
+        if response.status_code == 404:
+            return {}, True
+    except Exception:
+        pass
+    return {}, False
+
+
 def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bool]:
     """Look up an artist photo on Wikipedia (verified via Wikidata). Returns ``(result_or_none, answered)``."""
     cleaned = str(name or "").strip()
@@ -272,31 +354,41 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
         "format": "json",
         "limit": 10,
     }
-    summary_url = _WIKIPEDIA_SUMMARY_URL + quote(cleaned.replace(" ", "_"), safe="")
-    entities: list[dict[str, Any]] = []
-    summary: dict[str, Any] = {}
-    search_ok = False
-    summary_ok = False
-    try:
-        search_response = get(_WIKIDATA_API_URL, params=params, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
-        search_response.raise_for_status()
-        entities = search_response.json().get("search") or []
-        search_ok = True
-    except Exception:
-        pass
-    try:
-        summary_response = get(summary_url, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
-        if summary_response.status_code == 200:
-            summary = summary_response.json()
-            summary_ok = True
-        elif summary_response.status_code == 404:
-            summary_ok = True
-    except Exception:
-        pass
+
+    def _search_wikidata() -> tuple[list[dict[str, Any]], bool]:
+        try:
+            search_response = get(_WIKIDATA_API_URL, params=params, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
+            search_response.raise_for_status()
+            return search_response.json().get("search") or [], True
+        except Exception:
+            return [], False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        search_future = pool.submit(_search_wikidata)
+        summary_future = pool.submit(_fetch_wikipedia_summary, get, cleaned)
+        entities, search_ok = search_future.result()
+        summary, summary_ok = summary_future.result()
 
     if not search_ok and not summary_ok:
         return None, False
-    return parse_wikipedia_artist_photo(summary, entities, cleaned), True
+
+    direct = parse_wikipedia_artist_photo(summary, entities, cleaned)
+    if direct is not None:
+        return direct, True
+
+    # Direct title may be a disambiguation page or non-music namesake (e.g. "Queen" -> "Queen (band)").
+    best_entity = _pick_music_wikidata_entity(entities, cleaned)
+    if best_entity is not None:
+        qid = str(best_entity.get("id") or "")
+        if qid and qid != str(summary.get("wikibase_item") or ""):
+            enwiki_title = _fetch_enwiki_title(get, qid)
+            if enwiki_title and enwiki_title.casefold() != cleaned.casefold():
+                disambiguated_summary, _ = _fetch_wikipedia_summary(get, enwiki_title)
+                photo = parse_wikipedia_artist_photo(disambiguated_summary, entities, cleaned)
+                if photo is not None:
+                    return photo, True
+
+    return None, True
 
 
 def load_artist_image(get, name: str) -> Loaded:
