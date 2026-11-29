@@ -146,6 +146,50 @@ class CapabilitiesTests(ApiTestCase):
         self.assertEqual(body["graph_coverage"], "partial")
         self.assertEqual(build_capabilities(self.db, ServerFacts(graph_coverage="huge"))["graph_coverage"], "none")
 
+    def test_graph_coverage_is_measured_from_store_when_not_overridden(self):
+        self.assertEqual(build_capabilities(self.db)["graph_coverage"], "none")
+
+        # Slice populated with no owned artists yet -> partial.
+        generations.bump_data_version(self.db, "musicbrainz_slice")
+        self.assertEqual(build_capabilities(self.db)["graph_coverage"], "partial")
+
+        # Add three owned artists and one label; cover 1 of 3 (< 50%) -> partial.
+        cur = self.db.execute(
+            "INSERT INTO entities (type, canonical_name, owned) VALUES ('artist', 'Artist A', 1)"
+        )
+        artist_a = cur.lastrowid
+        cur = self.db.execute(
+            "INSERT INTO entities (type, canonical_name, owned) VALUES ('artist', 'Artist B', 1)"
+        )
+        artist_b = cur.lastrowid
+        self.db.execute(
+            "INSERT INTO entities (type, canonical_name, owned) VALUES ('group', 'Band C', 1)"
+        )
+        cur = self.db.execute(
+            "INSERT INTO entities (type, canonical_name, owned) VALUES ('label', 'Label X', 0)"
+        )
+        label_x = cur.lastrowid
+        self.db.execute(
+            """
+            INSERT INTO edges (from_id, to_id, relation, evidence_class, match_quality, source)
+            VALUES (?, ?, 'released_on', 'source_explicit', 'exact_mbid', 'musicbrainz_dump')
+            """,
+            (artist_a, label_x),
+        )
+        self.db.commit()
+        self.assertEqual(build_capabilities(self.db)["graph_coverage"], "partial")
+
+        # Cover 2 of 3 (>= 50%) via musicbrainz_api -> broad.
+        self.db.execute(
+            """
+            INSERT INTO edges (from_id, to_id, relation, evidence_class, match_quality, source)
+            VALUES (?, ?, 'released_on', 'source_explicit', 'exact_mbid', 'musicbrainz_api')
+            """,
+            (artist_b, label_x),
+        )
+        self.db.commit()
+        self.assertEqual(build_capabilities(self.db)["graph_coverage"], "broad")
+
     def test_body_exposes_no_file_paths_or_secrets(self):
         # The feature name "paths" is a route concept, not a file path: only separators are refused.
         text = str(build_capabilities(self.db)).lower()
