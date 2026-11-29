@@ -1,0 +1,35 @@
+{
+  "as_of": "2026-11-29",
+  "identity": "release_group_mbid",
+  "musicbrainz": {
+    "date_precision": {
+      "day": 1,
+      "month": 1,
+      "unknown": 0,
+      "year": 1
+    },
+    "ineligible_rows": 0,
+    "source_rows": 3,
+    "unique_eligible": 2
+  },
+  "musicbrainz_only": 1,
+  "overlap": 1,
+  "personal": {
+    "date_precision": {
+      "day": 3,
+      "month": 1,
+      "unknown": 2,
+      "year": 2
+    },
+    "definitely_upcoming": 2,
+    "ineligible_rows": 3,
+    "source_rows": 8,
+    "types": {
+      "Album": 2,
+      "EP": 1,
+      "Single": 1
+    },
+    "unique_eligible": 4
+  },
+  "personal_only": 3
+}

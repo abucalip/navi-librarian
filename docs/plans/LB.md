@@ -161,11 +161,13 @@ LB-06's shared route contract and fixtures are in [Playlist Inbox API](../contra
 
 | Slice | Depends on | PR scope and acceptance |
 | --- | --- | --- |
-| LB-22 · Fetch and compare personal releases | — | Add bounded, cached ListenBrainz personal `fresh_releases` read (`past=true&future=true`). Capture aggregate comparison of overlap, unique eligible entries, and date precision against the existing MusicBrainz `New Releases` list (no global feed per D4). |
+| LB-22 · Fetch and compare personal releases (implemented, pending review) | — | Add bounded, cached ListenBrainz personal `fresh_releases` read (`past=true&future=true`). Capture aggregate comparison of overlap, unique eligible entries, and date precision against the existing MusicBrainz `New Releases` list (no global feed per D4). |
 | LB-23 · Serve personal and upcoming releases | LB-22 | Add Discover read model with `release_group_mbid` deduplication, date precision, `OwnedData.albums` ownership join, `Owned`/`Out now`/`Upcoming` labels, and album/EP/single filters. Verify local date boundaries and graceful fallback when ListenBrainz is unconfigured or unavailable. |
 | LB-24 · Web Fresh Releases | LB-23 | Add personal and upcoming views to Web New Releases. Verify type filters, ownership, upcoming browse-only state, and album navigation. |
 | LB-25 · Android Fresh Releases | LB-23 | Add personal and upcoming views and filters to Android Discover. Verify upcoming and owned entries open the right destination. |
 | LB-26 · macOS Fresh Releases | LB-23 | Add personal and upcoming views and filters to macOS Discover. Verify upcoming and owned entries open the right destination. |
+
+**LB-22 comparison:** `scripts/compare_fresh_releases.py --personal <LB.json> --musicbrainz <New Releases.json> [--today YYYY-MM-DD]` emits aggregate counts only. `--fetch-personal --cache <cache.json>` instead uses `LISTENBRAINZ_USERNAME`/`LISTENBRAINZ_TOKEN`. Eligibility requires ID, artist/title, Album/EP/Single and a valid date; overlap deduplicates by release-group ID. The 30-day personal and 730-day MusicBrainz scopes differ. Fixture evidence: `tests/fixtures/fresh_releases_comparison_report.json`; live comparison remains open (provider access unavailable).
 
 ### Discair-generated local mixes
 
