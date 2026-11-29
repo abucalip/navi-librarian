@@ -147,6 +147,81 @@ class ArtistPhotoSourcesTests(unittest.TestCase):
         options = artist_photo_sources.load_artist_image_options(fake_get, "Burial")
         self.assertEqual([item["source"] for item in options], ["Deezer", "Apple Music", "Wikipedia"])
 
+    def test_apple_photo_picks_primary_exact_match_when_namesakes_exist(self):
+        requested_urls = []
+
+        def fake_get(url, **kwargs):
+            requested_urls.append(url)
+            if "itunes.apple.com" in url:
+                return _FakeResponse(
+                    json_data={
+                        "results": [
+                            {"wrapperType": "artist", "artistName": "Radiohead", "artistId": 657515},
+                            {"wrapperType": "artist", "artistName": "Radio Head", "artistId": 1104137377},
+                        ]
+                    }
+                )
+            if "music.apple.com/us/artist/x/657515" in url:
+                return _FakeResponse(
+                    text='<meta property="og:image" content="https://is1-ssl.mzstatic.com/image/thumb/radiohead.jpg">'
+                )
+            return _FakeResponse(status_code=404)
+
+        result, answered = artist_photo_sources.lookup_apple_artist_photo(fake_get, "Radiohead")
+        self.assertTrue(answered)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["source"], "Apple Music")
+        self.assertEqual(result["artwork_url"], "https://is1-ssl.mzstatic.com/image/thumb/radiohead.jpg")
+        self.assertTrue(any("657515" in u for u in requested_urls))
+
+    def test_wikipedia_photo_resolves_disambiguated_enwiki_sitelink(self):
+        def fake_get(url, **kwargs):
+            params = kwargs.get("params") or {}
+            if "wikidata.org" in url and params.get("action") == "wbsearchentities":
+                return _FakeResponse(
+                    json_data={
+                        "search": [
+                            {"id": "Q16511993", "label": "Queen", "description": "female monarch"},
+                            {"id": "Q15862", "label": "Queen", "description": "British rock band"},
+                        ]
+                    }
+                )
+            if "wikidata.org" in url and params.get("action") == "wbgetentities":
+                return _FakeResponse(
+                    json_data={
+                        "entities": {
+                            "Q15862": {
+                                "sitelinks": {"enwiki": {"title": "Queen (band)"}},
+                            }
+                        }
+                    }
+                )
+            if url.endswith("/Queen"):
+                return _FakeResponse(
+                    json_data={
+                        "title": "Queen",
+                        "type": "disambiguation",
+                        "wikibase_item": "Q16511993",
+                        "extract": "Queen may refer to...",
+                    }
+                )
+            if url.endswith("/Queen_%28band%29"):
+                return _FakeResponse(
+                    json_data={
+                        "title": "Queen (band)",
+                        "wikibase_item": "Q15862",
+                        "extract": "Queen are a British rock band formed in London in 1970.",
+                        "originalimage": {"source": "https://upload.wikimedia.org/queen_band.jpg"},
+                    }
+                )
+            return _FakeResponse(status_code=404)
+
+        result, answered = artist_photo_sources.lookup_wikipedia_artist_photo(fake_get, "Queen")
+        self.assertTrue(answered)
+        self.assertIsNotNone(result)
+        self.assertEqual(result["source"], "Wikipedia")
+        self.assertEqual(result["artwork_url"], "https://upload.wikimedia.org/queen_band.jpg")
+
 
 class ArtistPhotoChoiceRouteTests(unittest.TestCase):
     def setUp(self):
