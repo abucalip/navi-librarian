@@ -6233,31 +6233,54 @@ async function openArtistPhotoPicker(name, frame, seq) {
   const dialog = document.createElement('dialog');
   dialog.id = 'artistPhotoPickerDialog';
   dialog.style.cssText = 'max-width:520px;width:92vw;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:18px;background:var(--surface,#18181c);color:var(--text,#f4f4f6);';
-  dialog.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
-      <h3 style="margin:0;font-size:18px;">Choose an artist photo</h3>
-      <button type="button" data-close style="background:none;border:none;color:inherit;font-size:18px;cursor:pointer;" aria-label="Close">&times;</button>
-    </div>
-    <p style="margin:0 0 12px;font-size:13px;opacity:0.75;">The photo you pick is used on every screen.</p>
-    <div data-options style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px;min-height:96px;margin-bottom:14px;">
-      <span style="font-size:13px;opacity:0.7;">Loading photos…</span>
-    </div>
-    <div data-error style="color:#f87171;font-size:13px;margin-bottom:10px;" hidden></div>
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-      <button type="button" data-auto disabled style="padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:inherit;cursor:pointer;">Use automatic photo</button>
-      <button type="button" data-done style="padding:6px 14px;border-radius:8px;border:none;background:var(--accent,#7c6ef6);color:#fff;cursor:pointer;">Done</button>
-    </div>
-  `;
+
+  const header = document.createElement('div');
+  header.style.cssText = 'display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;';
+  const title = document.createElement('h3');
+  title.textContent = 'Choose an artist photo';
+  title.style.cssText = 'margin:0;font-size:18px;';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = '\u00d7';
+  closeBtn.setAttribute('aria-label', 'Close');
+  closeBtn.style.cssText = 'background:none;border:none;color:inherit;font-size:18px;cursor:pointer;';
+  header.append(title, closeBtn);
+
+  const subtitle = document.createElement('p');
+  subtitle.textContent = 'The photo you pick is used on every screen.';
+  subtitle.style.cssText = 'margin:0 0 12px;font-size:13px;opacity:0.75;';
+
+  const optionsEl = document.createElement('div');
+  optionsEl.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px;min-height:96px;margin-bottom:14px;';
+  const loadingMsg = document.createElement('span');
+  loadingMsg.textContent = 'Loading photos\u2026';
+  loadingMsg.style.cssText = 'font-size:13px;opacity:0.7;';
+  optionsEl.append(loadingMsg);
+
+  const errorEl = document.createElement('div');
+  errorEl.style.cssText = 'color:#f87171;font-size:13px;margin-bottom:10px;';
+  errorEl.hidden = true;
+
+  const footer = document.createElement('div');
+  footer.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;';
+  const autoBtn = document.createElement('button');
+  autoBtn.type = 'button';
+  autoBtn.disabled = true;
+  autoBtn.textContent = 'Use automatic photo';
+  autoBtn.style.cssText = 'padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:inherit;cursor:pointer;';
+  const doneBtn = document.createElement('button');
+  doneBtn.type = 'button';
+  doneBtn.textContent = 'Done';
+  doneBtn.style.cssText = 'padding:6px 14px;border-radius:8px;border:none;background:var(--accent,#7c6ef6);color:#fff;cursor:pointer;';
+  footer.append(autoBtn, doneBtn);
+
+  dialog.append(header, subtitle, optionsEl, errorEl, footer);
   const close = () => { dialog.close(); dialog.remove(); };
-  dialog.querySelector('[data-close]').addEventListener('click', close);
-  dialog.querySelector('[data-done]').addEventListener('click', close);
+  closeBtn.addEventListener('click', close);
+  doneBtn.addEventListener('click', close);
   dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
   document.body.append(dialog);
   dialog.showModal();
-
-  const optionsEl = dialog.querySelector('[data-options]');
-  const errorEl = dialog.querySelector('[data-error]');
-  const autoBtn = dialog.querySelector('[data-auto]');
 
   try {
     const res = await fetch('/api/artist-image/options?' + new URLSearchParams({name}), {credentials: 'same-origin'});
@@ -6268,17 +6291,24 @@ async function openArtistPhotoPicker(name, frame, seq) {
     const options = Array.isArray(data.options) ? data.options : [];
     optionsEl.replaceChildren();
     if (!options.length) {
-      optionsEl.innerHTML = '<span style="font-size:13px;opacity:0.7;">No artist photos found from Deezer, Apple Music, or Wikipedia.</span>';
+      const emptyMsg = document.createElement('span');
+      emptyMsg.textContent = 'No artist photos found from Deezer, Apple Music, or Wikipedia.';
+      emptyMsg.style.cssText = 'font-size:13px;opacity:0.7;';
+      optionsEl.append(emptyMsg);
     } else {
       for (const opt of options) {
         const card = document.createElement('button');
         card.type = 'button';
         const isSelected = chosenUrl === opt.artwork_url;
-        card.style.cssText = `display:flex;flex-direction:column;gap:4px;padding:0;border:none;background:none;color:inherit;cursor:pointer;text-align:left;`;
-        card.innerHTML = `
-          <img src="${opt.artwork_url}" alt="${opt.source}" style="width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;border:${isSelected ? '3px solid var(--accent,#7c6ef6)' : '1px solid rgba(255,255,255,0.12)'};background:rgba(255,255,255,0.06);" />
-          <span style="font-size:12px;opacity:0.85;">${opt.source}${isSelected ? ' · Current' : ''}</span>
-        `;
+        card.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding:0;border:none;background:none;color:inherit;cursor:pointer;text-align:left;';
+        const thumb = document.createElement('img');
+        thumb.src = opt.artwork_url;
+        thumb.alt = opt.source || '';
+        thumb.style.cssText = `width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;border:${isSelected ? '3px solid var(--accent,#7c6ef6)' : '1px solid rgba(255,255,255,0.12)'};background:rgba(255,255,255,0.06);`;
+        const caption = document.createElement('span');
+        caption.textContent = opt.source + (isSelected ? ' \u00b7 Current' : '');
+        caption.style.cssText = 'font-size:12px;opacity:0.85;';
+        card.append(thumb, caption);
         card.addEventListener('click', async () => {
           errorEl.hidden = true;
           try {
@@ -6318,7 +6348,10 @@ async function openArtistPhotoPicker(name, frame, seq) {
       }
     });
   } catch (_) {
-    optionsEl.innerHTML = '<span style="font-size:13px;color:#f87171;">Could not load artist photo options.</span>';
+    const errMsg = document.createElement('span');
+    errMsg.textContent = 'Could not load artist photo options.';
+    errMsg.style.cssText = 'font-size:13px;color:#f87171;';
+    optionsEl.replaceChildren(errMsg);
   }
 }
 

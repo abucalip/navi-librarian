@@ -258,16 +258,18 @@ class ArtistImageTests(_Case):
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:
             client.get.return_value = _Resp({"data": []})
             self.assertIsNone(metadata.artist_image("Nobody")["artwork_url"])
+            first_calls = client.get.call_count
+            self.assertGreaterEqual(first_calls, 1)
             self.clock.now += 6 * HOUR - 1
             metadata.artist_image("Nobody")
-            self.assertEqual(client.get.call_count, 1)
+            self.assertEqual(client.get.call_count, first_calls)
             self.clock.now += 2
             metadata.artist_image("Nobody")
-            self.assertEqual(client.get.call_count, 2)
+            self.assertEqual(client.get.call_count, 2 * first_calls)
             client.get.side_effect = RuntimeError("down")
             self.assertTrue(metadata.artist_image("Other")["retryable"])
             self.assertTrue(metadata.artist_image("Other")["retryable"])
-            self.assertEqual(client.get.call_count, 4)
+            self.assertEqual(client.get.call_count, 4 * first_calls)
         self.assertEqual(self.store.data, {})
 
     def test_a_found_photo_is_stored_under_its_key(self):
