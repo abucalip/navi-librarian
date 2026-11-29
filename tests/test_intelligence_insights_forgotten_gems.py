@@ -21,7 +21,7 @@ class GemsTests(unittest.TestCase):
         self.assertEqual((result.gems, result.empty_reason), ((), "sparse_history"))
 
     def test_recent_plays_are_never_gems(self):
-        result = find_forgotten_gems([rec("a", days=10), rec("b", days=179), rec("c", days=800), rec("d", days=900)], cfg())
+        result = find_forgotten_gems([rec("a", days=10), rec("b", days=59), rec("c", days=800), rec("d", days=900)], cfg())
         self.assertEqual(sorted(g.record.key for g in result.gems), ["c", "d"])
         self.assertNotIn("a", [g.record.key for g in result.gems])
         self.assertNotIn("b", [g.record.key for g in result.gems])

@@ -48,10 +48,10 @@ class GemsConfig:
     w_star: float = 0.25
     w_rating: float = 0.15
     plays_cap: int = 50
-    min_plays: int = 5
-    min_dormant_days: float = 180.0
+    min_plays: int = 3
+    min_dormant_days: float = 60.0
     full_dormant_days: float = 730.0
-    min_records_with_history: int = 20   # records with plays/star/rating before any list is stated
+    min_records_with_history: int = 5   # records with plays/star/rating before any list is stated
     limit: int = 20
 
 

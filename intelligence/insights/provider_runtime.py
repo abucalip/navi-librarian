@@ -186,11 +186,18 @@ def _docs(db: sqlite3.Connection, kind: str, mbid: str):
     return entry[1] if entry else None
 
 
+def _ready_artists(db: sqlite3.Connection, artists: Iterable[tuple[str, str]]) -> list[tuple[str, str]]:
+    """Owned artists that have been browsed and have all three provider documents cached."""
+    return [
+        (mbid, name) for mbid, name in artists
+        if all(cache.get(db, kind, mbid) is not None for kind in ("browse", "studio", "lb", "life"))
+    ]
+
+
 def compute_and_save(db: sqlite3.Connection, today: date, now: float) -> dict[str, int]:
-    """Recompute the three lenses from cached documents and save them."""
+    """Recompute the three lenses from cached documents for all ready artists and save them."""
     owned = owned_group_mbids(db)
-    artists = owned_artists(db)
-    names = {m.lower(): n for m, n in artists}
+    artists = _ready_artists(db, owned_artists(db))
     top_genres, artist_genres = _library_taste(db)
 
     sets, world, dated_albums, dated_artists = [], [], [], []
@@ -213,7 +220,7 @@ def compute_and_save(db: sqlite3.Connection, today: date, now: float) -> dict[st
 
     spots = find_blind_spots(sets, owned, BlindSpotsConfig(), dismissed_set_keys(db))
     canon = find_hidden_canon(world, owned, top_genres, dismissed=dismissed_canon_keys(db))
-    ann = find_anniversaries(dated_albums, dated_artists, today, AnniversaryConfig(window_days=30),
+    ann = find_anniversaries(dated_albums, dated_artists, today, AnniversaryConfig(milestone_every=1, window_days=30),
                              dismissed_anniversary_keys(db))
     return {
         "blind_spot": save_blind_spots(db, spots, now=now),
@@ -289,57 +296,58 @@ def refresh_provider_lenses(
         fetchers = build_set_fetchers(counting, headers=headers, sleep=sleep, lane=lane)
         artists = owned_artists(db)
         spent = False
-        # 2. ownership: browse artists whose releases are not yet linked or whose marker is stale
+        # 2 & 3. artist-by-artist: browse + fetch documents per artist so cards appear incrementally
+        # instead of waiting for every artist in the library to be browsed and fetched first.
         release_docs: dict[str, dict] = {}
         browsed = 0
+        fetch = {"studio": fetchers.studio, "lb": fetchers.listenbrainz,
+                 "life": lambda m: _life_span(counting, m, headers, lane)}
+        # Prioritize artists missing any doc (never-fetched) before stale ones.
+        ordered = sorted(
+            artists,
+            key=lambda a: min(_needs(db, kind, a[0], now, ttl) for kind in ("browse", "studio", "lb", "life")),
+        )
         try:
-            for mbid, _ in artists:
-                if cache.is_fresh(cache.get(db, "browse", mbid), now, ttl):
-                    continue
-                release_docs.update(_release_browse(counting, mbid, headers, lane))
-                cache.put(db, "browse", mbid, {}, now)  # only after a complete browse
-                browsed += 1
+            for mbid, _ in ordered:
+                if not cache.is_fresh(cache.get(db, "browse", mbid), now, ttl):
+                    release_docs.update(_release_browse(counting, mbid, headers, lane))
+                    cache.put(db, "browse", mbid, {}, now)  # only after a complete browse
+                    browsed += 1
+                for kind in ("studio", "lb", "life"):
+                    if not cache.is_fresh(cache.get(db, kind, mbid), now, ttl):
+                        cache.put(db, kind, mbid, fetch[kind](mbid), now)
         except BudgetSpent:
             spent = True
         if release_docs:  # link what was browsed even when the budget ran out part-way
             sweep = sweep_owned_releases(db, fetch=lambda m: release_docs.get(m.lower()), now=now, limit=100000)
             progress["linked"] = sweep.linked
         progress["browsed"] = browsed
-        # 3. documents, never-fetched before stale
-        if not spent:
-            wanted = [(kind, mbid) for mbid, _ in artists for kind in ("studio", "lb", "life")
-                      if not cache.is_fresh(cache.get(db, kind, mbid), now, ttl)]
-            wanted.sort(key=lambda w: _needs(db, w[0], w[1], now, ttl))
-            fetch = {"studio": fetchers.studio, "lb": fetchers.listenbrainz,
-                     "life": lambda m: _life_span(counting, m, headers, lane)}
-            try:
-                for kind, mbid in wanted:
-                    cache.put(db, kind, mbid, fetch[kind](mbid), now)
-            except BudgetSpent:
-                spent = True
         if series and not spent:
             spent = _series_steps(db, counting, fetchers, headers, lane, now, ttl, progress)
         progress["stopped"] = "budget" if spent else None
         progress["requests"] = counting.used
 
-        complete = bool(artists) and all(
-            cache.get(db, kind, mbid) is not None for mbid, _ in artists for kind in ("browse", "studio", "lb", "life"))
+        ready = _ready_artists(db, artists)
+        complete = bool(artists) and len(ready) == len(artists)
         progress["artists"] = len(artists)
+        progress["ready_artists"] = len(ready)
         progress["complete"] = complete
-        if complete:
+        if ready:
             progress["saved"] = compute_and_save(db, today, now)
         if series:
             owned = owned_group_mbids(db)
-            browsed_all = bool(artists) and all(cache.get(db, "browse", m) is not None for m, _ in artists)
-            docs = [cache.get(db, "artistseries", m) for m, _ in artists]
-            ids = discovered_series_ids(db, [m for m, _ in artists], owned)
+            browsed_artists = [m for m, _ in artists if cache.get(db, "browse", m) is not None]
+            browsed_all = bool(artists) and len(browsed_artists) == len(artists)
+            docs = [cache.get(db, "artistseries", m) for m in browsed_artists]
+            ids = discovered_series_ids(db, browsed_artists, owned)
+            cached_series = [sid for sid in ids if cache.get(db, "series", sid) is not None]
             progress["series_ids"] = len(ids)
             progress["series_truncated"] = sum(
                 1 for e in docs if e and isinstance(e[1], Mapping) and e[1].get("count", 0) > len(e[1].get("groups") or {}))
             progress["series_complete"] = bool(
                 browsed_all and owned and all(e is not None for e in docs)
-                and all(cache.get(db, "series", sid) is not None for sid in ids))
-            if progress["series_complete"]:
+                and len(cached_series) == len(ids))
+            if cached_series:
                 progress.setdefault("saved", {})["series_completion"] = compute_series(db, now)
         ctx.checkpoint(progress)
         return True

@@ -117,7 +117,19 @@ class Runtime(unittest.TestCase):
         self.assertLessEqual(len(fake.calls), 3)
         self.assertEqual(result.progress["stopped"], "budget")
         self.assertFalse(result.progress["complete"])
+        self.assertEqual(result.progress["ready_artists"], 0)
         self.assertEqual(self.cards(), (0, 0, 0))
+
+    def test_incremental_cards_saved_as_soon_as_one_artist_is_ready(self):
+        fake = FakeProviders()
+        result = self.tick(fake, budget=4)
+        self.assertEqual(result.state, "succeeded")
+        self.assertEqual(result.progress["stopped"], "budget")
+        self.assertFalse(result.progress["complete"])
+        self.assertEqual(result.progress["ready_artists"], 1)
+        self.assertGreater(self.cards()[0], 0)
+        self.assertGreater(self.cards()[1], 0)
+        self.assertGreater(self.cards()[2], 0)
 
     def test_resumes_until_complete_then_saves_cards_without_refetching(self):
         fake = FakeProviders()
