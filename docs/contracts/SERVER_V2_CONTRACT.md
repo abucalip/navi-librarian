@@ -12,7 +12,7 @@ Status: draft for the owner's Phase 1 contract review. Route names are **provisi
 
 ## GET /api/capabilities
 
-Served by `app/api/capabilities.py` (`Cache-Control: no-store`). `listenbrainz_connected` is true when a ListenBrainz username is saved; `sonic_available` and `graph_coverage` stay `false` and `none` until a later phase measures them. Reads only the Server V2 store (`intelligence.sqlite3`).
+Served by `app/api/capabilities.py` (`Cache-Control: no-store`). `listenbrainz_connected` is true when a ListenBrainz username is saved; `sonic_available` reflects Navidrome's `sonicSimilarity` extension; `graph_coverage` is measured from the Server V2 store (`none`, `partial`, or `broad`). Reads only the Server V2 store (`intelligence.sqlite3`) plus the cached Navidrome extension check.
 
 Fixtures: `capabilities_empty.json`, `capabilities_populated.json`.
 

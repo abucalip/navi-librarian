@@ -32,17 +32,54 @@ class ServerFacts:
 
     sonic_available: bool = False
     listenbrainz_connected: bool = False
-    graph_coverage: str = "none"
+    graph_coverage: str | None = None
 
 
 GRAPH_COVERAGE_CLASSES = ("none", "partial", "broad")
+_MB_SOURCES = ("musicbrainz_dump", "musicbrainz_api")
+_BROAD_COVERAGE_RATIO = 0.5
+
+
+def measure_graph_coverage(db: sqlite3.Connection, versions: dict[str, int] | None = None) -> str:
+    """Classify MusicBrainz graph coverage in the store as ``none``, ``partial``, or ``broad``."""
+    versions = generations.data_versions(db) if versions is None else versions
+    has_slice = versions.get(PATHS_RESOURCE, 0) > 0
+    if not has_slice:
+        row = db.execute("SELECT 1 FROM meta WHERE key = 'musicbrainz_slice.loaded_at'").fetchone()
+        has_slice = row is not None
+    if not has_slice:
+        return "none"
+    row = db.execute(
+        """
+        SELECT
+            COUNT(*) AS total,
+            SUM(
+                CASE WHEN EXISTS (
+                    SELECT 1 FROM edges
+                    WHERE (from_id = e.id OR to_id = e.id)
+                      AND source IN (?, ?)
+                ) THEN 1 ELSE 0 END
+            ) AS covered
+        FROM entities AS e
+        WHERE e.owned = 1 AND e.type IN ('artist', 'person', 'group')
+        """,
+        _MB_SOURCES,
+    ).fetchone()
+    total = int(row[0] or 0) if row else 0
+    covered = int(row[1] or 0) if row else 0
+    if total > 0 and (covered / total) >= _BROAD_COVERAGE_RATIO:
+        return "broad"
+    return "partial"
 
 
 def build_capabilities(db: sqlite3.Connection, facts: ServerFacts | None = None) -> dict[str, Any]:
     """Describe what this server can serve right now."""
     facts = facts or ServerFacts()
-    coverage = facts.graph_coverage if facts.graph_coverage in GRAPH_COVERAGE_CLASSES else "none"
     versions = generations.data_versions(db)
+    if facts.graph_coverage is None:
+        coverage = measure_graph_coverage(db, versions)
+    else:
+        coverage = facts.graph_coverage if facts.graph_coverage in GRAPH_COVERAGE_CLASSES else "none"
     return {
         "contract_version": CONTRACT_VERSION,
         "schema_version": LATEST_VERSION,

@@ -2,7 +2,7 @@
 
 HTTP adapter over ``intelligence.api.build_capabilities``. Never cached, so a client can poll it
 to decide which sections to show. ``listenbrainz_connected`` reflects whether a ListenBrainz
-username is saved; ``graph_coverage`` stays at its unknown value until a later phase measures it.
+username is saved; ``graph_coverage`` is measured from the Server V2 store (``none``, ``partial``, or ``broad``).
 ``sonic_available`` is true when Navidrome lists the ``sonicSimilarity`` extension (checked at most every
 five minutes; any failure reads as false), so this route makes one cached Navidrome call besides reading
 the Server V2 store; no provider traffic.
