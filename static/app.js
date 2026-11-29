@@ -6190,19 +6190,136 @@ function setArtistHero(target, name) {
   stage.prepend(frame);
   const seq = libraryView.detailSeq;
   tintArtistPage(sizedArtwork(target.artworkUrl, ARTIST_HERO_PHOTO_SIZE), seq);
+  if (name) {
+    attachArtistPhotoPickerButton(frame, name, seq);
+  }
   if (target.artworkUrl || !name) return;
   cachedJSONRequest(artistImageRequests, name.trim().toLocaleLowerCase(), '/api/artist-image?' + new URLSearchParams({name}))
     .then(data => {
       if (seq !== libraryView.detailSeq || !data || !data.artwork_url) return;
-      const image = document.createElement('img');
-      image.alt = '';
-      image.decoding = 'async';
-      image.onerror = () => image.remove();
-      image.src = data.artwork_url;
-      frame.append(image);
-      tintArtistPage(data.artwork_url, seq);
+      applyArtistHeroPhoto(frame, data.artwork_url, seq);
     })
     .catch(() => {});
+}
+
+function applyArtistHeroPhoto(frame, artworkUrl, seq) {
+  frame.querySelectorAll('img').forEach(img => img.remove());
+  if (!artworkUrl) return;
+  const image = document.createElement('img');
+  image.alt = '';
+  image.decoding = 'async';
+  image.onerror = () => image.remove();
+  image.src = artworkUrl;
+  frame.prepend(image);
+  tintArtistPage(artworkUrl, seq);
+}
+
+function attachArtistPhotoPickerButton(frame, name, seq) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'artist-photo-change-btn';
+  btn.textContent = 'Change photo';
+  btn.setAttribute('aria-label', `Change photo for ${name}`);
+  btn.style.cssText = 'position:absolute;right:10px;bottom:10px;z-index:3;padding:4px 10px;border-radius:999px;border:1px solid rgba(255,255,255,0.25);background:rgba(18,18,22,0.78);color:#fff;font-size:12px;font-weight:500;cursor:pointer;backdrop-filter:blur(6px);';
+  btn.addEventListener('click', (event) => {
+    event.stopPropagation();
+    openArtistPhotoPicker(name, frame, seq);
+  });
+  frame.append(btn);
+}
+
+async function openArtistPhotoPicker(name, frame, seq) {
+  document.getElementById('artistPhotoPickerDialog')?.remove();
+  const dialog = document.createElement('dialog');
+  dialog.id = 'artistPhotoPickerDialog';
+  dialog.style.cssText = 'max-width:520px;width:92vw;border:1px solid rgba(255,255,255,0.14);border-radius:14px;padding:18px;background:var(--surface,#18181c);color:var(--text,#f4f4f6);';
+  dialog.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+      <h3 style="margin:0;font-size:18px;">Choose an artist photo</h3>
+      <button type="button" data-close style="background:none;border:none;color:inherit;font-size:18px;cursor:pointer;" aria-label="Close">&times;</button>
+    </div>
+    <p style="margin:0 0 12px;font-size:13px;opacity:0.75;">The photo you pick is used on every screen.</p>
+    <div data-options style="display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px;min-height:96px;margin-bottom:14px;">
+      <span style="font-size:13px;opacity:0.7;">Loading photos…</span>
+    </div>
+    <div data-error style="color:#f87171;font-size:13px;margin-bottom:10px;" hidden></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <button type="button" data-auto disabled style="padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,0.2);background:transparent;color:inherit;cursor:pointer;">Use automatic photo</button>
+      <button type="button" data-done style="padding:6px 14px;border-radius:8px;border:none;background:var(--accent,#7c6ef6);color:#fff;cursor:pointer;">Done</button>
+    </div>
+  `;
+  const close = () => { dialog.close(); dialog.remove(); };
+  dialog.querySelector('[data-close]').addEventListener('click', close);
+  dialog.querySelector('[data-done]').addEventListener('click', close);
+  dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+  document.body.append(dialog);
+  dialog.showModal();
+
+  const optionsEl = dialog.querySelector('[data-options]');
+  const errorEl = dialog.querySelector('[data-error]');
+  const autoBtn = dialog.querySelector('[data-auto]');
+
+  try {
+    const res = await fetch('/api/artist-image/options?' + new URLSearchParams({name}), {credentials: 'same-origin'});
+    if (!res.ok) throw new Error('Failed to load options');
+    const data = await res.json();
+    const chosenUrl = data.chosen?.artwork_url || null;
+    autoBtn.disabled = !chosenUrl;
+    const options = Array.isArray(data.options) ? data.options : [];
+    optionsEl.replaceChildren();
+    if (!options.length) {
+      optionsEl.innerHTML = '<span style="font-size:13px;opacity:0.7;">No artist photos found from Deezer, Apple Music, or Wikipedia.</span>';
+    } else {
+      for (const opt of options) {
+        const card = document.createElement('button');
+        card.type = 'button';
+        const isSelected = chosenUrl === opt.artwork_url;
+        card.style.cssText = `display:flex;flex-direction:column;gap:4px;padding:0;border:none;background:none;color:inherit;cursor:pointer;text-align:left;`;
+        card.innerHTML = `
+          <img src="${opt.artwork_url}" alt="${opt.source}" style="width:100%;aspect-ratio:1/1;object-fit:cover;border-radius:8px;border:${isSelected ? '3px solid var(--accent,#7c6ef6)' : '1px solid rgba(255,255,255,0.12)'};background:rgba(255,255,255,0.06);" />
+          <span style="font-size:12px;opacity:0.85;">${opt.source}${isSelected ? ' · Current' : ''}</span>
+        `;
+        card.addEventListener('click', async () => {
+          errorEl.hidden = true;
+          try {
+            const put = await fetch('/api/artist-image/choice', {
+              method: 'PUT',
+              credentials: 'same-origin',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({name, artwork_url: opt.artwork_url, source: opt.source}),
+            });
+            if (!put.ok) throw new Error('Could not save choice');
+            artistImageRequests.delete(name.trim().toLocaleLowerCase());
+            applyArtistHeroPhoto(frame, opt.artwork_url, seq);
+            close();
+          } catch (_) {
+            errorEl.textContent = 'Could not save the choice. Try again.';
+            errorEl.hidden = false;
+          }
+        });
+        optionsEl.append(card);
+      }
+    }
+    autoBtn.addEventListener('click', async () => {
+      errorEl.hidden = true;
+      try {
+        const del = await fetch('/api/artist-image/choice?' + new URLSearchParams({name}), {
+          method: 'DELETE',
+          credentials: 'same-origin',
+        });
+        if (!del.ok) throw new Error('Could not reset choice');
+        artistImageRequests.delete(name.trim().toLocaleLowerCase());
+        const refreshed = await fetch('/api/artist-image?' + new URLSearchParams({name}), {credentials: 'same-origin'}).then(r => r.json()).catch(() => null);
+        applyArtistHeroPhoto(frame, refreshed?.artwork_url || '', seq);
+        close();
+      } catch (_) {
+        errorEl.textContent = 'Could not reset the photo. Try again.';
+        errorEl.hidden = false;
+      }
+    });
+  } catch (_) {
+    optionsEl.innerHTML = '<span style="font-size:13px;color:#f87171;">Could not load artist photo options.</span>';
+  }
 }
 
 const ARTIST_HERO_PHOTO_SIZE = 1000;

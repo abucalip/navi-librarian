@@ -6,21 +6,23 @@ invalid request parameters; discovery itself does not depend on metadata.
 """
 import json
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
 from urllib.parse import urlencode
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_librarian
 from app.services.artist_bio import resolve_artist_bio_with_source
-from app.services import apple_artist_bio
+from app.services import apple_artist_bio, artist_photo_sources
 from app.services.fallback_artwork import (
     parse_qobuz_albums, select_apple_artwork, select_qobuz_artwork,
 )
-from app.services.deezer_artwork import select_album_artwork, select_artist_artwork
+from app.services.deezer_artwork import select_album_artwork
 from app.services import runtime_metrics
 from app.services import (
     album_links, album_page_sources, album_review_sources, persistent_metadata, stale_refresh,
@@ -606,15 +608,108 @@ def _load_album_links(artist: str, album: str, mbid: str, allow_stale=False):
         read=persistent_metadata.read, write=persistent_metadata.write)
 
 
+_ARTIST_PHOTO_STORES: dict[str, artist_photo_sources.ArtistPhotoChoiceStore] = {}
+_ARTIST_PHOTO_LOCK = threading.Lock()
+
+
+def _get_artist_photo_store(librarian=Depends(get_librarian)) -> artist_photo_sources.ArtistPhotoChoiceStore:
+    root = str(librarian.DATA_DIR / "artist_photo_choices.json")
+    with _ARTIST_PHOTO_LOCK:
+        if root not in _ARTIST_PHOTO_STORES:
+            _ARTIST_PHOTO_STORES[root] = artist_photo_sources.ArtistPhotoChoiceStore(
+                librarian.DATA_DIR / "artist_photo_choices.json"
+            )
+        return _ARTIST_PHOTO_STORES[root]
+
+
+class ArtistPhotoChoiceBody(BaseModel):
+    name: str
+    artwork_url: str
+    source: str = "Custom"
+
+
 @router.get("/api/artist-image")
-def artist_image(name: str = ""):
-    """A larger photo for an artist page hero, from Deezer. Empty ``artwork_url`` when none matches."""
+def artist_image(
+    name: str = "",
+    store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+):
+    """Artist photo from owner choice, else Deezer -> Apple Music -> Wikipedia."""
     name = name.strip()[:180]
     if not name:
         raise HTTPException(status_code=400, detail="name is required")
+    chosen = store.get(name) if isinstance(store, artist_photo_sources.ArtistPhotoChoiceStore) else None
+    if chosen is not None:
+        return {
+            "artwork_url": chosen["artwork_url"],
+            "image_kind": "artist",
+            "source": chosen["source"],
+            "matched_artist": name,
+            "chosen": True,
+        }
     return _artist_image_cache.get_or_load(
         name.casefold(), lambda: _load_artist_image(name), store_key=album_page_sources.artist_image_store_key(name),
         accept_stored=_has_artwork, stored_ttl=_ARTWORK_CACHE_TTL)
+
+
+@router.get("/api/artist-image/options")
+def artist_image_options(
+    name: str = "",
+    store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+):
+    """All available artist photo candidates across Deezer, Apple Music, and Wikipedia."""
+    name = name.strip()[:180]
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    chosen = store.get(name) if isinstance(store, artist_photo_sources.ArtistPhotoChoiceStore) else None
+    options = artist_photo_sources.load_artist_image_options(_EXTERNAL_HTTP.get, name)
+    body = {"artist": name, "chosen": chosen, "options": options}
+    return Response(
+        content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/artist-image/choices")
+def artist_image_choices(
+    store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+):
+    """Every owner artist photo pick, keyed by casefolded artist name."""
+    body = {"choices": store.all()}
+    return Response(
+        content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        media_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.put("/api/artist-image/choice")
+def set_artist_image_choice(
+    body: ArtistPhotoChoiceBody,
+    store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+):
+    """Store the owner's chosen photo for an artist."""
+    name = body.name.strip()[:180]
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    try:
+        entry = store.set(name, body.artwork_url, body.source)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"name": name, "artwork_url": entry["artwork_url"], "source": entry["source"]}
+
+
+@router.delete("/api/artist-image/choice")
+def clear_artist_image_choice(
+    name: str = "",
+    store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+):
+    """Remove the owner's chosen photo so automatic lookup is used again."""
+    name = name.strip()[:180]
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    store.clear(name)
+    return {"name": name, "artwork_url": None}
 
 
 _has_artwork = album_page_sources.has_artwork
@@ -680,16 +775,9 @@ def _load_album_artwork(artist: str, album: str):
         # An artist photo is only a valid answer when no album was requested; using it
         # for a missing album made one picture appear on several albums of an artist.
         if not result["artwork_url"] and artist and not album:
-            artist_query = urlencode({"q": artist, "limit": 8})
-            response = _EXTERNAL_HTTP.get("https://api.deezer.com/search/artist?" + artist_query)
-            response.raise_for_status()
-            artist_payload = response.json()
-            artists = artist_payload.get("data") or []
-            selected_artist_artwork = select_artist_artwork(
-                artists, artist, year=result.get("year")
-            )
-            if selected_artist_artwork is not None:
-                result = selected_artist_artwork
+            loaded_artist = artist_photo_sources.load_artist_image(_EXTERNAL_HTTP.get, artist)
+            if loaded_artist.value.get("artwork_url"):
+                result = {**loaded_artist.value, "year": result.get("year")}
     except Exception:
         # A provider outage must not poison the negative cache for five minutes.
         # Tell the browser this result is transient so it can retry with backoff.

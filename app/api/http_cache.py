@@ -24,6 +24,9 @@ def cache_control_for(path, payload):
     """The Cache-Control value for a successful GET answer, or None to leave it uncached."""
     if not isinstance(payload, dict) or payload.get("retryable"):
         return None
+    if path == "/api/artist-image":
+        # Owner photo choices can change at any time; the server cache keeps automatic lookups fast.
+        return "no-store"
     if path == "/api/artist-bio" and payload.get("bio") and payload.get("source") != "apple_music":
         # Leave fallback expiry to the server, which retries quickly after an Apple failure.
         return "no-store"
