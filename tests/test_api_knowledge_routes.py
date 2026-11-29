@@ -124,6 +124,33 @@ class KnowledgeRoutes(unittest.TestCase):
         self.assertEqual(get("/api/knowledge/connections", params={**base, "depth": 4}).status_code, 422)
         self.assertEqual(get("/api/knowledge/connections", params={"mbid": "nope", "type": "artist"}).status_code, 404)
 
+    def test_connections_collapse_tracks_inherits_recording_and_work_credits_on_album(self):
+        db = open_store(Path(self.tmp.name) / STORE_FILE)
+        composer = repo.upsert_entity(db, "artist", "Beta", mbid="b-gid")[0]
+        repo.add_edge(db, self.group, self.label, "released_on", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        repo.add_edge(db, self.recording, self.group, "part_of_release", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        repo.add_edge(db, self.artist, self.recording, "instrument", role="guitar", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        repo.add_edge(db, self.recording, self.work, "performance", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        repo.add_edge(db, composer, self.work, "composer", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        db.close()
+
+        raw = self.client.get("/api/knowledge/connections",
+                              params={"mbid": "rg-gid", "type": "release_group", "depth": 1}).json()
+        self.assertEqual(sorted(h["entity"]["mbid"] for h in raw["hops"]), ["l-gid", "r-gid"])
+
+        collapsed = self.client.get("/api/knowledge/connections", params={
+            "mbid": "rg-gid", "type": "release_group", "depth": 1, "collapse_tracks": "true",
+        }).json()
+        self.assertEqual(sorted(h["entity"]["mbid"] for h in collapsed["hops"]), ["a-gid", "b-gid", "l-gid"])
+        for hop in collapsed["hops"]:
+            self.assertEqual(hop["depth"], 1)
+            self.assertEqual(hop["via_mbid"], "rg-gid")
+
     def test_store_failure_is_502(self):
         with mock.patch.object(routes, "open_readonly", side_effect=OSError("boom")):
             self.assertEqual(self.client.get("/api/knowledge/label", params={"mbid": "l-gid"}).status_code, 502)

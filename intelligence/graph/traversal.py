@@ -23,6 +23,8 @@ from intelligence.store.generations import current_generation
 DIRECTIONS = ("out", "in", "both")
 # Match qualities that leave the other end of an edge uncertain.
 _UNCERTAIN_MATCHES = ("fuzzy_unconfirmed", "unresolved")
+_ALBUM_TYPES = frozenset(("release", "release_group"))
+_TRACK_TYPES = frozenset(("recording", "work"))
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,7 @@ def explore(
     relations: Iterable[str] | None = None,
     direction: str = "both",
     credits_only: bool = False,
+    collapse_tracks: bool = False,
     generation: int | None = None,
     limits: Limits = Limits(),
     cursor: str | None = None,
@@ -93,6 +96,9 @@ def explore(
 
     ``credits_only`` drops every edge that :func:`is_credit` refuses, before the walk,
     so an uncertain edge cannot even act as a bridge to a credited neighbour.
+    When ``collapse_tracks`` is true, albums (``release`` / ``release_group``) inherit
+    credits from their ``recording`` and ``work`` children at the same depth without
+    emitting individual track nodes.
     Edges are read for ``generation`` (default: the current one).
     """
     if direction not in DIRECTIONS:
@@ -106,6 +112,7 @@ def explore(
     frontier = [start_id]
     ordered: list[Hop] = []
     truncated: str | None = None
+    entity_types: dict[int, str] = {}
 
     for depth in range(1, limits.max_depth + 1):
         found: dict[int, tuple[int, list[Evidence]]] = {}
@@ -113,11 +120,33 @@ def explore(
             if clock() > deadline:
                 truncated = "time"
                 break
+            collapse_here = collapse_tracks and _entity_type(db, parent, entity_types) in _ALBUM_TYPES
+            track_queue: list[int] = []
             for neighbour, ev in _edges_at(db, parent, direction, wanted, gen, credits_only):
+                if collapse_here and _entity_type(db, neighbour, entity_types) in _TRACK_TYPES:
+                    if neighbour not in seen:
+                        seen.add(neighbour)
+                        track_queue.append(neighbour)
+                    continue
                 # Evidence stays with the first parent to reach an entity, so a hop's
                 # edges all lie between the same two entities.
                 if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
                     found[neighbour][1].append(ev)
+            while track_queue:
+                if clock() > deadline:
+                    truncated = "time"
+                    break
+                track_id = track_queue.pop(0)
+                for neighbour, ev in _edges_at(db, track_id, direction, wanted, gen, credits_only):
+                    if _entity_type(db, neighbour, entity_types) in _TRACK_TYPES:
+                        if neighbour not in seen:
+                            seen.add(neighbour)
+                            track_queue.append(neighbour)
+                        continue
+                    if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
+                        found[neighbour][1].append(ev)
+            if truncated == "time":
+                break
         # Shortest path wins: an entity found at this depth is never revisited deeper.
         level = []
         for entity_id in sorted(found):
@@ -138,6 +167,15 @@ def explore(
     page = ordered[start:start + limits.page_size]
     more = start + limits.page_size < len(ordered)
     return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated)
+
+
+def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) -> str:
+    kind = cache.get(entity_id)
+    if kind is None:
+        row = db.execute("SELECT type FROM entities WHERE id = ?", (entity_id,)).fetchone()
+        kind = row["type"] if row is not None else ""
+        cache[entity_id] = kind
+    return kind
 
 
 def _edges_at(db, entity_id, direction, wanted, generation, credits_only):

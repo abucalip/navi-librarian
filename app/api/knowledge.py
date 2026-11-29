@@ -134,7 +134,7 @@ def connections(mbid: str | None = None, navidrome_id: str | None = None, type: 
                 credits_only: bool = False, relation: list[str] | None = Query(None),
                 direction: str = Query("both"), depth: int = Query(1, ge=1, le=MAX_DEPTH),
                 limit: int = Query(50, ge=1, le=MAX_LIMIT), cursor: str | None = None,
-                librarian=Depends(get_librarian)):
+                collapse_tracks: bool = False, librarian=Depends(get_librarian)):
     """Bounded walk (depth, rows, time) from one entity, paged with an opaque cursor."""
     _need_id(mbid, navidrome_id)
     if direction not in DIRECTIONS:
@@ -144,7 +144,7 @@ def connections(mbid: str | None = None, navidrome_id: str | None = None, type: 
     limits = Limits(max_depth=depth, max_rows=MAX_LIMIT, page_size=limit)
     return _read(librarian, lambda r: r.connections_page(
         mbid=mbid, navidrome_id=navidrome_id, type=type, credits_only=credits_only, relations=relation,
-        direction=direction, limits=limits, cursor=cursor))
+        direction=direction, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks))
 
 
 # Album inventory for the gaps path: re-paged when the scan marker changes or after 5 minutes (play data).
