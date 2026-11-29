@@ -54,6 +54,12 @@ class DeezerAlbumMatchingTests(unittest.TestCase):
         self.assertEqual(artwork_match_score(partial, "Artist", "Album"), 6)
         self.assertEqual(artwork_match_score(unrelated, "Artist", "Album"), 0)
 
+    def test_artwork_score_tolerates_punctuation_differences(self):
+        curly = {"artist": {"name": "Destiny’s Child"}, "title": "The Writing’s on the Wall"}
+        self.assertEqual(artwork_match_score(curly, "Destiny's Child", "The Writing's on the Wall"), 13)
+        dashed = {"artist": {"name": "Björk"}, "title": "Debut — Expanded"}
+        self.assertEqual(artwork_match_score(dashed, "Björk", "Debut"), 9)
+
 
 if __name__ == "__main__":
     unittest.main()

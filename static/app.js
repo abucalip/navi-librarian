@@ -6023,6 +6023,15 @@ function buildAlbumArtwork(item, className, size) {
     const query = new URLSearchParams({artist: item.artist, album: item.name});
     cachedJSONRequest(artworkRequests, cacheKey, '/api/artwork?' + query)
       .then(data => {
+        if (data && data.retryable) {
+          const retries = Number(frame.dataset.artworkRetries || 0);
+          if (retries < 3) {
+            frame.dataset.artworkRetries = String(retries + 1);
+            artworkRequests.delete(cacheKey);
+            setTimeout(frame.loadRemoteArtwork, [2000, 5000, 10000][retries]);
+          }
+          return;
+        }
         if (!data || !data.artwork_url) return;
         const image = document.createElement('img');
         image.alt = '';
