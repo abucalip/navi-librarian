@@ -69,10 +69,11 @@ class KnowledgeReader:
 
     # ---------------------------------------------------------------- relationships
     def connections(self, entity_id: int, *, credits_only: bool = False, relations: Iterable[str] | None = None,
-                    direction: str = "both", limits: Limits = Limits(), cursor: str | None = None) -> dict[str, Any]:
+                    direction: str = "both", limits: Limits = Limits(), cursor: str | None = None,
+                    collapse_tracks: bool = False) -> dict[str, Any]:
         """Bounded walk from an entity (see :func:`intelligence.graph.explore`), with names and provenance."""
         page = explore(self._db, entity_id, relations=relations, direction=direction,
-                       credits_only=credits_only, limits=limits, cursor=cursor)
+                       credits_only=credits_only, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
         return {
             "hops": [self._hop(h) for h in page.hops],
             "next_cursor": page.next_cursor,
@@ -81,8 +82,8 @@ class KnowledgeReader:
 
     def connections_page(self, *, id: int | None = None, mbid: str | None = None, navidrome_id: str | None = None,
                          type: str | None = None, credits_only: bool = False, relations: Iterable[str] | None = None,
-                         direction: str = "both", limits: Limits = Limits(), cursor: str | None = None
-                         ) -> dict[str, Any] | None:
+                         direction: str = "both", limits: Limits = Limits(), cursor: str | None = None,
+                         collapse_tracks: bool = False) -> dict[str, Any] | None:
         """Public bounded walk from one entity; each hop names the entity one step closer by ``via_mbid``.
 
         None when the start is unknown. A bad cursor or direction raises ``ValueError``.
@@ -91,7 +92,7 @@ class KnowledgeReader:
         if start is None:
             return None
         walk = self.connections(start["id"], credits_only=credits_only, relations=relations, direction=direction,
-                                limits=limits, cursor=cursor)
+                                limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
         mbids = {start["id"]: start.get("mbid")}
         hops = []
         for hop in walk["hops"]:
