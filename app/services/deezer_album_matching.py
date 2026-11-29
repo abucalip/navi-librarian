@@ -33,19 +33,28 @@ def release_year(value: Any) -> int | None:
 
 
 def artwork_match_score(item: dict[str, Any], artist: str, album: str) -> int:
-    """Score a Deezer album for artwork lookup, preserving the existing ranking."""
+    """Score a Deezer album for artwork lookup, tolerating punctuation differences."""
     candidate_artist = str((item.get("artist") or {}).get("name") or "").casefold()
     candidate_album = str(item.get("title") or "").casefold()
     artist_key = artist.casefold()
     album_key = album.casefold()
+    norm_artist = normalize_catalog_name(artist)
+    norm_candidate_artist = normalize_catalog_name(candidate_artist)
+    norm_album = normalize_catalog_name(album)
+    norm_candidate_album = normalize_catalog_name(candidate_album)
     score = 0
-    if artist_key == candidate_artist:
+    if artist_key == candidate_artist or (norm_artist and norm_artist == norm_candidate_artist):
         score += 5
-    elif artist_key and artist_key in candidate_artist:
+    elif (artist_key and artist_key in candidate_artist) or (
+        norm_artist and norm_artist in norm_candidate_artist
+    ):
         score += 2
-    if album_key == candidate_album:
+    if album_key == candidate_album or (norm_album and norm_album == norm_candidate_album):
         score += 8
-    elif album_key and (album_key in candidate_album or candidate_album in album_key):
+    elif (album_key and (album_key in candidate_album or candidate_album in album_key)) or (
+        norm_album and norm_candidate_album
+        and (norm_album in norm_candidate_album or norm_candidate_album in norm_album)
+    ):
         score += 4
     return score
 

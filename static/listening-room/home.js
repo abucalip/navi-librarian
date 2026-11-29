@@ -256,7 +256,18 @@
       frame.loadRemoteArtwork = () => {
         const key = artist.trim().toLocaleLowerCase() + '::' + album.trim().toLocaleLowerCase();
         cachedJSONRequest(artworkRequests, key, '/api/artwork?' + new URLSearchParams({artist, album}))
-          .then(data => show(data?.artwork_url));
+          .then(data => {
+            if (data && data.retryable) {
+              const retries = Number(frame.dataset.artworkRetries || 0);
+              if (retries < 3) {
+                frame.dataset.artworkRetries = String(retries + 1);
+                artworkRequests.delete(key);
+                setTimeout(frame.loadRemoteArtwork, [2000, 5000, 10000][retries]);
+              }
+              return;
+            }
+            show(data?.artwork_url);
+          });
       };
       if (!hero && remoteArtworkObserver) remoteArtworkObserver.observe(frame);
       else frame.loadRemoteArtwork();

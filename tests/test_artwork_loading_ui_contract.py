@@ -59,6 +59,19 @@ class LaneArtworkPrefetchTests(unittest.TestCase):
         self.assertIn("laneArtworkObservers.clear();", body.split("}\n")[0])
 
 
+class RemoteArtworkRetryTests(unittest.TestCase):
+    def test_build_album_artwork_retries_transient_provider_failures(self):
+        body = JS[JS.index("function buildAlbumArtwork"):JS.index("function buildOwnedCheck")]
+        self.assertIn("data.retryable", body)
+        self.assertIn("artworkRequests.delete(cacheKey)", body)
+
+    def test_listening_room_home_retries_transient_provider_failures(self):
+        with open("static/listening-room/home.js", encoding="utf-8") as handle:
+            home_js = handle.read()
+        self.assertIn("data.retryable", home_js)
+        self.assertIn("artworkRequests.delete(key)", home_js)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -719,19 +719,29 @@ def _load_artist_image(name: str):
     return album_page_sources.load_artist_image(_EXTERNAL_HTTP.get, name)
 
 
-def _fallback_album_artwork(artist: str, album: str):
-    """An exact-match cover from Apple Music, else Qobuz. Raises when a provider cannot be reached."""
-    response = _EXTERNAL_HTTP.get("https://itunes.apple.com/search", params={
-        "term": f"{artist} {album}", "entity": "album", "limit": 10})
-    response.raise_for_status()
-    found = select_apple_artwork(response.json().get("results") or [], artist, album)
-    if found:
-        return found
-    response = _EXTERNAL_HTTP.get(
-        "https://www.qobuz.com/us-en/search", params={"q": f"{artist} {album}"},
-        headers=_APPLE_PAGE_HEADERS, follow_redirects=True)
-    response.raise_for_status()
-    return select_qobuz_artwork(parse_qobuz_albums(response.text), artist, album)
+def _fallback_album_artwork(artist: str, album: str) -> tuple[dict | None, bool]:
+    """An exact-match cover from Apple Music, else Qobuz. Returns ``(result, had_error)``."""
+    had_error = False
+    try:
+        response = _EXTERNAL_HTTP.get("https://itunes.apple.com/search", params={
+            "term": f"{artist} {album}", "entity": "album", "limit": 10})
+        response.raise_for_status()
+        found = select_apple_artwork(response.json().get("results") or [], artist, album)
+        if found:
+            return found, False
+    except Exception:
+        had_error = True
+    try:
+        response = _EXTERNAL_HTTP.get(
+            "https://www.qobuz.com/us-en/search", params={"q": f"{artist} {album}"},
+            headers=_APPLE_PAGE_HEADERS, follow_redirects=True)
+        response.raise_for_status()
+        found = select_qobuz_artwork(parse_qobuz_albums(response.text), artist, album)
+        if found:
+            return found, False
+    except Exception:
+        had_error = True
+    return None, had_error
 
 
 @router.get("/api/artwork")
@@ -749,6 +759,7 @@ def album_artwork(artist: str = "", album: str = ""):
 
 def _load_album_artwork(artist: str, album: str):
     result = {"artwork_url": None, "image_kind": "album", "source": "Deezer"}
+    provider_failed = False
     try:
         if artist and album:
             query = urlencode({"q": f'artist:"{artist}" album:"{album}"', "limit": 8})
@@ -758,33 +769,45 @@ def _load_album_artwork(artist: str, album: str):
         response = _EXTERNAL_HTTP.get(endpoint)
         response.raise_for_status()
         payload = response.json()
-        albums = payload.get("data") or []
+        if isinstance(payload, dict) and payload.get("error"):
+            # Deezer signals quota/rate limits with HTTP 200 and an {"error": ...} body.
+            provider_failed = True
+        else:
+            albums = payload.get("data") or []
+            if albums:
+                selected_artwork = select_album_artwork(albums, artist, album)
+                if selected_artwork is not None:
+                    result = selected_artwork
+    except Exception:
+        provider_failed = True
 
-        if albums:
-            selected_artwork = select_album_artwork(albums, artist, album)
-            if selected_artwork is not None:
-                result = selected_artwork
+    # Do not perform a serialized MusicBrainz lookup here: it rate-limits
+    # requests and can delay artwork by several seconds. Deezer release dates
+    # are shown when available; missing years must never delay the cover.
+    # Deezer does not have the album (or failed): ask Apple Music, then Qobuz, for an exact match.
+    if not result["artwork_url"] and artist and album:
+        fallback, fallback_failed = _fallback_album_artwork(artist, album)
+        if fallback:
+            result = fallback
+        elif fallback_failed:
+            provider_failed = True
 
-        # Do not perform a serialized MusicBrainz lookup here: it rate-limits
-        # requests and can delay artwork by several seconds. Deezer release dates
-        # are shown when available; missing years must never delay the cover.
-        # Deezer does not have the album: ask Apple Music, then Qobuz, for an exactly matching cover.
-        if not result["artwork_url"] and artist and album:
-            result = _fallback_album_artwork(artist, album) or result
-
-        # An artist photo is only a valid answer when no album was requested; using it
-        # for a missing album made one picture appear on several albums of an artist.
-        if not result["artwork_url"] and artist and not album:
+    # An artist photo is only a valid answer when no album was requested; using it
+    # for a missing album made one picture appear on several albums of an artist.
+    if not result["artwork_url"] and artist and not album:
+        try:
             loaded_artist = artist_photo_sources.load_artist_image(_EXTERNAL_HTTP.get, artist)
             if loaded_artist.value.get("artwork_url"):
                 result = {**loaded_artist.value, "year": result.get("year")}
-    except Exception:
-        # A provider outage must not poison the negative cache for five minutes.
+        except Exception:
+            provider_failed = True
+
+    found = bool(result.get("artwork_url"))
+    if not found and provider_failed:
+        # A provider outage or quota error must not poison the negative cache for five minutes.
         # Tell the browser this result is transient so it can retry with backoff.
         result["retryable"] = True
         return Loaded(result)
-
-    found = bool(result.get("artwork_url"))
     return Loaded(result, memory_ttl=_ARTWORK_CACHE_TTL if found else _ARTWORK_NEGATIVE_CACHE_TTL, persist=found)
 
 
