@@ -399,6 +399,11 @@ class TrackServiceTests(unittest.TestCase):
             result = self.request()
         self.assertEqual(result["status"], "source_switch_failed")
         self.assertEqual(len(self.lib.queued), 1)
+        self.assertEqual(self.job()["candidate"]["username"], "first")
+        self.assertNotIn("slskd_api_key", self.job()["settings"])
+        self.lib.clean_result = True
+        self.assertTrue(track_service.dismiss_track(self.lib, "Pink Floyd", self.job_album)["ok"])
+        self.assertEqual(self.lib.cleaned[-1]["username"], "first")
 
     def test_an_active_or_imported_song_is_not_requested_again(self):
         self.lib._discovery_save_acquisition_job("Pink Floyd", self.job_album, "imported", {"kind": "track"})
@@ -470,6 +475,46 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.job()["status"], "imported")
         self.assertEqual((self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side" / "04 Time.flac").read_bytes(), b"audio")
         self.assertEqual(self.job()["details"]["kind"], "track")
+
+    def test_restart_after_copy_finishes_without_downloading_again(self):
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "_finish_publication", return_value="imported"):
+            self.watch()
+        self.assertEqual(self.job()["status"], "importing")
+        self.assertTrue(track_service._recover_track(self.lib, self.ctx, self.candidate, self.settings))
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertFalse((self.folder / "04 Time.flac").exists())
+
+    def test_restart_before_copy_retries_verified_source(self):
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "import_track_file"), patch.object(
+                track_service, "_finish_publication", return_value="imported"):
+            self.watch()
+        self.assertTrue(track_service._recover_track(self.lib, self.ctx, self.candidate, self.settings))
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertEqual(Path(self.job()["details"]["destination"]).read_bytes(), b"audio")
+
+    def test_cleanup_failure_leaves_song_imported_and_retries_only_cleanup(self):
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "remove_published_source", side_effect=PermissionError("busy")):
+            self.watch()
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertTrue(self.job()["details"]["cleanup_pending"])
+        with patch.object(track_service, "import_track_file", side_effect=AssertionError("duplicate copy")):
+            self.assertTrue(track_service._recover_track(self.lib, self.ctx, self.candidate, self.settings))
+        self.assertNotIn("cleanup_pending", self.job()["details"])
+        self.assertFalse(self.folder.exists())
+
+    def test_recovery_refuses_replaced_destination_and_preserves_source(self):
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "_finish_publication", return_value="imported"):
+            self.watch()
+        dest = Path(self.job()["details"]["destination"])
+        dest.write_bytes(b"other")
+        track_service._recover_track(self.lib, self.ctx, self.candidate, self.settings)
+        self.assertEqual(self.job()["status"], "download_complete_move_failed")
+        self.assertEqual(dest.read_bytes(), b"other")
+        self.assertEqual((self.folder / "04 Time.flac").read_bytes(), b"audio")
 
     def test_the_song_joins_a_year_suffixed_album_folder(self):
         existing = self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side (1973)"

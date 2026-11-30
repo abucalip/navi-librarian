@@ -2,11 +2,11 @@
 from pathlib import Path
 
 from acquisition.progress_accounting import observe_progress
+from integrations.slskd.transfers import FAILED_TOKENS, state_tokens
 import shutil
 import time
 
 
-FAILED_TOKENS = {"failed", "errored", "cancelled", "canceled", "timedout"}
 FAILED_TRACK_MAX_RETRIES = 3
 FAILED_TRACK_RETRY_INTERVAL = 30
 # After retries are spent, keep watching so a manual retry in the slskd UI can
@@ -14,13 +14,8 @@ FAILED_TRACK_RETRY_INTERVAL = 30
 FAILED_TRACK_GRACE_SECONDS = 15 * 60
 
 
-def _state_tokens(value):
-    text = str(value or "").replace("_", "").casefold()
-    return {part for part in text.replace(",", " ").split() if part}
-
-
 def _state_rank(value):
-    tokens = _state_tokens(value)
+    tokens = state_tokens(value)
     if tokens & {"succeeded", "completed"} and not tokens & FAILED_TOKENS:
         return 3
     if tokens & FAILED_TOKENS:
@@ -73,6 +68,14 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
     last_progress_at = clock.monotonic()
     last_progress_bytes = 0
     stall_detected_at = None
+    switch_reason = None
+    if candidate.get("switch_queue_pending"):
+        # The process may have stopped on either side of the slskd POST. Reuse
+        # cancellation/verification before submitting this peer's missing files.
+        candidate = dict(candidate)
+        prepared_peer = candidate.pop("switch_queue_pending")
+        candidate["fallback_candidates"] = [prepared_peer, *candidate.get("fallback_candidates", [])]
+        switch_reason = "resume_source_switch"
     source_switches = 0
     retry_attempts = {}
     last_retry_at = None
@@ -80,12 +83,13 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
         try:
             if _discovery_is_dismissed(artist, album):
                 return
-            if _discovery_skip_requested(artist, album):
+            if switch_reason or _discovery_skip_requested(artist, album):
                 next_candidate = _discovery_switch_to_next_source(
-                    artist, album, candidate, settings, download_root, headers, "manual_skip"
+                    artist, album, candidate, settings, download_root, headers, switch_reason or "manual_skip"
                 )
                 if next_candidate is None:
                     return
+                switch_reason = None
                 candidate = next_candidate
                 expected = {
                     str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
@@ -130,6 +134,10 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                 ):
                     matching_by_name[name] = item
 
+            for file in candidate.get("files", []):
+                if file.get("retained"):
+                    name = file["filename"].replace("\\", "/").rsplit("/", 1)[-1].casefold()
+                    matching_by_name[name] = {"state": "Succeeded"}
             states = {
                 str(item.get("state") or "").replace("_", "").casefold()
                 for item in matching_by_name.values()
@@ -154,7 +162,7 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
             stalled_for = progress["stalled_for"]
             failed_names = sorted(
                 name for name, item in matching_by_name.items()
-                if _state_tokens(item.get("state")) & FAILED_TOKENS
+                if state_tokens(item.get("state")) & FAILED_TOKENS
             )
             if failed_names:
                 now = clock.monotonic()
@@ -184,16 +192,20 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                 elif (not retryable or queue_files is None) and (
                         last_retry_at is None
                         or now - last_retry_at >= FAILED_TRACK_GRACE_SECONDS):
+                    if candidate.get("fallback_candidates"):
+                        switch_reason = "failed_tracks"
+                        continue
                     _discovery_update_acquisition_status(artist, album, "download_failed", {
                         "source_username": candidate["username"],
                         "states": sorted(states),
                         "failed_tracks": failed_names,
                     })
                     return
-                # Another source would redo the whole album; hold off the stall switch.
+                # Allow same-peer retries their grace period.
                 stalled_for = 0
             if (stalled_for >= 120 and candidate.get("fallback_candidates")
-                    and not (states and states.issubset({"succeeded", "completed"}))):
+                    and not (expected == matching_by_name.keys() and all(
+                        _state_rank(item.get("state")) == 3 for item in matching_by_name.values()))):
                 if stall_detected_at is None:
                     stall_detected_at = clock.time()
                     _discovery_update_acquisition_status(artist, album, "downloading", {
@@ -209,37 +221,14 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                     })
                 skip_requested = _discovery_skip_requested(artist, album)
                 if skip_requested or clock.time() - stall_detected_at >= 15:
-                    next_candidate = _discovery_switch_to_next_source(
-                        artist, album, candidate, settings, download_root, headers,
-                        "manual_skip" if skip_requested else "zero_progress_timeout",
-                    )
-                    if next_candidate is None:
-                        return
-                    candidate = next_candidate
-                    expected = {
-                        str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
-                        for item in candidate.get("files", [])
-                    }
-                    expected_sizes = {
-                        str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold():
-                            max(0, int(item.get("size") or 0))
-                        for item in candidate.get("files", [])
-                        if str(item.get("filename") or "").strip()
-                    }
-                    last_progress_at = clock.monotonic()
-                    last_progress_bytes = 0
-                    stall_detected_at = None
-                    completed_at = None
-                    source_switches += 1
-                    retry_attempts, last_retry_at = {}, None
+                    switch_reason = "manual_skip" if skip_requested else "zero_progress_timeout"
                     continue
             # Byte counters can reach the advertised file sizes before slskd
             # switches transfers to succeeded/completed. Use them as completion
             # evidence too, while still requiring the files on disk before import.
             all_transfers_complete = bool(expected) and all(
                 name in matching_by_name and (
-                    str(matching_by_name[name].get("state") or "").replace("_", "").casefold()
-                    in {"succeeded", "completed"}
+                    _state_rank(matching_by_name[name].get("state")) == 3
                     or (
                         expected_sizes.get(name, 0) > 0
                         and any(

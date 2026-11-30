@@ -5,6 +5,8 @@ and conservative cancellation behavior can be tested without initializing the MC
 """
 from urllib.parse import quote
 
+from integrations.slskd.transfers import FAILED_TOKENS, state_tokens
+
 
 def candidate_start_state(
     base_url,
@@ -66,17 +68,11 @@ def candidate_start_state(
                 return None
             if normalized_directory == expected_directory:
                 last_files.append(item)
-        states = {
-            str(item.get("state") or "").replace("_", "").casefold()
-            for item in last_files
-        }
-        if states.intersection({
-            "inprogress", "succeeded", "completed", "transferring", "downloading"
-        }):
+        states = [state_tokens(item.get("state")) for item in last_files]
+        if any(tokens & {"inprogress", "succeeded", "completed", "transferring", "downloading"}
+               and not tokens & FAILED_TOKENS for tokens in states):
             return True
-        if states and states.issubset({
-            "failed", "errored", "cancelled", "canceled"
-        }):
+        if states and all(tokens & FAILED_TOKENS for tokens in states):
             return False
         sleep(1)
     if not last_files:

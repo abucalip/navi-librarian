@@ -3,6 +3,14 @@
 from urllib.parse import quote
 
 
+FAILED_TOKENS = {"failed", "errored", "cancelled", "canceled", "timedout"}
+
+
+def state_tokens(value):
+    text = str(value or "").replace("_", "").casefold()
+    return {part for part in text.replace(",", " ").split() if part}
+
+
 def download_transfer_files(base_url, headers, username, *, http_client):
     """Fetch a peer's tracked files and retain each file's remote directory.
 
@@ -85,10 +93,12 @@ def match_expected_transfer_records(expected_files, tracked):
         return str(value or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
 
     def state_rank(value):
-        state = str(value or "").replace("_", "").casefold()
-        if state in {"succeeded", "completed"}:
+        state = state_tokens(value)
+        if state & FAILED_TOKENS:
+            return 0
+        if state & {"succeeded", "completed"}:
             return 2
-        if state in {"inprogress", "transferring", "downloading"}:
+        if state & {"inprogress", "transferring", "downloading"}:
             return 1
         return 0
 
@@ -125,9 +135,9 @@ def summarize_transfer_progress(expected_by_name, tracked_by_name):
     file_byte_snapshot = {}
 
     for name, expected in expected_by_name.items():
-        item = tracked_by_name.get(name) or {}
-        state = str(item.get("state") or "").replace("_", "").casefold()
-        is_completed_state = state in completed_states
+        item = {"state": "Succeeded"} if expected.get("retained") else tracked_by_name.get(name) or {}
+        state = state_tokens(item.get("state"))
+        is_completed_state = bool(state & completed_states and not state & FAILED_TOKENS)
         if is_completed_state:
             completed += 1
 

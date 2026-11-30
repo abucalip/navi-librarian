@@ -220,7 +220,7 @@ class ImportCompletionServiceTests(unittest.TestCase):
         self.assertEqual(len(self.import_calls), 1)
         source, destination, candidate, kwargs = self.import_calls[0]
         self.assertEqual(source, self.source)
-        self.assertEqual(destination, self.music / "Artist" / "Album")
+        self.assertEqual(destination, self.music.resolve() / "Artist" / "Album")
         self.assertIs(candidate, self.candidate)
         self.assertEqual(kwargs["expected_music_root"], self.music.resolve())
         self.assertEqual(kwargs["expected_device"], self.music.stat().st_dev)

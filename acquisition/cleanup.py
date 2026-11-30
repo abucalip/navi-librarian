@@ -9,10 +9,12 @@ import os
 import stat
 from pathlib import Path
 
+from integrations.slskd.transfers import state_tokens
+
 
 def clean_acquisition_source(
     download_root, candidate, base_url, headers, *,
-    safe_folder_name, download_transfer_files, http_client,
+    safe_folder_name, download_transfer_files, http_client, retained=None,
 ):
     """
     Cancel only transfers belonging to the exact remote album directory.
@@ -112,6 +114,7 @@ def clean_acquisition_source(
         expected_by_name[key] = {
             "name": name,
             "size": size,
+            "retained": item.get("retained", False),
         }
 
     # Every advertised track must belong to one identifiable remote directory.
@@ -219,6 +222,7 @@ def clean_acquisition_source(
                         return False
 
                     planned_deletions.append({
+                        "expected": expected,
                         "name": actual.name,
                         "device": actual_stat.st_dev,
                         "inode": actual_stat.st_ino,
@@ -258,6 +262,7 @@ def clean_acquisition_source(
                     return False
 
                 planned_deletions.append({
+                    "expected": collision_matches[0],
                     "name": actual.name,
                     "device": actual_stat.st_dev,
                     "inode": actual_stat.st_ino,
@@ -290,16 +295,10 @@ def clean_acquisition_source(
         name = basename(item.get("filename"))
         expected = expected_by_name.get(name.casefold())
 
-        if expected is None:
+        if expected is None or expected["retained"]:
             continue
 
-        state = (
-            str(item.get("state") or "")
-            .replace("_", "")
-            .casefold()
-        )
-
-        if state not in active_states:
+        if not state_tokens(item.get("state")) & active_states:
             continue
 
         # A tracked file's directory must be explicit. If it is missing,
@@ -359,16 +358,10 @@ def clean_acquisition_source(
         name = basename(item.get("filename"))
         expected = expected_by_name.get(name.casefold())
 
-        if expected is None:
+        if expected is None or expected["retained"]:
             continue
 
-        state = (
-            str(item.get("state") or "")
-            .replace("_", "")
-            .casefold()
-        )
-
-        if state not in active_states:
+        if not state_tokens(item.get("state")) & active_states:
             continue
 
         normalized_directory = transfer_directory(item)
@@ -453,7 +446,15 @@ def clean_acquisition_source(
                 ):
                     return False
 
+            complete = [item for item in planned_deletions if item["size"] == item["expected"]["size"]]
+            if retained is not None:
+                keys = {item["expected"]["name"].casefold() for item in complete}
+                if len(keys) != len(complete):
+                    return False
+                retained.extend(dict(item, folder=str(resolved_target)) for item in complete)
             for item in planned_deletions:
+                if retained is not None and item["size"] == item["expected"]["size"]:
+                    continue
                 os.unlink(item["name"], dir_fd=target_fd)
 
             # Remove only the same directory inode, and only when empty.
@@ -465,7 +466,8 @@ def clean_acquisition_source(
                 or (named_target_stat.st_dev, named_target_stat.st_ino) != target_identity
             ):
                 return False
-            os.rmdir(target_name, dir_fd=parent_fd)
+            if not retained:
+                os.rmdir(target_name, dir_fd=parent_fd)
         elif planned_deletions:
             return False
 

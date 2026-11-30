@@ -1180,11 +1180,12 @@ def _discovery_live_download_progress(job):
             base_url, {"X-API-KEY": api_key}, username
         )
     except Exception:
+        retained = sum(1 for item in expected_files if item.get("retained"))
         return {
             "available": False,
             "total_tracks": len(expected_files),
-            "remaining_tracks": len(expected_files),
-            "completed_tracks": 0,
+            "remaining_tracks": len(expected_files) - retained,
+            "completed_tracks": retained,
             "percent": None,
             "speed_bytes_per_second": None,
         }
@@ -1412,9 +1413,7 @@ def discovery_skip_acquisition_source(artist, album):
         json_module=json,
     ), ensure_ascii=False)
 
-def _discovery_cancel_and_clean_source(
-    download_root, candidate, base_url, headers
-):
+def _discovery_cancel_and_clean_source(download_root, candidate, base_url, headers, *, retained=None):
     """Compatibility adapter for the directly testable cleanup implementation."""
     return _clean_acquisition_source(
         download_root,
@@ -1423,7 +1422,7 @@ def _discovery_cancel_and_clean_source(
         headers,
         safe_folder_name=_discovery_safe_folder_name,
         download_transfer_files=_slskd_download_transfer_files,
-        http_client=httpx,
+        http_client=httpx, retained=retained,
     )
 
 def _discovery_switch_to_next_source(artist, album, candidate, settings, download_root, headers, reason):

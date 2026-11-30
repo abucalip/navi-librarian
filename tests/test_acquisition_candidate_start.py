@@ -54,6 +54,13 @@ class CandidateStartValidationTests(unittest.TestCase):
             sleep=self.clock.sleep,
         )
 
+    def test_terminal_flags_take_precedence_without_polling_again(self):
+        for state, expected in (("Completed, Succeeded", True), ("Completed, Errored", False),
+                                ("Completed, TimedOut", False)):
+            self.transfers = [{"filename": "Album/01.flac", "state": state}]
+            self.assertIs(self.run_check({"username": "peer", "files": self.transfers}), expected)
+            self.assertEqual(self.clock.value, 0)
+
     def test_rejects_parent_traversal_before_transfer_lookup(self):
         result = self.run_check({
             "username": "peer",
