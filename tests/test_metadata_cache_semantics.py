@@ -326,50 +326,45 @@ class AlbumDetailsTests(_Case):
 
 
 class ArtistBioTests(_Case):
-    def test_a_found_bio_is_kept_a_day_and_stored_under_its_key(self):
-        with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("A band.", True, "wikipedia")) as wikipedia:
-            metadata.artist_bio("Portishead")
-            expected = {"bio": "A band.", "source": "wikipedia"}
-            self.assertEqual(self.store.data, {"artist-bio:v6:portishead": expected})
-            self.store.data.clear()  # Isolate the one-day memory TTL from the longer persistent TTL.
-            self.clock.now += DAY - 1
-            self.assertEqual(metadata.artist_bio("Portishead")["bio"], "A band.")
-            wikipedia.assert_called_once()
-            self.clock.now += 2
-            metadata.artist_bio("Portishead")
-            self.assertEqual(wikipedia.call_count, 2)
-        self.assertEqual(self.store.reads[-1], ("artist-bio:v6:portishead", persistent_metadata.FOUND_TTL))
-
-    def test_redirect_fix_ignores_persisted_wikipedia_summaries(self):
-        old_bio = {"bio": "Short Wikipedia summary.", "source": "wikipedia"}
-        self.store.data["artist-bio:v2:portishead"] = old_bio
-        self.store.data["artist-bio:v4:portishead"] = dict(old_bio)
-        self.store.data["artist-bio:v5:portishead"] = dict(old_bio)
+    def test_wikipedia_is_retried_after_an_hour_and_never_persisted(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography",
-                          return_value=("Full Apple Music biography.", True)) as apple, \
-             patch.object(metadata, "_load_wikipedia_artist_bio") as wikipedia:
-            result = metadata.artist_bio("Portishead")
+                          side_effect=[(None, True), ("Full Apple Music biography.", True)]) as apple, \
+             patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Short summary.", True, "wikipedia")):
+            self.assertEqual(metadata.artist_bio("Portishead")["source"], "wikipedia")
+            self.assertEqual(self.store.data, {})
+            self.clock.now += HOUR - 1
+            self.assertEqual(metadata.artist_bio("Portishead")["source"], "wikipedia")
+            apple.assert_called_once()
+            self.clock.now += 2
+            self.assertEqual(metadata.artist_bio("Portishead")["source"], "apple_music")
 
-        self.assertEqual(result["bio"], "Full Apple Music biography.")
-        self.assertEqual(result["source"], "apple_music")
-        apple.assert_called_once()
+    def test_catalog_lookup_ignores_persisted_wikipedia_summaries(self):
+        old_bio = {"bio": "Short Wikipedia summary.", "source": "wikipedia"}
+        self.store.data["artist-bio:v6:portishead"] = old_bio
+        with patch.object(metadata.apple_artist_bio, "lookup_artist_biography",
+                          return_value=(None, True)), \
+             patch.object(metadata.deezer_artist_bio, "lookup_artist_biography",
+                          return_value=("Full Deezer biography.", True)) as deezer, \
+             patch.object(metadata, "_load_wikipedia_artist_bio") as wikipedia:
+            result = metadata.artist_bio("Portishead", librarian=object())
+
+        self.assertEqual(result["bio"], "Full Deezer biography.")
+        self.assertEqual(result["source"], "deezer")
+        deezer.assert_called_once()
         wikipedia.assert_not_called()
-        self.assertEqual(self.store.data["artist-bio:v2:portishead"], old_bio)
-        self.assertEqual(self.store.data["artist-bio:v4:portishead"], old_bio)
-        self.assertEqual(self.store.data["artist-bio:v5:portishead"], old_bio)
-        self.assertEqual(self.store.data["artist-bio:v6:portishead"], {
-            "bio": "Full Apple Music biography.", "source": "apple_music",
+        self.assertEqual(self.store.data["artist-bio:v6:portishead"], old_bio)
+        self.assertEqual(self.store.data["artist-bio:v7:portishead"], {
+            "bio": "Full Deezer biography.", "source": "deezer",
         })
-        self.assertEqual(self.store.reads[-1], ("artist-bio:v6:portishead", persistent_metadata.FOUND_TTL))
+        self.assertEqual(self.store.reads[-1], ("artist-bio:v7:portishead", persistent_metadata.FOUND_TTL))
 
     def test_the_route_keeps_a_navidrome_bio_in_memory_only_after_external_misses(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")), \
              patch.object(metadata, "_navidrome_artist_bio", return_value="From the library.") as local:
-            result = metadata.artist_bio_route("Artist", object())
+            result = metadata.artist_bio_route("Artist", metadata.Response(), object())
             self.assertEqual(result["bio"], "From the library.")
             self.assertEqual(result["source"], "navidrome")
         local.assert_called_once()
