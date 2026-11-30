@@ -38,6 +38,15 @@ class AppleTests(unittest.TestCase):
         self.assertIsNone(select_apple_artwork(results, "Artist", "Album"))
         self.assertIsNone(select_apple_artwork(results, "", "Album"))
 
+    def test_matches_diacritics_ampersand_and_leading_the(self):
+        results = [{
+            "artistName": "Echo and the Bunnymen",
+            "collectionName": "Ocean Rain",
+            "artworkUrl100": "https://i/a/100x100bb.jpg",
+        }]
+        found = select_apple_artwork(results, "Echo & the Bunnymen", "Ocean Rain")
+        self.assertEqual(found["artwork_url"], "https://i/a/600x600bb.jpg")
+
 
 class QobuzTests(unittest.TestCase):
     def test_parses_embedded_albums_and_selects_exact_match(self):
@@ -105,6 +114,26 @@ class RouteFallbackTests(unittest.TestCase):
         result, _ = self._run([_Resp({"data": []}), RuntimeError("down")])
         self.assertTrue(result.get("retryable"))
 
+    def test_fielded_deezer_search_recovers_remaster_for_exact_artist(self):
+        deezer = {"data": [
+            {"artist": {"name": "Radiohead Tribute"}, "title": "OK Computer", "cover_big": "https://images.test/tribute.jpg"},
+            {"artist": {"name": "Radiohead"}, "title": "OK Computer (Remastered)", "cover_big": "https://images.test/remaster.jpg"},
+        ]}
+        result, _ = self._run([_Resp({"data": []}), _Resp(deezer)], rgid=RGID)
+        self.assertEqual(result["artwork_url"], "https://images.test/remaster.jpg")
+
+    def test_typographic_apostrophe_is_normalized_in_provider_queries(self):
+        with patch.object(metadata, "_EXTERNAL_HTTP") as client, \
+             patch.object(metadata.persistent_metadata, "read", return_value=None), \
+             patch.object(metadata.persistent_metadata, "write"):
+            client.get.side_effect = [_Resp({"data": [{
+                "artist": {"name": "Marvin Gaye"}, "title": "What's Going On",
+                "cover_big": "https://images.test/whats-going-on.jpg",
+            }]})]
+            result = metadata.album_artwork("Marvin Gaye", "What’s Going On")
+        self.assertEqual(result["artwork_url"], "https://images.test/whats-going-on.jpg")
+        self.assertIn("What%27s+Going+On", client.get.call_args.args[0])
+
     def test_archive_hit_and_miss_are_cached_by_release_group(self):
         other_group = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         url = f"https://coverartarchive.org/release-group/{RGID}/front-500"
@@ -116,13 +145,13 @@ class RouteFallbackTests(unittest.TestCase):
             client.head.assert_not_called()
             self.assertIsNone(metadata.album_artwork("Radiohead", "OK Computer", other_group)["artwork_url"])
             self.assertIsNone(metadata.album_artwork("Radiohead", "OK Computer", other_group)["artwork_url"])
-            result = metadata.album_artwork("Radiohead", "OK Computer", RGID.upper())
+            result = metadata.album_artwork("Radiohead", "OK Computer", f" {RGID.upper()} ")
             self.assertEqual(result["source"], "Cover Art Archive")
             self.assertEqual(result["artwork_url"], url)
             self.assertEqual(metadata.album_artwork("Radiohead", "OK Computer", RGID), result)
         self.assertEqual(client.get.call_count, 4)
         self.assertEqual(client.head.call_count, 2)
-        client.head.assert_called_with(url, headers={"Accept": "image/*"}, follow_redirects=False)
+        client.head.assert_called_with(url, timeout=6.0, headers={"Accept": "image/*"}, follow_redirects=False)
 
     def test_archive_timeout_is_retryable_and_does_not_poison_a_later_hit(self):
         with patch.object(metadata, "_EXTERNAL_HTTP") as client, \

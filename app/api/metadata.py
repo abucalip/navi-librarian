@@ -28,7 +28,7 @@ from app.services import (
     album_links, album_page_sources, album_review_sources, persistent_metadata, stale_refresh,
 )
 from app.services.layered_cache import LayeredCache, Loaded, with_fetched_at
-from app.services.deezer_album_matching import exact_album_matches, release_year
+from app.services.deezer_album_matching import exact_artist_matches, release_year
 from discovery.identity import MBID_PATTERN
 from intelligence.artwork.fetchers import ArchiveUnavailable, cover_archive_front
 from integrations.musicbrainz.album_year import (
@@ -727,12 +727,26 @@ def _load_artist_image(name: str):
     return album_page_sources.load_artist_image(_EXTERNAL_HTTP.get, name)
 
 
+_QUERY_PUNCTUATION = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u2013": "-",
+    "\u2014": "-",
+})
+
+
+def _search_query_text(value: str) -> str:
+    """Fold typographic punctuation from MusicBrainz into ASCII for catalog searches."""
+    return value.translate(_QUERY_PUNCTUATION)
+
+
 def _fallback_album_artwork(artist: str, album: str) -> tuple[dict | None, bool]:
     """An exact-match cover from Apple Music, else Qobuz. Returns ``(result, had_error)``."""
     had_error = False
+    query = f"{_search_query_text(artist)} {_search_query_text(album)}".strip()
     try:
         response = _EXTERNAL_HTTP.get("https://itunes.apple.com/search", params={
-            "term": f"{artist} {album}", "entity": "album", "limit": 10})
+            "term": query, "entity": "album", "limit": 10})
         response.raise_for_status()
         found = select_apple_artwork(response.json().get("results") or [], artist, album)
         if found:
@@ -741,7 +755,7 @@ def _fallback_album_artwork(artist: str, album: str) -> tuple[dict | None, bool]
         had_error = True
     try:
         response = _EXTERNAL_HTTP.get(
-            "https://www.qobuz.com/us-en/search", params={"q": f"{artist} {album}"},
+            "https://www.qobuz.com/us-en/search", params={"q": query},
             headers=_APPLE_PAGE_HEADERS, follow_redirects=True)
         response.raise_for_status()
         found = select_qobuz_artwork(parse_qobuz_albums(response.text), artist, album)
@@ -763,7 +777,7 @@ def album_artwork(artist: str = "", album: str = "", rgid: str = ""):
     result = _artwork_cache.get_or_load(
         key, lambda: _load_album_artwork(artist, album), store_key="album-artwork:v2:" + key[0] + ":" + key[1],
         accept_stored=_has_artwork, stored_ttl=_ARTWORK_CACHE_TTL)
-    rgid = rgid.lower()
+    rgid = rgid.strip().lower()
     if result["artwork_url"] or not (artist and album and MBID_PATTERN.fullmatch(rgid)):
         return result
 
@@ -780,12 +794,12 @@ def album_artwork(artist: str = "", album: str = "", rgid: str = ""):
 
 
 def _load_archive_front(rgid: str) -> Loaded:
-    url = cover_archive_front(_EXTERNAL_HTTP.head, rgid)
+    url = cover_archive_front(lambda target, **kw: _EXTERNAL_HTTP.head(target, timeout=6.0, **kw), rgid)
     return Loaded(url, memory_ttl=_ARTWORK_CACHE_TTL if url else _ARTWORK_NEGATIVE_CACHE_TTL)
 
 
 def _search_deezer_artwork(term: str):
-    query = urlencode({"q": term, "limit": 8})
+    query = urlencode({"q": term, "limit": 12})
     response = _EXTERNAL_HTTP.get("https://api.deezer.com/search/album?" + query)
     response.raise_for_status()
     return album_page_sources.deezer_albums(response)
@@ -794,13 +808,16 @@ def _search_deezer_artwork(term: str):
 def _load_album_artwork(artist: str, album: str):
     result = {"artwork_url": None, "image_kind": "album", "source": "Deezer"}
     provider_failed = False
+    search_artist = _search_query_text(artist)
+    search_album = _search_query_text(album)
     try:
-        albums = _search_deezer_artwork(f"{artist} {album}".strip())
+        albums = _search_deezer_artwork(f"{search_artist} {search_album}".strip())
         result = select_album_artwork(albums, artist, album) or result
-        if not result["artwork_url"] and artist and album and '"' not in artist + album:
-            # The fielded search can find exact releases ranked outside the plain-text results.
-            albums = _search_deezer_artwork(f'artist:"{artist}" album:"{album}"')
-            match = select_album_artwork(exact_album_matches(albums, artist, album), artist, album)
+        if not result["artwork_url"] and artist and album and '"' not in search_artist + search_album:
+            # The fielded search can find releases ranked outside the plain-text results;
+            # filter by exact artist so tribute acts cannot match, while still allowing remasters/editions.
+            albums = _search_deezer_artwork(f'artist:"{search_artist}" album:"{search_album}"')
+            match = select_album_artwork(exact_artist_matches(albums, artist), artist, album)
             if match and match["artwork_url"]:
                 result = match
     except Exception:

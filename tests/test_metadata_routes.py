@@ -349,7 +349,7 @@ class MetadataRoutesTests(unittest.TestCase):
             ]})
             result = metadata.album_artwork("Tony Allen", "The Creator")
 
-        client.get.assert_called_once_with("https://api.deezer.com/search/album?q=Tony+Allen+The+Creator&limit=8")
+        client.get.assert_called_once_with("https://api.deezer.com/search/album?q=Tony+Allen+The+Creator&limit=12")
         self.assertEqual(result["artwork_url"], cover)
         self.assertEqual(result["source"], "Deezer")
 

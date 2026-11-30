@@ -13,7 +13,7 @@ import re
 from collections.abc import Iterable
 from typing import Any
 
-from app.services.deezer_album_matching import normalize_catalog_name
+from app.services.deezer_album_matching import artist_names_match, fold_catalog_name
 
 _EDITION_SUFFIX = re.compile(r"\s+-\s+(single|ep)$", re.IGNORECASE)
 _LIVE_PROPS = re.compile(r'data-live-props-value="([^"]*)"')
@@ -21,15 +21,15 @@ _LIVE_PROPS = re.compile(r'data-live-props-value="([^"]*)"')
 
 def select_apple_artwork(results: Iterable[dict[str, Any]], artist: str, album: str) -> dict[str, Any] | None:
     """The 600px cover of the iTunes Search collection whose artist and album match exactly."""
-    artist_key, album_key = normalize_catalog_name(artist), normalize_catalog_name(album)
+    artist_key, album_key = fold_catalog_name(artist), fold_catalog_name(album)
     if not artist_key or not album_key:
         return None
     for item in results:
         title = _EDITION_SUFFIX.sub("", str(item.get("collectionName") or ""))
         small = str(item.get("artworkUrl100") or "")
         if (
-            normalize_catalog_name(item.get("artistName")) == artist_key
-            and normalize_catalog_name(title) == album_key
+            artist_names_match(item.get("artistName"), artist)
+            and fold_catalog_name(title) == album_key
             and small.startswith("https://")
         ):
             return {
@@ -58,13 +58,14 @@ def parse_qobuz_albums(page: str) -> list[dict[str, Any]]:
 
 def select_qobuz_artwork(albums: Iterable[dict[str, Any]], artist: str, album: str) -> dict[str, Any] | None:
     """The large cover of the Qobuz album whose artist and album match exactly."""
-    artist_key, album_key = normalize_catalog_name(artist), normalize_catalog_name(album)
+    artist_key, album_key = fold_catalog_name(artist), fold_catalog_name(album)
     if not artist_key or not album_key:
         return None
     for item in albums:
         cover = str((item.get("image") or {}).get("large") or "")
-        names = [normalize_catalog_name(a.get("name")) for a in item.get("artists") or [] if isinstance(a, dict)]
-        if artist_key in names and normalize_catalog_name(item.get("title")) == album_key and cover.startswith("https://"):
+        title = _EDITION_SUFFIX.sub("", str(item.get("title") or ""))
+        artists = [a.get("name") for a in item.get("artists") or [] if isinstance(a, dict)]
+        if any(artist_names_match(name, artist) for name in artists) and fold_catalog_name(title) == album_key and cover.startswith("https://"):
             return {
                 "artwork_url": cover,
                 "image_kind": "album",

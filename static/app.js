@@ -1877,7 +1877,7 @@ function buildDashboardTile(item) {
   open.addEventListener('click', () => openAlbumModal(tile, open));
   tile.append(open);
 
-  attachArtwork(tile, artist, album);
+  attachArtwork(tile, artist, album, null, item.release_group_mbid);
 
   // The name above carries the album and artist, so the visible copy is hidden from assistive tech.
   const meta = document.createElement('div');
@@ -2524,6 +2524,10 @@ function albumArtworkKey(artist, album, rgid) {
   return JSON.stringify([artist.trim().toLocaleLowerCase(), album.trim().toLocaleLowerCase(), (rgid || '').toLowerCase()]);
 }
 
+function artworkRetryDelay(retries) {
+  return [2000, 5000, 10000][retries] + Math.floor(Math.random() * 1500);
+}
+
 function requestAlbumArtwork(artist, album, rgid) {
   const query = new URLSearchParams({artist, album});
   if (rgid) query.set('rgid', rgid);
@@ -2569,10 +2573,12 @@ function attachArtwork(card, artist, album, knownUrl = null, rgid = null) {
           if (retries < 3) {
             art.dataset.artworkRetries = String(retries + 1);
             // Provider outages are transient. Clear the in-page promise cache and
-            // retry with backoff instead of permanently leaving this card blank.
+            // retry with jittered backoff instead of permanently leaving this card blank.
             artworkRequests.delete(cacheKey);
             art.dataset.requested = '';
-            setTimeout(loadArtwork, [2000, 5000, 10000][retries]);
+            setTimeout(() => {
+              if (art.isConnected) loadArtwork();
+            }, artworkRetryDelay(retries));
           }
           return;
         }
@@ -2763,7 +2769,7 @@ function buildRecommendationRow(item, rank, options = {}) {
     row.append(numeral);
   }
 
-  attachArtwork(row, artist, album);
+  attachArtwork(row, artist, album, null, item.release_group_mbid);
 
   const main = document.createElement('div');
   main.className = 'row-main';
@@ -5465,7 +5471,9 @@ function buildSearchItem(item, surface = globalSearch, query = '') {
     content.addEventListener('click', () => (surface === librarySearch ? openFromLibrarySearch(content, target) : openFromSearch(target)));
   }
   content.className = 'search-item-content';
-  content.append(buildArtwork(item.type === 'album' ? sizedArtwork(item.artwork_url, 96) : item.artwork_url, 'search-item-art'));
+  content.append(item.type === 'album'
+    ? buildAlbumArtwork(item, 'search-item-art', 96)
+    : buildArtwork(item.artwork_url, 'search-item-art'));
   const text = document.createElement('span');
   text.className = 'search-item-text';
   addTextElement(text, 'span', 'search-item-name', searchItemName(item));
@@ -6037,7 +6045,9 @@ function buildAlbumArtwork(item, className, size) {
           if (retries < 3) {
             frame.dataset.artworkRetries = String(retries + 1);
             artworkRequests.delete(cacheKey);
-            setTimeout(frame.loadRemoteArtwork, [2000, 5000, 10000][retries]);
+            setTimeout(() => {
+              if (frame.isConnected) frame.loadRemoteArtwork();
+            }, artworkRetryDelay(retries));
           }
           return;
         }

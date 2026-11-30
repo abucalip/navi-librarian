@@ -64,12 +64,19 @@ class RemoteArtworkRetryTests(unittest.TestCase):
         body = JS[JS.index("function buildAlbumArtwork"):JS.index("function buildOwnedCheck")]
         self.assertIn("data.retryable", body)
         self.assertIn("artworkRequests.delete(cacheKey)", body)
+        self.assertIn("artworkRetryDelay(retries)", body)
+        self.assertIn("frame.isConnected", body)
 
     def test_listening_room_home_retries_transient_provider_failures(self):
         with open("static/listening-room/home.js", encoding="utf-8") as handle:
             home_js = handle.read()
         self.assertIn("data.retryable", home_js)
         self.assertIn("artworkRequests.delete(key)", home_js)
+        self.assertIn("artworkRetryDelay(retries)", home_js)
+
+    def test_non_listening_room_search_fetches_artwork_for_unowned_albums(self):
+        body = JS[JS.index("function buildSearchItem("):JS.index("function openFromSearch(")]
+        self.assertIn("buildAlbumArtwork(item, 'search-item-art', 96)", body)
 
 
 if __name__ == "__main__":
