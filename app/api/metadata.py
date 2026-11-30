@@ -766,10 +766,9 @@ def _load_album_artwork(artist: str, album: str):
     result = {"artwork_url": None, "image_kind": "album", "source": "Deezer"}
     provider_failed = False
     try:
-        if artist and album:
-            query = urlencode({"q": f'artist:"{artist}" album:"{album}"', "limit": 8})
-        else:
-            query = urlencode({"q": artist or album, "limit": 8})
+        # Deezer's fielded album search can omit releases indexed by its plain-text search.
+        # The artwork selector still checks the returned artist and album.
+        query = urlencode({"q": f"{artist} {album}".strip(), "limit": 8})
         endpoint = "https://api.deezer.com/search/album?" + query
         response = _EXTERNAL_HTTP.get(endpoint)
         response.raise_for_status()
