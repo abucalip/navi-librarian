@@ -146,6 +146,27 @@ class AppleArtistBioTests(unittest.TestCase):
 
         self.assertEqual(apple_artist_bio.lookup_artist_biography(broken, "Artist"), (None, False))
 
+    def test_classical_bio_fills_a_gap_in_the_regular_apple_catalog(self):
+        def respond(request):
+            if request.url.host == "itunes.apple.com":
+                return httpx.Response(200, json={"results": [
+                    {"wrapperType": "artist", "artistName": "Charles Mingus", "artistId": 478880},
+                ]})
+            if request.url.host == "music.apple.com":
+                return httpx.Response(200, text="<h1>Charles Mingus</h1>")
+            self.assertEqual(str(request.url), "https://classical.music.apple.com/us/artist/478880")
+            return httpx.Response(200, text="""
+                <h2>Biography</h2>
+                <p>Mingus was a jazz bassist &amp; composer.</p>
+                <p>He led the Jazz Workshop.</p>
+                <h2>Similar Artists</h2>
+                <p>Unrelated copy.</p>
+            """)
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            result = apple_artist_bio.lookup_artist_biography(client.get, "Charles Mingus")
+        self.assertEqual(result, ("Mingus was a jazz bassist & composer.\n\nHe led the Jazz Workshop.", True))
+
     def test_no_exact_artist_match_is_a_definitive_no_bio(self):
         class Response:
             def raise_for_status(self):

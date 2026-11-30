@@ -15,7 +15,17 @@ class ArtistBioResolutionTests(unittest.TestCase):
                 "Artist", entities,
                 {"wikibase_item": "Q42", "type": "standard", "extract": "  Artist  is a musician.\nMore details."},
             ),
-            "Artist is a musician.",
+            "Artist is a musician. More details.",
+        )
+
+    def test_preserves_the_lead_after_a_name_suffix(self):
+        entities = [{"id": "Q42", "label": "Charles Mingus", "description": "American jazz bassist"}]
+        extract = "Charles Mingus Jr. was an American jazz bassist. He also composed and led bands."
+        self.assertEqual(
+            resolve_artist_bio_with_source(
+                "Charles Mingus", entities, {"wikibase_item": "Q42", "type": "standard", "extract": extract}
+            ),
+            (extract, "wikipedia"),
         )
 
     def test_instrumentalist_descriptions_count_as_music_entities(self):
@@ -73,12 +83,12 @@ class ArtistBioResolutionTests(unittest.TestCase):
 
     def test_long_extract_is_bounded_without_truncating_mid_word(self):
         entities = [{"id": "Q8", "label": "Artist", "description": "A musician"}]
-        extract = "Artist is " + ("longword " * 60) + "."
+        extract = "Artist is " + ("longword " * 160) + "."
         result = resolve_artist_bio(
             "Artist", entities,
             {"wikibase_item": "Q8", "type": "standard", "extract": extract},
         )
-        self.assertLessEqual(len(result), 280)
+        self.assertLessEqual(len(result), 1200)
         self.assertTrue(result.endswith("…"))
         self.assertFalse(result.endswith("longw…"))
 

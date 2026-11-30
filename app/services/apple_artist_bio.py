@@ -7,14 +7,16 @@ Apple artist ID matches. JSON-LD description is a fallback. No developer token o
 
 from __future__ import annotations
 
-import html
 import json
 import re
 import unicodedata
 from typing import Any
 
+from app.services.artist_bio import clean_biography_html
+
 APPLE_SEARCH_URL = "https://itunes.apple.com/search"
 APPLE_PAGE_URL = "https://music.apple.com/{country}/artist/x/{artist_id}"
+APPLE_CLASSICAL_PAGE_URL = "https://classical.music.apple.com/{country}/artist/{artist_id}"
 APPLE_COUNTRIES = ("us",)
 APPLE_TIMEOUT = 2.0
 APPLE_HEADERS = {
@@ -32,25 +34,18 @@ _SERIALIZED_SERVER_DATA = re.compile(
     r"<script\b(?=[^>]*\bid=[\"']serialized-server-data[\"'])[^>]*>(.*?)</script\s*>",
     re.IGNORECASE | re.DOTALL,
 )
-_TAG = re.compile(r"<[^>]+>")
 _PLACEHOLDER = re.compile(r"\bApple[\s\u00a0]+Music\b", re.IGNORECASE)
+_CLASSICAL_BIO_SECTION = re.compile(
+    r"<h2\b[^>]*>\s*Biography\s*</h2>(.*?)(?=<h[1-6]\b|</section\s*>|</main\s*>|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_PARAGRAPH = re.compile(r"<p\b[^>]*>(.*?)</p\s*>", re.IGNORECASE | re.DOTALL)
 
 
 def normalize_artist_name(value: str) -> str:
     """Compare names without case, accents, punctuation, or spacing differences."""
     decomposed = unicodedata.normalize("NFKD", str(value or "").casefold())
     return "".join(char for char in decomposed if char.isalnum())
-
-
-def _clean_text(value: str) -> str:
-    """Strip Apple's light markup while preserving paragraph and line breaks."""
-    text = html.unescape(value or "")
-    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"</p\s*>", "\n\n", text, flags=re.IGNORECASE)
-    text = re.sub(r"<p\b[^>]*>", "", text, flags=re.IGNORECASE)
-    text = _TAG.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
-    lines = [re.sub(r"[^\S\n]+", " ", line).strip() for line in text.split("\n")]
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def _find_page_biography(node: Any, artist_id: str, depth: int = 0) -> str | None:
@@ -68,7 +63,7 @@ def _find_page_biography(node: Any, artist_id: str, depth: int = 0) -> str | Non
             and ("bio" in node or "circleArtwork" in node)
         ):
             bio = node.get("bio")
-            return _clean_text(bio) if isinstance(bio, str) else None
+            return clean_biography_html(bio) if isinstance(bio, str) else None
         for value in node.values():
             found = _find_page_biography(value, artist_id, depth + 1)
             if found:
@@ -103,7 +98,7 @@ def _find_description(node: Any, wanted: str, depth: int = 0) -> str | None:
             and any(str(kind).rstrip("/").rsplit("/", 1)[-1].casefold() in allowed for kind in types)
             and isinstance(description, str)
         ):
-            text = _clean_text(description)
+            text = clean_biography_html(description)
             if text and not _is_placeholder(text):
                 return text
         for value in node.values():
@@ -158,6 +153,14 @@ def _exact_artist_id(results: list[dict[str, Any]], artist: str) -> int | None:
     return next(iter(matches)) if len(matches) == 1 else None
 
 
+def _parse_classical_biography(page: str) -> str | None:
+    section = _CLASSICAL_BIO_SECTION.search(page)
+    if section is None:
+        return None
+    paragraphs = [clean_biography_html(value) for value in _PARAGRAPH.findall(section.group(1))]
+    return "\n\n".join(filter(None, paragraphs)) or None
+
+
 def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
     """Return (biography, answered): answered distinguishes a no-bio result from provider failure."""
     name = str(artist or "").strip()
@@ -179,7 +182,7 @@ def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
     if artist_id is None:
         return None, True
 
-    answered = False
+    answered = True
     for country in APPLE_COUNTRIES:
         try:
             response = get(
@@ -189,10 +192,28 @@ def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
                 timeout=APPLE_TIMEOUT,
             )
             response.raise_for_status()
-            answered = True
             biography = parse_artist_biography(response.text, name, artist_id)
             if biography:
                 return biography, True
         except Exception:
-            continue
+            answered = False
+
+    # Some artists have an editorial biography only in the Classical catalog.
+    try:
+        response = get(
+            APPLE_CLASSICAL_PAGE_URL.format(country=APPLE_COUNTRIES[0], artist_id=artist_id),
+            headers=APPLE_HEADERS,
+            follow_redirects=True,
+            timeout=APPLE_TIMEOUT,
+        )
+        if response.status_code == 404:
+            return None, answered
+        response.raise_for_status()
+        if response.url.path.rstrip("/").rsplit("/", 1)[-1] != str(artist_id):
+            return None, False
+        biography = _parse_classical_biography(response.text)
+        if biography:
+            return biography, True
+    except Exception:
+        return None, False
     return None, answered

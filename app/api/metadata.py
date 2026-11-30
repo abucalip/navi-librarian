@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_librarian
 from app.services.artist_bio import resolve_artist_bio_with_source
-from app.services import apple_artist_bio, artist_photo_sources
+from app.services import apple_artist_bio, artist_photo_sources, deezer_artist_bio
 from app.services.fallback_artwork import (
     parse_qobuz_albums, select_apple_artwork, select_qobuz_artwork,
 )
@@ -47,14 +47,14 @@ _EXTERNAL_HTTP = runtime_metrics.MeteredClient(
 )
 
 # The same provider order is used by the standalone route and artist-page sections:
-# Apple Music first, identity-checked Wikipedia/Wikidata second, Navidrome last.
+# Apple Music, Deezer, identity-checked Wikipedia/Wikidata, then Navidrome.
 _ARTIST_BIO_CACHE_TTL = 24 * 60 * 60
 _ARTIST_BIO_NEGATIVE_TTL = 60 * 60
 _artist_bio_cache = LayeredCache("artist-bio")
 
 
 def _navidrome_artist_bio(librarian, name):
-    """The library's own biography, used only after Apple Music and Wikipedia have no usable bio."""
+    """The library's own biography, used after the direct providers."""
     if librarian is None:
         return ""
     try:
@@ -73,7 +73,7 @@ def _navidrome_artist_bio(librarian, name):
 
 @router.get("/api/artist-bio")
 def artist_bio_route(artist: str, librarian=Depends(get_librarian)):
-    """Return the first available biography: Apple Music, Wikipedia, then Navidrome."""
+    """Return the first available biography from the shared resolver."""
     return artist_bio(artist, librarian=librarian)
 
 
@@ -88,7 +88,7 @@ def artist_bio(artist: str, librarian=None):
     value = _artist_bio_cache.get_or_load(
         cache_key,
         lambda: _load_artist_bio(name, librarian),
-        store_key="artist-bio:v4:" + key,
+        store_key="artist-bio:v6:" + key,
         stored_ttl=_ARTIST_BIO_CACHE_TTL,
         accept_stored=lambda item: isinstance(item, dict) and "bio" in item and "source" in item,
     )
@@ -149,30 +149,34 @@ def _load_artist_bio(name, librarian=None):
             persist=True,
         )
 
-    wikipedia_bio, wikipedia_answered, wikipedia_source = _load_wikipedia_artist_bio(name)
-    if wikipedia_bio:
-        # Do not let a temporary Apple outage persistently demote the primary source.
-        wikipedia_ttl = _ARTIST_BIO_CACHE_TTL if apple_answered else 60
+    deezer_bio, deezer_answered = deezer_artist_bio.lookup_artist_biography(_EXTERNAL_HTTP, name)
+    if deezer_bio:
         return Loaded(
-            {"bio": wikipedia_bio, "source": wikipedia_source},
-            memory_ttl=wikipedia_ttl,
+            {"bio": deezer_bio, "source": "deezer"},
+            memory_ttl=_ARTIST_BIO_CACHE_TTL if apple_answered else 60,
             persist=apple_answered,
         )
 
+    catalogs_answered = apple_answered and deezer_answered
+    wikipedia_bio, wikipedia_answered, wikipedia_source = _load_wikipedia_artist_bio(name)
+    if wikipedia_bio:
+        return Loaded(
+            {"bio": wikipedia_bio, "source": wikipedia_source},
+            memory_ttl=_ARTIST_BIO_CACHE_TTL if catalogs_answered else 60,
+            persist=catalogs_answered,
+        )
+
+    answered = catalogs_answered and wikipedia_answered
     navidrome_bio = _navidrome_artist_bio(librarian, name) if librarian is not None else ""
     if navidrome_bio:
         # Navidrome is deliberately a final, library-only fallback; keep it in memory, not the
         # persistent provider cache, so a later library-agent update can become visible.
-        # If either external provider failed, retry soon so Navidrome does not mask a recovered
-        # Apple Music or Wikipedia source for a full day.
-        navidrome_ttl = _ARTIST_BIO_CACHE_TTL if apple_answered and wikipedia_answered else 60
         return Loaded(
             {"bio": navidrome_bio, "source": "navidrome"},
-            memory_ttl=navidrome_ttl,
+            memory_ttl=_ARTIST_BIO_CACHE_TTL if answered else 60,
         )
 
     # A definitive miss can be retried after an hour. A failed upstream lookup is retried sooner.
-    answered = apple_answered and wikipedia_answered
     return Loaded(
         {"bio": "", "source": None},
         memory_ttl=_ARTIST_BIO_NEGATIVE_TTL if answered else 60,
