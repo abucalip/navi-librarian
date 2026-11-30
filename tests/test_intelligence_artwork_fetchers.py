@@ -66,6 +66,15 @@ class FetcherTests(unittest.TestCase):
         self.assertEqual(len(clock.slept), 1)
         self.assertAlmostEqual(clock.slept[0], 1.0)
 
+    def test_nonwaiting_probe_declines_a_busy_host_slot(self):
+        clock = Clock()
+        pacer = HostPacer(clock=clock.now, sleep=clock.sleep, lanes={})
+        self.assertTrue(pacer.acquire("coverartarchive.org"))
+        self.assertFalse(pacer.acquire("coverartarchive.org", wait_for_slot=False))
+        self.assertEqual(clock.slept, [])
+        clock.t += 1
+        self.assertTrue(pacer.acquire("coverartarchive.org", wait_for_slot=False))
+
     def test_429_closes_the_host_and_is_never_empty(self):
         f, urls, clock = make([(429, b"", 30.0), {"images": [{"id": 1}]}])
         self.assertEqual(f.fetch_release_index(R1).state, "unavailable")

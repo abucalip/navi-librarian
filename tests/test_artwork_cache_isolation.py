@@ -11,6 +11,13 @@ def load_page_script():
 
 
 class ArtworkCacheIsolationTests(unittest.TestCase):
+    def test_album_lookup_passes_release_group_and_distinguishes_cached_editions(self):
+        page = load_page_script()
+        lookup = page[page.index("function albumArtworkKey"):page.index("function attachArtwork")]
+        self.assertIn("(rgid || '').toLowerCase()", lookup)
+        self.assertIn("query.set('rgid', rgid)", lookup)
+        self.assertIn("requestAlbumArtwork(item.artist, item.name, item.release_group_mbid)", page)
+
     def test_album_year_and_artwork_use_distinct_request_caches(self):
         page = load_page_script()
 

@@ -84,6 +84,7 @@ class ArtworkRetryTests(unittest.TestCase):
              patch.object(metadata.persistent_metadata, "write"):
             client.get.side_effect = [
                 _Resp({"data": []}),
+                _Resp({"data": []}),
                 TimeoutError("Apple Music timeout"),
                 _Resp(text=qobuz_html),
             ]

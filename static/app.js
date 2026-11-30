@@ -1718,7 +1718,7 @@ async function openAlbumModal(card, returnFocus = card) {
           return {};
         }),
       // Same key as the card artwork, so a cover the card already fetched is not asked for again.
-      cachedJSONRequest(artworkRequests, artist.trim().toLocaleLowerCase() + '::' + album.trim().toLocaleLowerCase(), '/api/artwork?' + query.toString()).catch(() => null)
+      requestAlbumArtwork(artist, album, metadata.release_group_mbid).catch(() => null)
     ]);
     if (activeAlbumModal !== opened) return;
     const artworkUrl = details.artwork_url || (art && art.artwork_url) || (isListeningRoom() && metadata.artwork_url);
@@ -2171,7 +2171,7 @@ function buildListCard(item, options = {}) {
   const card = document.createElement('article');
   card.className = 'card editorial-card';
   makeAlbumCardInteractive(card, artist, album, item);
-  attachArtwork(card, artist, album);
+  attachArtwork(card, artist, album, null, item.release_group_mbid);
   if (options.tag) addTextElement(card, 'p', 'card-category', options.tag);
   const title = document.createElement('h3');
   linkAlbumName(title, artist, album, item);
@@ -2438,7 +2438,7 @@ function buildShelfCard(item, withActions = false) {
     : namedAlbumTarget(item.artist, item.name, item)));
   card.append(open);
 
-  attachArtwork(card, item.artist, item.name, item.owned ? sizedArtwork(item.artwork_url, 300) : null);
+  attachArtwork(card, item.artist, item.name, item.owned ? sizedArtwork(item.artwork_url, 300) : null, item.release_group_mbid);
   let footGroup = null;
   // The New releases shelf carries the same group as the cards; an album already in the library
   // keeps the check, and the other shelves keep their single Get.
@@ -2520,7 +2520,18 @@ function loadDashboardShelves() {
   loadShelf('Frequent', '/api/dashboard/albums/frequent?count=20', data => data.items || []);
 }
 
-function attachArtwork(card, artist, album, knownUrl = null) {
+function albumArtworkKey(artist, album, rgid) {
+  return JSON.stringify([artist.trim().toLocaleLowerCase(), album.trim().toLocaleLowerCase(), (rgid || '').toLowerCase()]);
+}
+
+function requestAlbumArtwork(artist, album, rgid) {
+  const query = new URLSearchParams({artist, album});
+  if (rgid) query.set('rgid', rgid);
+  const cacheKey = albumArtworkKey(artist, album, rgid);
+  return cachedJSONRequest(artworkRequests, cacheKey, '/api/artwork?' + query);
+}
+
+function attachArtwork(card, artist, album, knownUrl = null, rgid = null) {
   const art = document.createElement('div');
   art.className = 'card-art';
   // A div has no role, and ARIA forbids naming a generic element, so the label was never
@@ -2550,9 +2561,8 @@ function attachArtwork(card, artist, album, knownUrl = null) {
   const loadArtwork = () => {
     if (art.dataset.requested) return;
     art.dataset.requested = 'true';
-    const query = new URLSearchParams({artist: artist || '', album: album || ''});
-    const cacheKey = (artist || '').trim().toLocaleLowerCase() + '::' + (album || '').trim().toLocaleLowerCase();
-    cachedJSONRequest(artworkRequests, cacheKey, '/api/artwork?' + query.toString())
+    const cacheKey = albumArtworkKey(artist || '', album || '', rgid);
+    requestAlbumArtwork(artist || '', album || '', rgid)
       .then(data => {
         if (data && data.retryable) {
           const retries = Number(art.dataset.artworkRetries || 0);
@@ -3642,7 +3652,7 @@ async function loadDiscovery(name, options = {}) {
       const card = document.createElement('article');
       card.className = 'card editorial-card';
       makeAlbumCardInteractive(card, artist, album, item);
-      attachArtwork(card, artist, album);
+      attachArtwork(card, artist, album, null, item.release_group_mbid);
 
       // The category tag carries no information here: every card in this section is a deep
       // dive, and the row heading already names the genre. Rendering it on all of them was
@@ -6019,9 +6029,8 @@ function buildAlbumArtwork(item, className, size) {
   const frame = buildArtwork(null, className);
   if (item.owned || !item.artist) return frame;
   frame.loadRemoteArtwork = () => {
-    const cacheKey = item.artist.trim().toLocaleLowerCase() + '::' + item.name.trim().toLocaleLowerCase();
-    const query = new URLSearchParams({artist: item.artist, album: item.name});
-    cachedJSONRequest(artworkRequests, cacheKey, '/api/artwork?' + query)
+    const cacheKey = albumArtworkKey(item.artist, item.name, item.release_group_mbid);
+    requestAlbumArtwork(item.artist, item.name, item.release_group_mbid)
       .then(data => {
         if (data && data.retryable) {
           const retries = Number(frame.dataset.artworkRetries || 0);
@@ -7256,6 +7265,7 @@ function setAlbumHero(target, seq) {
   hero.querySelector('.album-hero-art')?.remove();
   const frame = buildAlbumArtwork({
     artwork_url: target.artworkUrl, owned: target.owned, artist: target.artist, name: target.name,
+    release_group_mbid: target.mbid,
   }, 'album-hero-art', 500);
   if (isListeningRoom()) frame.prepend(listeningRoomCoverPlaceholder());
   tintAlbumPage(sizedArtwork(target.artworkUrl, 500), seq);

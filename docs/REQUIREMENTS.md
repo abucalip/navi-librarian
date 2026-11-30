@@ -41,7 +41,7 @@ Concise user-facing behavior ledger for the **server and web client** (native cl
 | LIB-04 | Hash routing (`#<page>`, `#library/artist|album|genre?...`) preserves page across refresh and browser Back/Forward without storing tokens. | Implemented |
 | LIB-05 | Artist/album pages show 5 random similar artists and 7 albums ("All albums" when more); unowned albums show "Not in your library". | Implemented |
 | LIB-06 | Library page searches owned items (`scope=owned`) and browses Artists/Albums with persisted sort, order, list/grid, and tile size (`/api/library/artists`, `/api/library/albums`). | Implemented |
-| LIB-07 | Album covers never fall back to artist photos; `/api/artwork` uses Deezer → Apple Music → Qobuz on exact artist+album match, or returns no cover. | Implemented |
+| LIB-07 | Album covers never fall back to artist photos. `/api/artwork` tries Deezer (plain-text, then fielded), Apple Music, Qobuz, and Cover Art Archive when a release-group ID is supplied. | Implemented |
 | LIB-08 | Owned tracks on album pages show a quality badge (e.g. `FLAC 16/44`, `MP3 320k`); unowned/unknown tracks show none. | Implemented |
 | LIB-09 | Multi-disc albums group tracks under `Disc N` headings with per-disc numbering. | Implemented |
 | DASH-01 | Dashboard shows Genres grid (top 12, expandable to 60) under Recommended. | Implemented |
