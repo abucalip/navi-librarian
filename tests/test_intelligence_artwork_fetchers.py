@@ -75,6 +75,19 @@ class FetcherTests(unittest.TestCase):
         clock.t += 1
         self.assertTrue(pacer.acquire("coverartarchive.org", wait_for_slot=False))
 
+    def test_bounded_wait_paces_burst_slots_up_to_max_wait(self):
+        clock = Clock()
+        pacer = HostPacer(clock=clock.now, sleep=clock.sleep, pace=1.0, lanes={})
+        self.assertTrue(pacer.acquire("coverartarchive.org", max_wait=2.0))
+        # Simulate two more callers arriving before the clock advances past the burst cap.
+        sleeps = []
+        pacer_burst = HostPacer(clock=lambda: 100.0, sleep=sleeps.append, pace=1.0, lanes={})
+        self.assertTrue(pacer_burst.acquire("coverartarchive.org", max_wait=2.0))
+        self.assertTrue(pacer_burst.acquire("coverartarchive.org", max_wait=2.0))
+        self.assertTrue(pacer_burst.acquire("coverartarchive.org", max_wait=2.0))
+        self.assertFalse(pacer_burst.acquire("coverartarchive.org", max_wait=2.0))
+        self.assertEqual(sleeps, [1.0, 2.0])
+
     def test_429_closes_the_host_and_is_never_empty(self):
         f, urls, clock = make([(429, b"", 30.0), {"images": [{"id": 1}]}])
         self.assertEqual(f.fetch_release_index(R1).state, "unavailable")

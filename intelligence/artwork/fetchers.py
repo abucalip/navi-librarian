@@ -77,22 +77,27 @@ class HostPacer:
             self._lanes = {MUSICBRAINZ_HOST: provider_gate.musicbrainz_lane(MUSICBRAINZ_MAX_WAIT)}
         return self._lanes.get(host)
 
-    def acquire(self, host: str, *, wait_for_slot: bool = True) -> bool:
-        """Wait for this host's turn. ``False`` (no wait) while the host is closed after a 429/503."""
+    def acquire(self, host: str, *, wait_for_slot: bool = True, max_wait: float | None = None) -> bool:
+        """Wait for this host's turn. ``False`` (no wait) when closed or the wait exceeds ``max_wait``."""
         lane = self._lane(host)
         if lane is not None:
             return lane.acquire()
+        wait = 0.0
         with self._lock:
             now = self._clock()
             if self._closed_until.get(host, 0.0) > now:
                 return False
-            wait = self._pace - (now - self._last.get(host, -self._pace))
+            next_slot = self._last.get(host, now - self._pace) + self._pace
+            wait = max(0.0, next_slot - now)
             if wait > 0:
-                if not wait_for_slot:
+                if not wait_for_slot or (max_wait is not None and wait > max_wait):
                     return False
-                self._sleep(wait)
-            self._last[host] = self._clock()
-            return True
+                self._last[host] = next_slot
+            else:
+                self._last[host] = now
+        if wait > 0:
+            self._sleep(wait)
+        return True
 
     def throttled(self, host: str, retry_after: float | None) -> None:
         lane = self._lane(host)
@@ -117,10 +122,13 @@ class ArchiveUnavailable(Exception):
     """Cover Art Archive could not answer the front-cover probe."""
 
 
+ARCHIVE_PROBE_MAX_WAIT = 6.0
+
+
 def cover_archive_front(head, rgid: str) -> str | None:
     """Probe a validated release group's 500px front thumbnail without fetching image bytes."""
     host = "coverartarchive.org"
-    if not ARTWORK_PACER.acquire(host, wait_for_slot=False):
+    if not ARTWORK_PACER.acquire(host, max_wait=ARCHIVE_PROBE_MAX_WAIT):
         raise ArchiveUnavailable
     url = f"{CAA_BASE}/release-group/{rgid}/front-500"
     response = head(url, headers={"Accept": "image/*"}, follow_redirects=False)
@@ -130,7 +138,7 @@ def cover_archive_front(head, rgid: str) -> str | None:
     if response.status_code == 404:
         ARTWORK_PACER.succeeded(host)
         return None
-    if response.status_code == 307:
+    if response.status_code in (302, 303, 307):
         try:
             destination = urlparse(response.headers.get("Location", ""))
         except ValueError as exc:

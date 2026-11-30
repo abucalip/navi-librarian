@@ -1,7 +1,19 @@
 """Pure matching policy for Deezer album metadata payloads."""
 
+import re
+import unicodedata
 from collections.abc import Iterable
 from typing import Any
+
+_AMPERSAND = re.compile(r"\s*&\s*")
+_LEADING_THE = re.compile(r"^the\s+", re.IGNORECASE)
+_LIGATURES = str.maketrans({
+    "æ": "ae",
+    "œ": "oe",
+    "ø": "o",
+    "đ": "d",
+    "ł": "l",
+})
 
 
 def normalize_catalog_name(value: Any) -> str:
@@ -9,18 +21,53 @@ def normalize_catalog_name(value: Any) -> str:
     return "".join(char.casefold() for char in str(value or "") if char.isalnum())
 
 
+def fold_catalog_name(value: Any) -> str:
+    """Normalize catalog names across diacritics, punctuation, case, and ``&``/``and``."""
+    text = _AMPERSAND.sub(" and ", str(value or ""))
+    decomposed = unicodedata.normalize("NFKD", text).casefold().translate(_LIGATURES)
+    return "".join(
+        char
+        for char in decomposed
+        if not unicodedata.combining(char) and char.isalnum()
+    )
+
+
+def artist_names_match(left: Any, right: Any) -> bool:
+    """True when two artist names match after catalog folding (tolerating a leading ``The``)."""
+    left_key = fold_catalog_name(left)
+    right_key = fold_catalog_name(right)
+    if not left_key or not right_key:
+        return False
+    if left_key == right_key:
+        return True
+    left_trimmed = fold_catalog_name(_LEADING_THE.sub("", str(left or "").strip()))
+    right_trimmed = fold_catalog_name(_LEADING_THE.sub("", str(right or "").strip()))
+    return bool(left_trimmed and left_trimmed != "the" and left_trimmed == right_trimmed)
+
+
+def exact_artist_matches(
+    albums: Iterable[dict[str, Any]], artist: str
+) -> list[dict[str, Any]]:
+    """Keep only catalog rows whose artist matches the requested artist."""
+    if not fold_catalog_name(artist):
+        return []
+    return [
+        item for item in albums
+        if artist_names_match((item.get("artist") or {}).get("name"), artist)
+    ]
+
+
 def exact_album_matches(
     albums: Iterable[dict[str, Any]], artist: str, album: str
 ) -> list[dict[str, Any]]:
     """Keep only catalog rows whose artist and album both match exactly."""
-    artist_key = normalize_catalog_name(artist)
-    album_key = normalize_catalog_name(album)
-    if not artist_key or not album_key:
+    album_key = fold_catalog_name(album)
+    if not fold_catalog_name(artist) or not album_key:
         return []
     return [
         item for item in albums
-        if normalize_catalog_name((item.get("artist") or {}).get("name")) == artist_key
-        and normalize_catalog_name(item.get("title")) == album_key
+        if artist_names_match((item.get("artist") or {}).get("name"), artist)
+        and fold_catalog_name(item.get("title")) == album_key
     ]
 
 
@@ -33,17 +80,18 @@ def release_year(value: Any) -> int | None:
 
 
 def artwork_match_score(item: dict[str, Any], artist: str, album: str) -> int:
-    """Score a Deezer album for artwork lookup, tolerating punctuation differences."""
-    candidate_artist = str((item.get("artist") or {}).get("name") or "").casefold()
+    """Score a Deezer album for artwork lookup, tolerating punctuation and diacritic differences."""
+    raw_candidate_artist = str((item.get("artist") or {}).get("name") or "")
+    candidate_artist = raw_candidate_artist.casefold()
     candidate_album = str(item.get("title") or "").casefold()
     artist_key = artist.casefold()
     album_key = album.casefold()
-    norm_artist = normalize_catalog_name(artist)
-    norm_candidate_artist = normalize_catalog_name(candidate_artist)
-    norm_album = normalize_catalog_name(album)
-    norm_candidate_album = normalize_catalog_name(candidate_album)
+    norm_artist = fold_catalog_name(artist)
+    norm_candidate_artist = fold_catalog_name(raw_candidate_artist)
+    norm_album = fold_catalog_name(album)
+    norm_candidate_album = fold_catalog_name(candidate_album)
     score = 0
-    if artist_key == candidate_artist or (norm_artist and norm_artist == norm_candidate_artist):
+    if artist_key == candidate_artist or artist_names_match(artist, raw_candidate_artist):
         score += 5
     elif (artist_key and artist_key in candidate_artist) or (
         norm_artist and norm_artist in norm_candidate_artist

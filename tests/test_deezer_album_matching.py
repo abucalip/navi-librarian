@@ -3,9 +3,12 @@
 import unittest
 
 from app.services.deezer_album_matching import (
+    artist_names_match,
     artwork_match_score,
     exact_album_matches,
+    exact_artist_matches,
     exact_album_release_year,
+    fold_catalog_name,
     normalize_catalog_name,
     release_year,
 )
@@ -59,6 +62,19 @@ class DeezerAlbumMatchingTests(unittest.TestCase):
         self.assertEqual(artwork_match_score(curly, "Destiny's Child", "The Writing's on the Wall"), 13)
         dashed = {"artist": {"name": "Björk"}, "title": "Debut — Expanded"}
         self.assertEqual(artwork_match_score(dashed, "Björk", "Debut"), 9)
+
+    def test_folding_matches_diacritics_ampersands_and_leading_the(self):
+        self.assertEqual(fold_catalog_name("Sigur Rós — Ágætis byrjun"), "sigurrosagaetisbyrjun")
+        self.assertEqual(fold_catalog_name("Echo & the Bunnymen"), fold_catalog_name("Echo and the Bunnymen"))
+        self.assertTrue(artist_names_match("The Velvet Underground", "Velvet Underground"))
+        self.assertFalse(artist_names_match("The", "The The"))
+        self.assertFalse(artist_names_match("Radiohead", "Radiohead Tribute"))
+        albums = [
+            {"artist": {"name": "Sigur Ros"}, "title": "Agaetis byrjun (Deluxe)"},
+            {"artist": {"name": "Sigur Ros Tribute"}, "title": "Agaetis byrjun"},
+        ]
+        self.assertEqual(exact_artist_matches(albums, "Sigur Rós"), [albums[0]])
+        self.assertEqual(artwork_match_score(albums[0], "Sigur Rós", "Ágætis byrjun"), 9)
 
 
 if __name__ == "__main__":

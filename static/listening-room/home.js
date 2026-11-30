@@ -263,7 +263,9 @@
               if (retries < 3) {
                 frame.dataset.artworkRetries = String(retries + 1);
                 artworkRequests.delete(key);
-                setTimeout(frame.loadRemoteArtwork, [2000, 5000, 10000][retries]);
+                setTimeout(() => {
+                  if (frame.isConnected) frame.loadRemoteArtwork();
+                }, artworkRetryDelay(retries));
               }
               return;
             }
