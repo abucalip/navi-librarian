@@ -1,6 +1,7 @@
 """Pure artist-biography resolution from Wikidata and Wikipedia payloads."""
 
 import re
+import textwrap
 from collections.abc import Iterable
 from typing import Any
 
@@ -46,10 +47,7 @@ def resolve_artist_bio_with_source(name: str, entities: Iterable[dict[str, Any]]
         if matching_entity:
             extract = " ".join(str(page.get("extract") or "").split())
             if extract:
-                match = re.search(r"^.*?[.!?](?=\s|$)", extract)
-                bio = match.group(0) if match else extract[:240]
-                if len(bio) > 280:
-                    bio = bio[:277].rsplit(" ", 1)[0] + "…"
+                bio = textwrap.shorten(extract, width=1200, placeholder="…")
                 source = "wikipedia"
 
     if not bio and music_entities:

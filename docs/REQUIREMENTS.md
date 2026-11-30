@@ -22,7 +22,7 @@ Concise user-facing behavior ledger for the **server and web client** (native cl
 | DISC-12 | Artist blocklist (`GET`/`DELETE /api/discovery/blocked-artists`): lifts read-time hide and score penalty while keeping separate album dismissals; blank artist is 400. | Implemented |
 | DISC-13 | Navidrome stars seed discovery (on by default, `GET`/`PUT /api/settings/star-seed`): one cached `getStarred2` read, reorders/replaces planned tag queries without adding provider calls. | Implemented (weights pending owner approval) |
 | DISC-14 | Discovery mode (`safer` / `balanced` / `deeper`, `GET`/`PUT /api/settings/discovery-mode`): scales gate-lens audience band max (`safer` 2×, `deeper` 0.5×) on next refresh. | Implemented (no client UI yet) |
-| META-01 | Artist bios use Apple Music (full About page, no developer token) → identity-checked Wikipedia/Wikidata → Navidrome fallback; `/api/artist-bio` and artist page share the resolver. | Implemented |
+| META-01 | Artist bios use Apple Music (About, then Classical Biography) → identity-checked Wikipedia/Wikidata → Navidrome fallback. `/api/artist-bio` and the artist page share the resolver. | Implemented |
 | ACQ-01 | Requesting an album does not navigate away from the current discovery page. | Implemented |
 | ACQ-02 | Clicking Get transitions to `requested` to prevent duplicate requests; failures restore usable state and show an error. | Implemented |
 | ACQ-03 | Each acquisition card has a persistent Dismiss control regardless of state. | Implemented |
