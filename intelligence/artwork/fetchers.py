@@ -122,7 +122,7 @@ class ArchiveUnavailable(Exception):
     """Cover Art Archive could not answer the front-cover probe."""
 
 
-ARCHIVE_PROBE_MAX_WAIT = 6.0
+ARCHIVE_PROBE_MAX_WAIT = 12.0
 
 
 def cover_archive_front(head, rgid: str) -> str | None:

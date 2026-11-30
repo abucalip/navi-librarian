@@ -34,9 +34,21 @@ class AppleTests(unittest.TestCase):
         self.assertEqual((found["source"], found["year"]), ("Apple Music", 2019))
 
     def test_near_matches_and_empty_names_return_nothing(self):
-        results = [{"artistName": "Artist", "collectionName": "Album (Deluxe)", "artworkUrl100": "https://i/100x100bb.jpg"}]
+        results = [
+            {"artistName": "Artist", "collectionName": "Album (Live)", "artworkUrl100": "https://i/100x100bb.jpg"},
+            {"artistName": "Artist", "collectionName": "Album II", "artworkUrl100": "https://i/100x100bb.jpg"},
+        ]
         self.assertIsNone(select_apple_artwork(results, "Artist", "Album"))
         self.assertIsNone(select_apple_artwork(results, "", "Album"))
+
+    def test_allows_standard_edition_suffixes_and_prefers_exact_title(self):
+        deluxe_only = [{"artistName": "Artist", "collectionName": "Album (Deluxe Edition)", "artworkUrl100": "https://i/d/100x100bb.jpg"}]
+        self.assertEqual(select_apple_artwork(deluxe_only, "Artist", "Album")["artwork_url"], "https://i/d/600x600bb.jpg")
+        both = [
+            {"artistName": "Artist", "collectionName": "Album (2011 Remaster)", "artworkUrl100": "https://i/r/100x100bb.jpg"},
+            {"artistName": "Artist", "collectionName": "Album", "artworkUrl100": "https://i/e/100x100bb.jpg"},
+        ]
+        self.assertEqual(select_apple_artwork(both, "Artist", "Album")["artwork_url"], "https://i/e/600x600bb.jpg")
 
     def test_matches_diacritics_ampersand_and_leading_the(self):
         results = [{
@@ -55,6 +67,14 @@ class QobuzTests(unittest.TestCase):
         self.assertEqual(found["artwork_url"], "https://s/1_600.jpg")
         self.assertEqual((found["source"], found["year"]), ("Qobuz", 1998))
         self.assertIsNone(select_qobuz_artwork(albums, "Radiohead", "Kid A"))
+
+    def test_allows_standard_remaster_and_deluxe_editions_but_not_live(self):
+        albums = [
+            {"title": "OK Computer (Live)", "artists": [{"name": "Radiohead"}], "image": {"large": "https://s/live.jpg"}},
+            {"title": "OK Computer (Remastered)", "artists": [{"name": "Radiohead"}], "image": {"large": "https://s/rem.jpg"}},
+        ]
+        self.assertEqual(select_qobuz_artwork(albums, "Radiohead", "OK Computer")["artwork_url"], "https://s/rem.jpg")
+        self.assertIsNone(select_qobuz_artwork([albums[0]], "Radiohead", "OK Computer"))
 
     def test_unrecognised_page_gives_no_albums(self):
         self.assertEqual(parse_qobuz_albums("<html>nothing</html>"), [])

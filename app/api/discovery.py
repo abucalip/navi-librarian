@@ -179,11 +179,14 @@ def discovery_list(
             )
     except Exception:
         raise HTTPException(status_code=502, detail="Could not retrieve the discovery list.")
-    if list_name == "artist_deep_dive" and isinstance(data, dict):
+    if list_name in {"new_releases", "artist_deep_dive"} and isinstance(data, dict):
         for key in ("items", "recommendations"):
             for item in data.get(key) or []:
                 if isinstance(item, dict):
-                    item.update(deep_dive_row(item))
+                    if not item.get("release_group_mbid") and item.get("mbid"):
+                        item["release_group_mbid"] = item["mbid"]
+                    if list_name == "artist_deep_dive":
+                        item.update(deep_dive_row(item))
     if since_dt is not None and isinstance(data, dict):
         data["new_count"] = count_new_items(data, since_dt)
     return data

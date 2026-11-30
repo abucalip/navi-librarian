@@ -116,6 +116,7 @@ def select_artist_release_candidates(
             "year": year,
             "first_release_date": release_date,
             "mbid": group.get("id"),
+            "release_group_mbid": group.get("id"),
             "primary_type": group.get("primary-type"),
             "secondary_types": group.get("secondary-types") or [],
             "discovery_type": "new_release",

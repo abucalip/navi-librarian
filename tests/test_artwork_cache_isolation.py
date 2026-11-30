@@ -16,7 +16,8 @@ class ArtworkCacheIsolationTests(unittest.TestCase):
         lookup = page[page.index("function albumArtworkKey"):page.index("function attachArtwork")]
         self.assertIn("(rgid || '').toLowerCase()", lookup)
         self.assertIn("query.set('rgid', rgid)", lookup)
-        self.assertIn("requestAlbumArtwork(item.artist, item.name, item.release_group_mbid)", page)
+        self.assertIn("requestAlbumArtwork(item.artist, item.name, rgid)", page)
+        self.assertIn("return item.release_group_mbid || item.mbid || null;", page)
 
     def test_album_year_and_artwork_use_distinct_request_caches(self):
         page = load_page_script()

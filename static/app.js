@@ -604,7 +604,7 @@ function renderAcquisitions(data, targetOverride = null, statusOverride = null, 
         if (!existing || row.dataset.albumTitle !== album || row.dataset.albumArtist !== artist) {
           row.querySelector('.card-art')?.remove();
           delete row.dataset.releaseYear;
-          attachArtwork(row, artist, album);
+          attachArtwork(row, artist, album, null, albumReleaseGroupId(metadata) || albumReleaseGroupId(details));
           makeAlbumCardInteractive(row, artist, album, details, true);
         }
         applyAlbumYear(row, metadata.year || metadata.release_year || metadata.first_release_year || details.year || job.year);
@@ -1020,7 +1020,7 @@ function buildTapeDeck(box, job, percent, counts) {
     const info = acquisitionStatusInfo(job.status);
     const body = document.createElement('div');
     body.className = 'tape-deck-body';
-    attachArtwork(body, artist, album);
+    attachArtwork(body, artist, album, null, albumReleaseGroupId(details.metadata) || albumReleaseGroupId(details));
     const text = document.createElement('div');
     text.className = 'tape-deck-text';
     addTextElement(text, 'h3', '', isSong ? (details.track_title || job.album || 'Unknown song') : album);
@@ -1718,7 +1718,7 @@ async function openAlbumModal(card, returnFocus = card) {
           return {};
         }),
       // Same key as the card artwork, so a cover the card already fetched is not asked for again.
-      requestAlbumArtwork(artist, album, metadata.release_group_mbid).catch(() => null)
+      requestAlbumArtwork(artist, album, albumReleaseGroupId(metadata)).catch(() => null)
     ]);
     if (activeAlbumModal !== opened) return;
     const artworkUrl = details.artwork_url || (art && art.artwork_url) || (isListeningRoom() && metadata.artwork_url);
@@ -1877,7 +1877,7 @@ function buildDashboardTile(item) {
   open.addEventListener('click', () => openAlbumModal(tile, open));
   tile.append(open);
 
-  attachArtwork(tile, artist, album, null, item.release_group_mbid);
+  attachArtwork(tile, artist, album, null, albumReleaseGroupId(item));
 
   // The name above carries the album and artist, so the visible copy is hidden from assistive tech.
   const meta = document.createElement('div');
@@ -2171,7 +2171,7 @@ function buildListCard(item, options = {}) {
   const card = document.createElement('article');
   card.className = 'card editorial-card';
   makeAlbumCardInteractive(card, artist, album, item);
-  attachArtwork(card, artist, album, null, item.release_group_mbid);
+  attachArtwork(card, artist, album, null, albumReleaseGroupId(item));
   if (options.tag) addTextElement(card, 'p', 'card-category', options.tag);
   const title = document.createElement('h3');
   linkAlbumName(title, artist, album, item);
@@ -2438,13 +2438,13 @@ function buildShelfCard(item, withActions = false) {
     : namedAlbumTarget(item.artist, item.name, item)));
   card.append(open);
 
-  attachArtwork(card, item.artist, item.name, item.owned ? sizedArtwork(item.artwork_url, 300) : null, item.release_group_mbid);
+  attachArtwork(card, item.artist, item.name, item.owned ? sizedArtwork(item.artwork_url, 300) : null, albumReleaseGroupId(item));
   let footGroup = null;
   // The New releases shelf carries the same group as the cards; an album already in the library
   // keeps the check, and the other shelves keep their single Get.
   if (withActions && !item.owned) {
     const metadata = {
-      artist: item.artist, album: item.name, year: item.year || null, release_group_mbid: item.release_group_mbid || null,
+      artist: item.artist, album: item.name, year: item.year || null, release_group_mbid: albumReleaseGroupId(item),
     };
     // As on the discovery cards, the group sits at the foot of the card and the bio overlays the
     // artwork on hover.
@@ -2487,7 +2487,7 @@ function shelfItemFromDiscovery(item) {
   return {
     name: item.album || item.title || '', artist: item.artist || item.album_artist || '',
     year: firstReleaseYear(item.year, item.release_year, item.first_release_year),
-    release_group_mbid: item.release_group_mbid || null, owned: item.owned === true,
+    release_group_mbid: albumReleaseGroupId(item), owned: item.owned === true,
     listeners: item.listeners ?? null, playcount: item.playcount ?? null,
   };
 }
@@ -2518,6 +2518,11 @@ function loadDashboardShelves() {
   loadShelf('Newest', '/api/dashboard/albums/newest?count=20', data => data.items || []);
   loadShelf('Recent', '/api/dashboard/albums/recent?count=20', data => data.items || []);
   loadShelf('Frequent', '/api/dashboard/albums/frequent?count=20', data => data.items || []);
+}
+
+function albumReleaseGroupId(item) {
+  if (!item || typeof item !== 'object') return null;
+  return item.release_group_mbid || item.mbid || null;
 }
 
 function albumArtworkKey(artist, album, rgid) {
@@ -2769,7 +2774,7 @@ function buildRecommendationRow(item, rank, options = {}) {
     row.append(numeral);
   }
 
-  attachArtwork(row, artist, album, null, item.release_group_mbid);
+  attachArtwork(row, artist, album, null, albumReleaseGroupId(item));
 
   const main = document.createElement('div');
   main.className = 'row-main';
@@ -3658,7 +3663,7 @@ async function loadDiscovery(name, options = {}) {
       const card = document.createElement('article');
       card.className = 'card editorial-card';
       makeAlbumCardInteractive(card, artist, album, item);
-      attachArtwork(card, artist, album, null, item.release_group_mbid);
+      attachArtwork(card, artist, album, null, albumReleaseGroupId(item));
 
       // The category tag carries no information here: every card in this section is a deep
       // dive, and the row heading already names the genre. Rendering it on all of them was
@@ -5928,7 +5933,7 @@ function albumTarget(item) {
     artist: item.artist || '',
     name: item.name || '',
     year: item.year || null,
-    mbid: item.release_group_mbid || null,
+    mbid: albumReleaseGroupId(item),
     artworkUrl: item.artwork_url || (owned && item.id ? '/api/owned/artwork/' + item.id : null),
     owned,
   };
@@ -5955,7 +5960,7 @@ function namedAlbumTarget(artist, album, item = {}, listName) {
     id: isListeningRoom() && item.owned ? item.navidrome_id || item.id || null : null,
     artist, name: album,
     year: firstReleaseYear(item.year, item.release_year, item.first_release_year),
-    mbid: item.release_group_mbid || null,
+    mbid: albumReleaseGroupId(item),
     artworkUrl: isListeningRoom() ? item.artwork_url || null : null,
     owned: isListeningRoom() && Boolean(item.owned),
   };
@@ -6037,8 +6042,9 @@ function buildAlbumArtwork(item, className, size) {
   const frame = buildArtwork(null, className);
   if (item.owned || !item.artist) return frame;
   frame.loadRemoteArtwork = () => {
-    const cacheKey = albumArtworkKey(item.artist, item.name, item.release_group_mbid);
-    requestAlbumArtwork(item.artist, item.name, item.release_group_mbid)
+    const rgid = albumReleaseGroupId(item);
+    const cacheKey = albumArtworkKey(item.artist, item.name, rgid);
+    requestAlbumArtwork(item.artist, item.name, rgid)
       .then(data => {
         if (data && data.retryable) {
           const retries = Number(frame.dataset.artworkRetries || 0);
@@ -6092,7 +6098,7 @@ function buildOwnedCheck() {
 function buildAlbumState(item) {
   if (item.owned) return buildOwnedCheck();
   return createGetButton(item.artist, item.name, {
-    artist: item.artist, album: item.name, year: item.year || null, release_group_mbid: item.release_group_mbid || null,
+    artist: item.artist, album: item.name, year: item.year || null, release_group_mbid: albumReleaseGroupId(item),
   });
 }
 

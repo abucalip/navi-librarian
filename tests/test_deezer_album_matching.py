@@ -76,6 +76,12 @@ class DeezerAlbumMatchingTests(unittest.TestCase):
         self.assertEqual(exact_artist_matches(albums, "Sigur Rós"), [albums[0]])
         self.assertEqual(artwork_match_score(albums[0], "Sigur Rós", "Ágætis byrjun"), 9)
 
+    def test_collaborative_artist_credit_scores_primary_artist_match(self):
+        candidate = {"artist": {"name": "Miles Davis"}, "title": "Sketches of Spain"}
+        self.assertEqual(artwork_match_score(candidate, "Miles Davis & Gil Evans", "Sketches of Spain"), 10)
+        unrelated = {"artist": {"name": "Art"}, "title": "Sketches of Spain"}
+        self.assertEqual(artwork_match_score(unrelated, "Artist A & Artist B", "Sketches of Spain"), 8)
+
 
 if __name__ == "__main__":
     unittest.main()
