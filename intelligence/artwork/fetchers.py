@@ -77,7 +77,7 @@ class HostPacer:
             self._lanes = {MUSICBRAINZ_HOST: provider_gate.musicbrainz_lane(MUSICBRAINZ_MAX_WAIT)}
         return self._lanes.get(host)
 
-    def acquire(self, host: str) -> bool:
+    def acquire(self, host: str, *, wait_for_slot: bool = True) -> bool:
         """Wait for this host's turn. ``False`` (no wait) while the host is closed after a 429/503."""
         lane = self._lane(host)
         if lane is not None:
@@ -88,6 +88,8 @@ class HostPacer:
                 return False
             wait = self._pace - (now - self._last.get(host, -self._pace))
             if wait > 0:
+                if not wait_for_slot:
+                    return False
                 self._sleep(wait)
             self._last[host] = self._clock()
             return True
@@ -106,6 +108,37 @@ class HostPacer:
     def succeeded(self, host: str) -> None:
         with self._lock:
             self._backoff.pop(host, None)
+
+
+ARTWORK_PACER = HostPacer()
+
+
+class ArchiveUnavailable(Exception):
+    """Cover Art Archive could not answer the front-cover probe."""
+
+
+def cover_archive_front(head, rgid: str) -> str | None:
+    """Probe a validated release group's 500px front thumbnail without fetching image bytes."""
+    host = "coverartarchive.org"
+    if not ARTWORK_PACER.acquire(host, wait_for_slot=False):
+        raise ArchiveUnavailable
+    url = f"{CAA_BASE}/release-group/{rgid}/front-500"
+    response = head(url, headers={"Accept": "image/*"}, follow_redirects=False)
+    if response.status_code in (429, 503):
+        retry = response.headers.get("Retry-After", "").strip()
+        ARTWORK_PACER.throttled(host, float(retry) if retry.isdecimal() else None)
+    if response.status_code == 404:
+        ARTWORK_PACER.succeeded(host)
+        return None
+    if response.status_code == 307:
+        try:
+            destination = urlparse(response.headers.get("Location", ""))
+        except ValueError as exc:
+            raise ArchiveUnavailable from exc
+        if destination.scheme == "https" and _allowed_host(destination.hostname or ""):
+            ARTWORK_PACER.succeeded(host)
+            return url
+    raise ArchiveUnavailable
 
 
 Opener = Callable[[Request], tuple[int, bytes, float | None]]
@@ -167,7 +200,7 @@ def image_url(release: str, image_id: int, size: str, ext: str = "jpg") -> str |
 class ArtworkFetchers:
     def __init__(self, *, pacer: HostPacer | None = None, opener: Opener = _urllib_open,
                  image_opener: ImageOpener = _urllib_open_image):
-        self.pacer = pacer or HostPacer()
+        self.pacer = pacer or ARTWORK_PACER
         self._open = opener
         self._open_image = image_opener
 

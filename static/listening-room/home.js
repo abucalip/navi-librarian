@@ -254,8 +254,9 @@
       const artist = artistName(item);
       const album = albumName(item);
       frame.loadRemoteArtwork = () => {
-        const key = artist.trim().toLocaleLowerCase() + '::' + album.trim().toLocaleLowerCase();
-        cachedJSONRequest(artworkRequests, key, '/api/artwork?' + new URLSearchParams({artist, album}))
+        const rgid = item.release_group_mbid;
+        const key = albumArtworkKey(artist, album, rgid);
+        requestAlbumArtwork(artist, album, rgid)
           .then(data => {
             if (data && data.retryable) {
               const retries = Number(frame.dataset.artworkRetries || 0);

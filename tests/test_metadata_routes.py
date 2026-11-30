@@ -333,12 +333,12 @@ class MetadataRoutesTests(unittest.TestCase):
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:
             qobuz_page = _Response({})
             qobuz_page.text = "<html></html>"
-            client.get.side_effect = [album_response, _Response({"results": []}), qobuz_page]
+            client.get.side_effect = [album_response, album_response, _Response({"results": []}), qobuz_page]
             result = metadata.album_artwork("Artist", "Album")
         self.assertIsNone(result["artwork_url"])
         self.assertEqual(result["image_kind"], "album")
         self.assertNotIn("retryable", result)
-        self.assertEqual(client.get.call_count, 3)  # Deezer, Apple Music, Qobuz; never the artist search
+        self.assertEqual(client.get.call_count, 4)  # Two Deezer album searches, Apple Music, Qobuz.
 
     def test_artwork_uses_plain_deezer_search_for_releases_missing_from_fielded_search(self):
         cover = "https://images.test/the-creator.jpg"

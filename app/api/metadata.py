@@ -28,7 +28,9 @@ from app.services import (
     album_links, album_page_sources, album_review_sources, persistent_metadata, stale_refresh,
 )
 from app.services.layered_cache import LayeredCache, Loaded, with_fetched_at
-from app.services.deezer_album_matching import release_year
+from app.services.deezer_album_matching import exact_album_matches, release_year
+from discovery.identity import MBID_PATTERN
+from intelligence.artwork.fetchers import ArchiveUnavailable, cover_archive_front
 from integrations.musicbrainz.album_year import (
     lookup_album_year as _lookup_musicbrainz_album_year,
     lookup_album_years as _lookup_musicbrainz_album_years,
@@ -188,6 +190,7 @@ def _load_artist_bio(name, librarian=None):
 _ARTWORK_CACHE_TTL = 6 * 60 * 60
 _ARTWORK_NEGATIVE_CACHE_TTL = 5 * 60
 _artwork_cache = LayeredCache("album-artwork")
+_archive_front_cache = LayeredCache("album-archive-front")
 
 
 def _musicbrainz_album_year(artist: str, album: str):
@@ -750,38 +753,56 @@ def _fallback_album_artwork(artist: str, album: str) -> tuple[dict | None, bool]
 
 
 @router.get("/api/artwork")
-def album_artwork(artist: str = "", album: str = ""):
+def album_artwork(artist: str = "", album: str = "", rgid: str = ""):
     artist = artist.strip()[:180]
     album = album.strip()[:180]
     if not artist and not album:
         raise HTTPException(status_code=400, detail="artist or album is required")
 
     key = (artist.casefold(), album.casefold())
-    return _artwork_cache.get_or_load(
+    result = _artwork_cache.get_or_load(
         key, lambda: _load_album_artwork(artist, album), store_key="album-artwork:v2:" + key[0] + ":" + key[1],
         accept_stored=_has_artwork, stored_ttl=_ARTWORK_CACHE_TTL)
+    rgid = rgid.lower()
+    if result["artwork_url"] or not (artist and album and MBID_PATTERN.fullmatch(rgid)):
+        return result
+
+    try:
+        url = _archive_front_cache.get_or_load(rgid, lambda: _load_archive_front(rgid))
+    except (ArchiveUnavailable, httpx.HTTPError):
+        return {**result, "retryable": True}
+    if not url:
+        return result
+    return {
+        "artwork_url": url, "image_kind": "album", "source": "Cover Art Archive",
+        "matched_artist": artist, "matched_album": album, "year": result.get("year"),
+    }
+
+
+def _load_archive_front(rgid: str) -> Loaded:
+    url = cover_archive_front(_EXTERNAL_HTTP.head, rgid)
+    return Loaded(url, memory_ttl=_ARTWORK_CACHE_TTL if url else _ARTWORK_NEGATIVE_CACHE_TTL)
+
+
+def _search_deezer_artwork(term: str):
+    query = urlencode({"q": term, "limit": 8})
+    response = _EXTERNAL_HTTP.get("https://api.deezer.com/search/album?" + query)
+    response.raise_for_status()
+    return album_page_sources.deezer_albums(response)
 
 
 def _load_album_artwork(artist: str, album: str):
     result = {"artwork_url": None, "image_kind": "album", "source": "Deezer"}
     provider_failed = False
     try:
-        # Deezer's fielded album search can omit releases indexed by its plain-text search.
-        # The artwork selector still checks the returned artist and album.
-        query = urlencode({"q": f"{artist} {album}".strip(), "limit": 8})
-        endpoint = "https://api.deezer.com/search/album?" + query
-        response = _EXTERNAL_HTTP.get(endpoint)
-        response.raise_for_status()
-        payload = response.json()
-        if isinstance(payload, dict) and payload.get("error"):
-            # Deezer signals quota/rate limits with HTTP 200 and an {"error": ...} body.
-            provider_failed = True
-        else:
-            albums = payload.get("data") or []
-            if albums:
-                selected_artwork = select_album_artwork(albums, artist, album)
-                if selected_artwork is not None:
-                    result = selected_artwork
+        albums = _search_deezer_artwork(f"{artist} {album}".strip())
+        result = select_album_artwork(albums, artist, album) or result
+        if not result["artwork_url"] and artist and album and '"' not in artist + album:
+            # The fielded search can find exact releases ranked outside the plain-text results.
+            albums = _search_deezer_artwork(f'artist:"{artist}" album:"{album}"')
+            match = select_album_artwork(exact_album_matches(albums, artist, album), artist, album)
+            if match and match["artwork_url"]:
+                result = match
     except Exception:
         provider_failed = True
 
