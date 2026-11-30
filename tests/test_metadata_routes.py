@@ -138,7 +138,7 @@ class MetadataRoutesTests(unittest.TestCase):
              patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")):
             # A previous unowned lookup's negative result must not suppress this library fallback.
             metadata.artist_bio("Artist", librarian=None)
-            result = metadata.artist_bio_route("Artist", library)
+            result = metadata.artist_bio_route("Artist", metadata.Response(), library)
         self.assertEqual(result, {"artist": "Artist", "bio": "A musician.", "source": "navidrome"})
         self.assertEqual(library.calls, [("getArtistInfo2", {"id": "ar-1"})])
 
@@ -174,7 +174,7 @@ class MetadataRoutesTests(unittest.TestCase):
         library = object()
         expected = {"artist": "Nobody", "bio": "web", "source": "apple_music"}
         with patch.object(metadata, "artist_bio", return_value=expected) as resolver:
-            self.assertEqual(metadata.artist_bio_route("Nobody", library), expected)
+            self.assertEqual(metadata.artist_bio_route("Nobody", metadata.Response(), library), expected)
         resolver.assert_called_once_with("Nobody", librarian=library)
 
     def test_artist_bio_client_sends_json_accept_header(self):

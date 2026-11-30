@@ -29,7 +29,7 @@ class AlbumModalArtistBioContractTests(unittest.TestCase):
         self.assertIn("loadAlbumModalBio(card, artist);", JS)
 
     def test_bio_request_uses_a_new_url_cache_version(self):
-        self.assertIn("'/api/artist-bio?artist=' + encodeURIComponent(artist) + '&v=4'", JS)
+        self.assertIn("'/api/artist-bio?artist=' + encodeURIComponent(artist) + '&v=5'", JS)
 
     def test_bio_request_does_not_keep_fallback_responses_in_memory(self):
         self.assertIn("if (data?.source !== 'apple_music') artistBioRequests.delete(key);", JS)

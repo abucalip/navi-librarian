@@ -72,8 +72,9 @@ def _navidrome_artist_bio(librarian, name):
 
 
 @router.get("/api/artist-bio")
-def artist_bio_route(artist: str, librarian=Depends(get_librarian)):
+def artist_bio_route(artist: str, response: Response, librarian=Depends(get_librarian)):
     """Return the first available biography from the shared resolver."""
+    response.headers["Cache-Control"] = "no-store"
     return artist_bio(artist, librarian=librarian)
 
 
@@ -88,9 +89,10 @@ def artist_bio(artist: str, librarian=None):
     value = _artist_bio_cache.get_or_load(
         cache_key,
         lambda: _load_artist_bio(name, librarian),
-        store_key="artist-bio:v6:" + key,
+        store_key="artist-bio:v7:" + key,
         stored_ttl=_ARTIST_BIO_CACHE_TTL,
-        accept_stored=lambda item: isinstance(item, dict) and "bio" in item and "source" in item,
+        accept_stored=lambda item: isinstance(item, dict) and bool(item.get("bio"))
+        and item.get("source") in ("apple_music", "deezer"),
     )
     # Accept the old in-memory string shape during a rolling process update.
     if isinstance(value, str):
@@ -162,8 +164,7 @@ def _load_artist_bio(name, librarian=None):
     if wikipedia_bio:
         return Loaded(
             {"bio": wikipedia_bio, "source": wikipedia_source},
-            memory_ttl=_ARTIST_BIO_CACHE_TTL if catalogs_answered else 60,
-            persist=catalogs_answered,
+            memory_ttl=_ARTIST_BIO_NEGATIVE_TTL if catalogs_answered else 60,
         )
 
     answered = catalogs_answered and wikipedia_answered
@@ -173,7 +174,7 @@ def _load_artist_bio(name, librarian=None):
         # persistent provider cache, so a later library-agent update can become visible.
         return Loaded(
             {"bio": navidrome_bio, "source": "navidrome"},
-            memory_ttl=_ARTIST_BIO_CACHE_TTL if answered else 60,
+            memory_ttl=_ARTIST_BIO_NEGATIVE_TTL if answered else 60,
         )
 
     # A definitive miss can be retried after an hour. A failed upstream lookup is retried sooner.
