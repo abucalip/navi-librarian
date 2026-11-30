@@ -97,11 +97,13 @@ class AlbumModalBehaviourGuardTests(unittest.TestCase):
     def setUpClass(cls):
         cls.js = APP_JS.read_text(encoding="utf-8")
 
-    def test_get_state_machine_and_data_calls_are_unchanged(self):
-        self.assertIn("'/api/album-details?' + query.toString())", self.js)
-        self.assertIn("'/api/artwork?' + query.toString())", self.js)
-        self.assertIn("cachedJSONRequest(albumDetailRequests,", self.js)
-        self.assertIn("get.onclick = () => searchAlbum(artist, album, metadata, get);", self.js)
+    def test_get_state_machine_and_data_requests_are_wired(self):
+        start = self.js.index("async function openAlbumModal(")
+        modal = self.js[start:self.js.index("\n}\n", start)]
+        self.assertIn("'/api/album-details?' + query.toString())", modal)
+        self.assertIn("requestAlbumArtwork(artist, album, metadata.release_group_mbid)", modal)
+        self.assertIn("cachedJSONRequest(albumDetailRequests,", modal)
+        self.assertIn("get.onclick = () => searchAlbum(artist, album, metadata, get);", modal)
 
     def test_close_returns_focus_to_the_opener_when_still_attached(self):
         self.assertIn("if (returnTo && returnTo.isConnected) returnTo.focus();", self.js)
