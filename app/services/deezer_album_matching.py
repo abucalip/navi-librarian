@@ -79,6 +79,20 @@ def release_year(value: Any) -> int | None:
     return None
 
 
+_COLLAB_SPLIT = re.compile(
+    r"\s*(?:,|&|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|/|\+|×)\s*",
+    re.IGNORECASE,
+)
+
+
+def _artist_credit_contains(requested_artist: str, candidate_artist: str) -> bool:
+    """True when ``candidate_artist`` matches one credited artist inside a collaboration string."""
+    if not candidate_artist:
+        return False
+    parts = [part.strip() for part in _COLLAB_SPLIT.split(requested_artist) if part.strip()]
+    return len(parts) > 1 and any(artist_names_match(part, candidate_artist) for part in parts)
+
+
 def artwork_match_score(item: dict[str, Any], artist: str, album: str) -> int:
     """Score a Deezer album for artwork lookup, tolerating punctuation and diacritic differences."""
     raw_candidate_artist = str((item.get("artist") or {}).get("name") or "")
@@ -93,8 +107,10 @@ def artwork_match_score(item: dict[str, Any], artist: str, album: str) -> int:
     score = 0
     if artist_key == candidate_artist or artist_names_match(artist, raw_candidate_artist):
         score += 5
-    elif (artist_key and artist_key in candidate_artist) or (
-        norm_artist and norm_artist in norm_candidate_artist
+    elif (
+        (artist_key and artist_key in candidate_artist)
+        or (norm_artist and norm_artist in norm_candidate_artist)
+        or _artist_credit_contains(artist, raw_candidate_artist)
     ):
         score += 2
     if album_key == candidate_album or (norm_album and norm_album == norm_candidate_album):

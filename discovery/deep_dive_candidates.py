@@ -97,6 +97,7 @@ def merge_resolved_pool_candidates(
             "artist": candidate_artist,
             "album": candidate_album,
             "mbid": candidate.get("mbid"),
+            "release_group_mbid": candidate.get("release_group_mbid") or candidate.get("mbid"),
             "year": candidate.get("year") or candidate.get("release_year") or candidate.get("first_release_year"),
             "listeners": int(listeners or 0),
             "playcount": int(playcount or 0),

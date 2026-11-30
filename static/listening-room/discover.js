@@ -163,7 +163,7 @@
       addTextElement(entry, 'span', 'lr-rank-n', String(rank)).setAttribute('aria-hidden', 'true');
     }
     const ownedId = item.owned && (item.navidrome_id || item.id);
-    attachArtwork(entry, artist, album, ownedId ? '/api/owned/artwork/' + encodeURIComponent(ownedId) : item.artwork_url, item.release_group_mbid);
+    attachArtwork(entry, artist, album, ownedId ? '/api/owned/artwork/' + encodeURIComponent(ownedId) : item.artwork_url, albumReleaseGroupId(item));
     const cover = entry.querySelector('.card-art');
     cover.classList.add('lr-cover');
     const placeholder = cover.querySelector('.card-art-placeholder');

@@ -101,7 +101,7 @@ class AlbumModalBehaviourGuardTests(unittest.TestCase):
         start = self.js.index("async function openAlbumModal(")
         modal = self.js[start:self.js.index("\n}\n", start)]
         self.assertIn("'/api/album-details?' + query.toString())", modal)
-        self.assertIn("requestAlbumArtwork(artist, album, metadata.release_group_mbid)", modal)
+        self.assertIn("requestAlbumArtwork(artist, album, albumReleaseGroupId(metadata))", modal)
         self.assertIn("cachedJSONRequest(albumDetailRequests,", modal)
         self.assertIn("get.onclick = () => searchAlbum(artist, album, metadata, get);", modal)
 

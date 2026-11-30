@@ -122,7 +122,7 @@ class DashboardTileStripTests(unittest.TestCase):
         self.assertIn("tile.querySelector('.card-art').append(createActionGroup(artist, album, item, {", tile)
         self.assertNotIn("open.append(", tile)
         # The open control precedes the artwork in the DOM, so it is the first focus stop.
-        self.assertLess(tile.index("tile.append(open);"), tile.index("attachArtwork(tile, artist, album, null, item.release_group_mbid);"))
+        self.assertLess(tile.index("tile.append(open);"), tile.index("attachArtwork(tile, artist, album, null, albumReleaseGroupId(item));"))
 
     def test_the_tile_article_is_data_only_and_not_a_focus_stop(self):
         interactive = function_source(

@@ -254,7 +254,7 @@
       const artist = artistName(item);
       const album = albumName(item);
       frame.loadRemoteArtwork = () => {
-        const rgid = item.release_group_mbid;
+        const rgid = albumReleaseGroupId(item);
         const key = albumArtworkKey(artist, album, rgid);
         requestAlbumArtwork(artist, album, rgid)
           .then(data => {
