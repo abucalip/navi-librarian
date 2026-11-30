@@ -72,6 +72,25 @@ class AcquisitionWatcherTests(unittest.TestCase):
         self.run_watcher()
         self.assertTrue(any(a[2] == "download_failed" for a, _ in self.calls["status"]))
 
+    def test_restart_reconciles_prepared_queue_before_monitoring(self):
+        peer = {"username": "other", "files": self.candidate["files"]}
+        self.candidate["switch_queue_pending"] = peer
+        switched = []
+        self.services["switch_to_next_source"] = lambda *args: switched.append(args)
+        self.run_watcher()
+        self.assertEqual(switched[0][-1], "resume_source_switch")
+        self.assertEqual(switched[0][2]["fallback_candidates"], [peer])
+        self.assertNotIn("switch_queue_pending", switched[0][2])
+
+    def test_failed_tracks_switch_after_retry_grace(self):
+        self.candidate["fallback_candidates"] = [{"username": "other"}]
+        self.calls["transfers"].append({"filename": "Artist/Album/01.flac", "state": "Completed, Errored"})
+        self.services["queue_files"] = lambda *_: None
+        switched = []
+        self.services["switch_to_next_source"] = lambda *args: switched.append(args[-1])
+        self.run_watcher()
+        self.assertEqual(switched, ["failed_tracks"])
+
     def test_retried_track_not_masked_by_stale_errored_record(self):
         self.calls["transfers"][:] = [
             {"filename": "Artist/Album/01.flac", "state": "Completed, Errored"},

@@ -8,6 +8,7 @@ failure removes only what this call created.
 """
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 from pathlib import Path
@@ -31,12 +32,48 @@ def _real_directory_under(path: Path, parent: Path) -> None:
         raise OSError(f"{path.name} resolves outside its parent")
 
 
+def file_evidence(path: Path) -> tuple[list[int], str]:
+    parent = _open_directory_path_no_follow(path.parent)
+    try:
+        fd = os.open(path.name, os.O_RDONLY | _NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                raise OSError("Expected a regular song file")
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            after = os.fstat(fd)
+            identity = [before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns]
+            if identity != [after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns]:
+                raise OSError("Song changed while being verified")
+            return identity, digest
+    finally:
+        os.close(parent)
+
+
+def remove_published_source(source: Path, identity: list[int]) -> None:
+    try:
+        parent = _open_directory_path_no_follow(source.parent)
+    except FileNotFoundError:
+        return
+    try:
+        current = os.stat(source.name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISREG(current.st_mode) or identity != [
+                current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns]:
+            raise OSError("Downloaded song was replaced after publication")
+        os.unlink(source.name, dir_fd=parent)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(parent)
+
+
 def import_track_file(
     source_file: str | Path,
     album_dir: str | Path,
     music_root: str | Path,
     remote_filename: str,
     expected_size: int,
+    *, expected_identity=None, defer_cleanup=False,
 ) -> Path:
     """Move one verified file into ``<music root>/<artist>/<album>/`` without overwriting.
 
@@ -82,7 +119,9 @@ def import_track_file(
         if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino) or opened.st_size != expected_size:
             raise OSError("Downloaded file changed during import")
 
-        destination_dir_fd = _open_directory_path_no_follow(album_dir.resolve(strict=True))
+        destination_dir_fd = _open_directory_path_no_follow(album_dir)
+        if os.fstat(destination_dir_fd).st_dev != root_device:
+            raise OSError("Music-library filesystem changed before publication")
         try:
             os.stat(name, dir_fd=destination_dir_fd, follow_symlinks=False)
         except FileNotFoundError:
@@ -90,8 +129,12 @@ def import_track_file(
         else:
             raise FileExistsError(str(album_dir / name))
         # O_EXCL inside the copy is the authoritative no-overwrite guard.
+        if expected_identity is not None and expected_identity != [
+                opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns]:
+            raise OSError("Downloaded song changed before publication")
         _copy_fd_to_directory(source_fd, destination_dir_fd, name, opened)
-        os.unlink(source.name, dir_fd=source_dir_fd)
+        if not defer_cleanup:
+            os.unlink(source.name, dir_fd=source_dir_fd)
     except BaseException:
         for directory in reversed(created):
             try:
@@ -103,6 +146,8 @@ def import_track_file(
         for descriptor in (source_fd, source_dir_fd, destination_dir_fd):
             if descriptor >= 0:
                 os.close(descriptor)
+    if defer_cleanup:
+        return album_dir / name
     try:
         source_dir.rmdir()
     except OSError:
