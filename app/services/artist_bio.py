@@ -1,5 +1,6 @@
-"""Pure artist-biography resolution from Wikidata and Wikipedia payloads."""
+"""Artist-biography text and identity checks."""
 
+import html
 import re
 import textwrap
 from collections.abc import Iterable
@@ -17,6 +18,17 @@ _ARTIST_DESCRIPTION_RE = re.compile(
     r"quartet|quintet|trio|ensemble|big band|vocal group)\b",
     re.IGNORECASE,
 )
+_TAG = re.compile(r"<[^>]+>")
+
+
+def clean_biography_html(value: str) -> str:
+    """Strip provider markup while preserving paragraph and line breaks."""
+    text = html.unescape(value or "")
+    text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+    text = re.sub(r"</p\s*>", "\n\n", text, flags=re.IGNORECASE)
+    text = _TAG.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
+    lines = [re.sub(r"[^\S\n]+", " ", line).strip() for line in text.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def resolve_artist_bio_with_source(name: str, entities: Iterable[dict[str, Any]], page: dict[str, Any]) -> tuple[str, str | None]:
