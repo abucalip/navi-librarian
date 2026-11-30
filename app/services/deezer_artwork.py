@@ -10,17 +10,21 @@ def select_album_artwork(
     albums: Iterable[dict[str, Any]], artist: str, album: str
 ) -> dict[str, Any] | None:
     """Choose a sufficiently relevant album result and shape its artwork payload."""
-    candidates = list(albums)
-    if not candidates:
-        return None
+    best_rank = (0, False)
+    match = None
+    artwork = None
+    for item in albums:
+        # Prefer the 500px cover for cards, but keep smaller covers when that is all Deezer has.
+        cover = (item.get("cover_big") or item.get("cover_xl") or item.get("cover_medium")
+                 or item.get("cover_small") or item.get("cover"))
+        rank = (artwork_match_score(item, artist, album), bool(cover))
+        if rank[0] >= 9 and rank > best_rank:
+            best_rank = rank
+            match = item
+            artwork = cover
 
-    match = max(candidates, key=lambda item: artwork_match_score(item, artist, album))
-    if artwork_match_score(match, artist, album) < 9:
+    if match is None:
         return None
-
-    # Cards show covers at most ~220 CSS px wide, so the 500px image is plenty; the 1000px
-    # cover_xl is several times the bytes and made rows of covers slow to fill in.
-    artwork = match.get("cover_big") or match.get("cover_xl") or match.get("cover_medium")
     return {
         "artwork_url": artwork.replace("http://", "https://", 1) if artwork else None,
         "image_kind": "album",

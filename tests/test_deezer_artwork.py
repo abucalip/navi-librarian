@@ -39,6 +39,24 @@ class DeezerArtworkTests(unittest.TestCase):
             "year": 1998,
         })
 
+    def test_album_selection_prefers_an_equally_relevant_result_with_artwork(self):
+        album = {"artist": {"name": "Artist"}, "title": "Album"}
+        for field in ("cover_big", "cover_small", "cover"):
+            with self.subTest(field=field):
+                result = select_album_artwork([
+                    album,
+                    {**album, field: "http://images.test/cover.jpg"},
+                ], "Artist", "Album")
+                self.assertEqual(result["artwork_url"], "https://images.test/cover.jpg")
+
+    def test_album_selection_keeps_a_better_match_without_artwork(self):
+        result = select_album_artwork([
+            {"artist": {"name": "Artist"}, "title": "Album Deluxe", "cover": "https://images.test/deluxe.jpg"},
+            {"artist": {"name": "Artist"}, "title": "Album", "release_date": "2002-03-04"},
+        ], "Artist", "Album")
+        self.assertIsNone(result["artwork_url"])
+        self.assertEqual(result["year"], 2002)
+
     def test_album_selection_rejects_irrelevant_or_empty_results(self):
         self.assertIsNone(select_album_artwork([], "Artist", "Album"))
         self.assertIsNone(select_album_artwork([
