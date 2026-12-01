@@ -7,7 +7,7 @@ provider rows those sections store (MusicBrainz, ListenBrainz, Discogs) are ther
 rows, under the same keys, that a first view would have fetched on demand; there is no second key builder
 to drift. A row that is still fresh costs no request, so a repeated pass over a warm library is cheap.
 
-Off unless the owner sets daily caps (``prefetch_state.ENV_BUDGETS``). Every request goes through
+Uses the approved daily caps unless overridden or disabled (``prefetch_state.ENV_BUDGETS``). Every request goes through
 ``prefetch_state.Spend``, which refuses a request past its provider's cap or to an unlisted provider. Discogs
 without a cap is switched off for the run; MusicBrainz and ListenBrainz are used by both pages,
 so a cap set without them makes those sections fail (the entity is counted ``partial``, the walk moves on).

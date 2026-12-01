@@ -256,15 +256,51 @@ class AutoFillCycleTests(unittest.TestCase):
         self.assertEqual(out["filled"]["releases_filled"], 1)
         self.assertEqual(auto_fill._get(self.db, auto_fill.UNTAGGED_KEY, None), {})
 
-    def test_album_with_no_tagged_track_is_not_searched(self):
+    def test_album_without_track_mbids_is_resolved_from_complete_durations(self):
         self.search_hits = [self.hit("a2")]
         out = self.untagged_then_midnight(tagged=False)
-        self.assertEqual(out["searched"], 0)
+        self.assertEqual((out["searched"], out["resolved_by_search"]), (1, 1))
+        self.assertEqual(out["filled"]["releases_filled"], 1)
+
+    def test_incomplete_track_metadata_is_not_searched(self):
+        self.poll()
+        self.nd.add("a2", "")
+        self.poll()
+        original = self.nd.get_album
+        for change in ("missing_duration", "zero_duration", "partial_tracks", "missing_count"):
+            def get_album(album_id):
+                album = original(album_id)
+                if change == "missing_duration":
+                    album["song"][0].pop("duration")
+                elif change == "zero_duration":
+                    album["song"][0]["duration"] = 0
+                elif change == "partial_tracks":
+                    album["songCount"] = 2
+                else:
+                    album.pop("songCount")
+                return album
+            self.nd.get_album = get_album
+            self.t += DAY * 1.5
+            self.assertEqual(self.poll()["searched"], 0, change)
         self.assertFalse(any("/release?" in u for u in self.urls))
+
+    def test_untagged_album_with_different_durations_stays_unresolved(self):
+        self.search_hits = [self.hit("a2")]
+        original = self.fetch
+
+        def fetch(url):
+            if "inc=recordings" in url and "recording-level" not in url:
+                return {"media": [{"tracks": [{"length": 240000}]}]}
+            return original(url)
+
+        self.fetch = fetch
+        out = self.untagged_then_midnight(tagged=False)
+        self.assertEqual((out["searched"], out["resolved_by_search"]), (1, 0))
+        self.assertIn("a2", auto_fill._get(self.db, auto_fill.UNTAGGED_KEY, {}))
 
     def test_ambiguous_search_is_not_accepted_and_not_retried_for_30_days(self):
         self.search_hits = [self.hit("a2", REL2), self.hit("a2", REL)]
-        out = self.untagged_then_midnight(tagged=True)
+        out = self.untagged_then_midnight(tagged=False)
         self.assertEqual((out["searched"], out["resolved_by_search"]), (1, 0))
         self.urls.clear()
         self.t += DAY * 1.5

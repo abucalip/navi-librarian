@@ -19,9 +19,8 @@ One poll, run every few seconds by ``app/services/library_enrich.py``, never by 
    artists are rebuilt at once.
 
 An album added without a release MBID tag is counted as ``no_mbid`` and remembered. In the daily pass it
-gets the identity ladder's MusicBrainz search (:mod:`.release_search`) as a fallback, but only when at
-least one of its tracks already carries an MBID, i.e. after it has been through MBID tagging such as
-``find_missing_mbid.py`` (the server never runs that script or writes tags). The ladder accepts a result
+gets the identity ladder's MusicBrainz search (:mod:`.release_search`) as a fallback when a complete
+track list with positive durations is available (the server never writes tags). The ladder accepts a result
 only when exactly one release matches artist, title, track count and every duration. Each album is tried
 at most once per 30 days and at most 25 albums per pass. Albums already in the library at the first run
 are not part of this.
@@ -38,7 +37,7 @@ from datetime import datetime
 from typing import Any, Callable, Mapping
 
 from ..graph import paths
-from ..ingest.navidrome import REL_CREDITED_TO, ingest_album
+from ..ingest.navidrome import REL_CREDITED_TO, ingest_album, normalize_album
 from ..store import generations, repositories as repo, source_state
 from . import api_fill
 from .release_search import make_search
@@ -111,9 +110,8 @@ def _search_sweep(db, summary, seen, untagged, releases, artists, touched_artist
                   should_stop=lambda: False) -> None:
     """Daily pass: give the identity ladder's search to albums added without a release MBID.
 
-    Only albums whose tracks already carry MBIDs qualify (they have been through MBID tagging, for
-    example ``find_missing_mbid.py``); an album with no MBID anywhere keeps waiting for its tags. Each
-    album is tried once per ``SEARCH_TTL`` and at most ``SEARCH_ALBUMS_PER_PASS`` per pass.
+    Require artist, title and a complete track list with positive durations, even without track MBIDs.
+    Each album is tried once per ``SEARCH_TTL`` and at most ``SEARCH_ALBUMS_PER_PASS`` per pass.
     """
     inner, failed = make_search(paced), []
 
@@ -134,8 +132,13 @@ def _search_sweep(db, summary, seen, untagged, releases, artists, touched_artist
                 state and state["next_refresh_at"] is not None and state["next_refresh_at"] > now):
             continue
         album = get_album(album_id)
-        if not album or not any((song or {}).get("musicBrainzId") for song in album.get("song") or []):
-            continue  # no track has been tagged yet
+        if not album:
+            continue
+        data = normalize_album(album)
+        if (not data.artist or not data.name or not data.tracks
+                or data.song_count != len(data.tracks)
+                or any(not t.duration_ms or t.duration_ms <= 0 for t in data.tracks)):
+            continue  # names or a partial track list cannot safely identify a release
         summary["searched"] += 1
         album = dict(album)
         artist = get_artist(str(album.get("artistId") or "")) if album.get("artistId") else None

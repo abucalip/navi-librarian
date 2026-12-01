@@ -1,4 +1,4 @@
-"""The owned-entity prefetch (efficiency K3 part 1): off by default, capped, resumable, no provider is contacted.
+"""The owned-entity prefetch (efficiency K3 part 1): capped by default, resumable, no provider is contacted.
 
 ``httpx.get`` and ``httpx.post`` are patched, so no test reaches the network. The page builders are patched
 where a test is about the walk, and used for real (with the real network classes) where it is about refusal.
@@ -55,7 +55,7 @@ class BudgetTextTests(unittest.TestCase):
         self.assertEqual(ps.parse_budgets("musicbrainz=-4"), {})
 
     def test_the_job_is_never_due_without_caps_and_daily_with_them(self):
-        off, on = ps.due({}), ps.due(BUDGETS)
+        off, on = ps.due({"OWNED_PREFETCH_BUDGETS": "off"}), ps.due(BUDGETS)
         self.assertFalse(off(NOON, None))
         self.assertTrue(on(NOON, None))
         self.assertFalse(on(NOON, NOON - 3600))
@@ -66,6 +66,12 @@ class RecommendedCapsTests(unittest.TestCase):
     """The full cap string in ``docs/DEPLOYMENT.md`` (owner-approved, efficiency K3) switches every part 2 hook on."""
 
     RECOMMENDED = "musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300"
+
+    def test_direct_worker_uses_approved_caps_when_unset_or_blank(self):
+        for environ in ({}, {"OWNED_PREFETCH_BUDGETS": ""}, {"OWNED_PREFETCH_BUDGETS": "  "}):
+            self.assertEqual(ps.budgets_from_env(environ), ps.parse_budgets(self.RECOMMENDED))
+            self.assertTrue(ps.due(environ)(NOON, None))
+        self.assertEqual(ps.budgets_from_env(BUDGETS), {"musicbrainz": 3, "listenbrainz": 100})
 
     def test_every_provider_parses(self):
         self.assertEqual(ps.parse_budgets(self.RECOMMENDED), {
@@ -182,7 +188,7 @@ class RunTests(StoreCase):
         return result, warmed, built
 
     def test_with_no_caps_nothing_is_read_or_requested_and_nothing_is_stored(self):
-        for environ in ({}, {"OWNED_PREFETCH_BUDGETS": ""}, {"OWNED_PREFETCH_BUDGETS": "qobuz=50"}):
+        for environ in ({"OWNED_PREFETCH_BUDGETS": "off"}, {"OWNED_PREFETCH_BUDGETS": "qobuz=50"}):
             result, warmed, built = self.run_job(environ)
             self.assertIsNone(result)
             self.assertEqual(warmed, [])

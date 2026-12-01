@@ -221,12 +221,14 @@ class WorkerEntries(unittest.TestCase):
             entry.run()
         refresh.assert_called_once_with(self.lib, stop=self.stop)
 
-    def test_prefetch_entry_is_off_without_caps_and_passes_the_store_and_stop(self):
+    def test_prefetch_entry_defaults_on_and_passes_the_store_and_stop(self):
         from app.services import owned_prefetch, prefetch_state
 
         entry = self.entries()["owned_prefetch"]
         with mock.patch.dict("os.environ", {}, clear=False) as env:
             env.pop(prefetch_state.ENV_BUDGETS, None)
+            self.assertTrue(entry.due(local(2026, 11, 18, 1), None))
+        with mock.patch.dict("os.environ", {prefetch_state.ENV_BUDGETS: "off"}):
             self.assertFalse(entry.due(local(2026, 11, 18, 1), None))
         with mock.patch.dict("os.environ", {prefetch_state.ENV_BUDGETS: "musicbrainz=10"}):
             self.assertTrue(entry.due(local(2026, 11, 18, 1), local(2026, 11, 17, 23)))
