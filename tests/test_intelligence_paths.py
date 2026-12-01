@@ -58,6 +58,47 @@ class PathTests(unittest.TestCase):
         reason = build_path(self.db, a, "follow_the_musician")["stops"][0]["reasons"][0]
         self.assertEqual([e["role"] for e in reason["evidence"]], ["guitar", "guitar"])
 
+    def test_follow_caps_each_musician_and_prefers_albums_before_global_limit(self):
+        start, _, anchor = self.library()
+        for i in range(12):
+            player = self.ent("artist", f"Player {i}")
+            self.edge(player, anchor, "instrument")
+            for j in range(80):
+                song = self.ent("recording", f"Song {i}-{j}")
+                self.edge(player, song, "instrument")
+                if j >= 76:
+                    album = self.ent("release", f"Album {i}-{j}")
+                    artist = self.ent("artist", f"Leader {i}-{j}")
+                    self.edge(song, album, "track_on")
+                    self.edge(album, artist, "release_artist")
+        path = build_path(self.db, start, "follow_the_musician")
+        counts = {}
+        for stop in path["stops"]:
+            musician = stop["reasons"][0]["via"]["id"]
+            counts[musician] = counts.get(musician, 0) + 1
+            self.assertIsNotNone(stop["presentation"]["album"])
+        self.assertEqual(len(path["stops"]), 30)
+        self.assertEqual(len(counts), 10)
+        self.assertEqual(set(counts.values()), {3})
+
+    def test_follow_excludes_unowned_start_albums_and_recordings(self):
+        start, _, anchor = self.library()
+        player = self.ent("artist", "Player")
+        self.edge(player, anchor, "instrument")
+        for relation in ("release_artist", "credited_to"):
+            album = self.ent("release", relation + " LP")
+            song = self.ent("recording", relation + " Song")
+            self.edge(player, song, "instrument")
+            self.edge(song, album, "track_on")
+            self.edge(album, start, relation)
+        song = self.ent("recording", "Start solo")
+        self.edge(player, song, "instrument")
+        self.edge(start, song, "main performer")
+        other = self.ent("recording", "Other artist song without an album")
+        self.edge(player, other, "instrument")
+        path = build_path(self.db, start, "follow_the_musician")
+        self.assertEqual([stop["entity"]["id"] for stop in path["stops"]], [other])
+
     def test_scene_presentation_carries_both_start_years(self):
         a = self.ent("artist", "Start", owned=True)
         b, place = self.ent("artist", "Other"), self.ent("area", "Jimma")
@@ -185,10 +226,10 @@ class PathTests(unittest.TestCase):
         path = build_path(self.db, a, "follow_the_musician", limits=PathLimits(max_per_bridge=5))
         names = [s["entity"]["canonical_name"] for s in path["stops"]]
         self.assertIn("RareOnly", names)                       # the rare player is never crowded out
-        self.assertEqual(sum(n.startswith("Hub") for n in names), 4)  # hub: 5 credits read, one is the shared recording
+        self.assertEqual(sum(n.startswith("Hub") for n in names), 3)  # at most three stops per bridge
         self.assertEqual(path["truncated"], "rows")
         full = build_path(self.db, a, "follow_the_musician")
-        self.assertEqual(len(full["stops"]), 21)
+        self.assertEqual(len(full["stops"]), 4)
         self.assertIsNone(full["truncated"])
 
     def test_composition_path_reads_a_bounded_slice_of_a_much_recorded_work(self):
@@ -414,14 +455,14 @@ class PathTests(unittest.TestCase):
             "SELECT payload FROM insights WHERE kind = 'path:follow_the_musician' AND subject_id = ?", (a,)
         ).fetchone()
         payload = json.loads(row["payload"])
-        payload.pop("presentation_version")
+        payload["presentation_version"] = 8
         self.db.execute(
             "UPDATE insights SET payload = ? WHERE kind = 'path:follow_the_musician' AND subject_id = ?",
             (json.dumps(payload), a),
         )
         self.db.commit()
         rebuilt = cached_path(self.db, a, "follow_the_musician")
-        self.assertEqual(rebuilt["presentation_version"], 8)
+        self.assertEqual(rebuilt["presentation_version"], 9)
         self.assertEqual(rebuilt["stops"][0]["presentation"]["title"], "Player")
 
     def test_cache_hit_refresh_and_staleness(self):

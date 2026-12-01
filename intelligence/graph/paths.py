@@ -41,7 +41,8 @@ CACHE_PREFIX = "path:"
 SLICE_RESOURCE = "musicbrainz_slice"
 SCENE_YEARS = 10
 PROGRESS_OPS = 5000  # how many SQLite steps pass between deadline checks
-PRESENTATION_VERSION = 8
+PRESENTATION_VERSION = 9
+MUSICIAN_STOPS = 3
 COVER_CANDIDATES = 5  # releases offered per recording, so the app can try each for a cover
 VARIOUS_NAMES = ("various artists", "various")
 # Performer credits only: a producer is not a musician on the record, so it never bridges two recordings.
@@ -182,9 +183,27 @@ _MUSICIANS = f"""
     ORDER BY p.id, o.rec LIMIT :n"""
 _OWN_RECS = f"SELECT rec FROM ({_OWN_REC})"
 _CREDITS = f"""
-    SELECT e2.id AS e2, q.id AS stop FROM edges e2
+    SELECT e2.id AS e2, q.id AS stop,
+           CASE WHEN EXISTS (
+               SELECT 1 FROM edges t JOIN entities album ON album.id = t.to_id AND album.type = 'release'
+               JOIN edges lead ON lead.from_id = album.id AND lead.relation IN ('release_artist', 'credited_to')
+                AND lead.generation = :g AND {_cg('lead')}
+               WHERE t.from_id = q.id AND t.relation IN ('track_on', 'appears_on')
+                AND t.generation = :g AND {_cg('t')} AND album.canonical_name != ''
+           ) THEN 0 ELSE 1 END AS rank
+    FROM edges e2
     JOIN entities q ON q.id = e2.to_id AND q.type = 'recording'
-    WHERE e2.from_id = :p AND e2.generation = :g AND e2.relation IN ({_PERFORMERS}) AND {_cg('e2')} ORDER BY q.id LIMIT :k"""
+    WHERE e2.from_id = :p AND e2.generation = :g AND e2.relation IN ({_PERFORMERS}) AND {_cg('e2')}
+      AND NOT EXISTS (
+          SELECT 1 FROM edges t JOIN edges lead ON lead.from_id = t.to_id AND lead.to_id = :a
+           AND lead.relation IN ('release_artist', 'credited_to') AND lead.generation = :g AND {_cg('lead')}
+          WHERE t.from_id = q.id AND t.relation IN ('track_on', 'appears_on')
+           AND t.generation = :g AND {_cg('t')})
+      AND NOT EXISTS (
+          SELECT 1 FROM edges lead WHERE lead.from_id = :a AND lead.to_id = q.id
+           AND lead.relation IN ('main performer', 'performing orchestra', 'vocal')
+           AND lead.generation = :g AND {_cg('lead')})
+    ORDER BY rank, q.id LIMIT :k"""
 
 
 def _follow_the_musician_rows(db: sqlite3.Connection, start_id: int, gen: int, limits: PathLimits) -> tuple[list[dict[str, Any]], bool]:
@@ -205,13 +224,13 @@ def _follow_the_musician_rows(db: sqlite3.Connection, start_id: int, gen: int, l
     rows: list[dict[str, Any]] = []
     capped = len(links) >= limits.max_rows or len(order) > limits.max_bridges
     for p in order[:limits.max_bridges]:
-        credits = db.execute(_CREDITS, {"p": p, "g": gen, "k": limits.max_per_bridge}).fetchall()
+        credits = db.execute(_CREDITS, {"p": p, "a": start_id, "g": gen, "k": limits.max_per_bridge}).fetchall()
         capped = capped or len(credits) >= limits.max_per_bridge
         for c in credits:
             if c["stop"] in own:
                 continue
             for anchor, e1 in bridges[p]:
-                rows.append({"stop": c["stop"], "via": p, "anchor": anchor, "rank": 0, "e1": e1, "e2": c["e2"], "e3": None,
+                rows.append({"stop": c["stop"], "via": p, "anchor": anchor, "rank": c["rank"], "e1": e1, "e2": c["e2"], "e3": None,
                              "code": "shared_musician", "bridge": None})
         if len(rows) >= limits.max_rows:
             return rows[:limits.max_rows], True
@@ -511,14 +530,20 @@ def build_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits: Path
         stop["seen"].add(key)
         stop["reasons"].append(r)
 
-    ordered = sorted(stops.items(), key=lambda kv: (-len(kv[1]["reasons"]), kv[1]["rank"], kv[0]))
+    ordered = sorted(stops.items(), key=lambda kv: (
+        kv[1]["rank"] if kind == "follow_the_musician" else 0,
+        -len(kv[1]["reasons"]), kv[1]["rank"], kv[0]))
     result_stops = []
     seen_groups: set[str] = set()
+    musician_counts: dict[int, int] = {}
     unresolved = 0
     examined = 0
     for stop_id, info in ordered:
         if len(result_stops) >= limits.max_stops:
             break
+        musician = info["reasons"][0]["via"]
+        if kind == "follow_the_musician" and musician_counts.get(musician, 0) >= MUSICIAN_STOPS:
+            continue
         examined += 1
         if examined > limits.max_stops * 20:
             break
@@ -553,6 +578,8 @@ def build_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits: Path
                 reasons[-1]["anchor_presentation"] = anchor_presentation
             if kind == "composition_path":
                 reasons[-1]["start_composed"] = _start_composed(db, start_id, r, gen)
+        if kind == "follow_the_musician":
+            musician_counts[musician] = musician_counts.get(musician, 0) + 1
         result_stops.append({
             "entity": names.get(stop_id),
             "presentation": presentation,

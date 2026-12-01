@@ -177,6 +177,8 @@ Served by `app/api/sonic.py` over `intelligence/sonic/proxy.py`: Navidrome's `ge
 
 Fixtures (recorded from the owner's Navidrome, read-only, 2026-11-07): `sonic_similar.json`, `sonic_similar_empty.json`, `sonic_path.json`, `sonic_error_not_found.json`, `sonic_error_unavailable.json`.
 
+`follow_the_musician` returns at most three stops per primary bridge musician, prefers album-backed recordings, and excludes recordings linked to releases by the starting artist or directly credited to that artist as a lead performer. Selection precedes the 30-stop limit; cached paths rebuild at presentation version 9.
+
 ## POST /api/knowledge/paths/warm and GET /api/knowledge/paths/warm/status (Phase 7)
 
 Served by `app/api/paths_warm.py`. A manual trigger that builds the missing or stale cached paths for every owned artist, so the first `GET /api/knowledge/paths` from a client is a cache read. No scheduler, no startup hook, no provider traffic. Clients do not call it.
