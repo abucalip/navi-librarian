@@ -1,7 +1,7 @@
 """State and budgets of the owned-entity prefetch (efficiency K3), with no job or network code.
 
-The prefetch (``app/services/owned_prefetch.py``) is off unless the owner sets daily per-provider caps
-in the worker's environment, for example ``OWNED_PREFETCH_BUDGETS="musicbrainz=300,listenbrainz=300"``. A
+The prefetch (``app/services/owned_prefetch.py``) uses the owner-approved daily caps by default.
+``OWNED_PREFETCH_BUDGETS`` overrides them; ``off`` disables prefetch. A
 provider that is not listed has a cap of zero, and a request to it is refused before it is sent, so the
 job can never call a source the owner did not name. Nothing here imports a job, a provider client or
 the web app: the diagnostics route reads ``read_coverage`` without loading worker code.
@@ -26,6 +26,7 @@ from app import worker_schedule
 from app.services.runtime_metrics import provider_for_url
 
 ENV_BUDGETS = "OWNED_PREFETCH_BUDGETS"
+DEFAULT_BUDGETS = "musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300"
 SPENT_KEY = "prefetch:spent"
 CURSOR_KEY = "prefetch:cursor"
 COVERAGE_KEY = "prefetch:coverage"
@@ -62,7 +63,8 @@ def parse_budgets(text: Optional[str]) -> dict:
 
 
 def budgets_from_env(environ=None) -> dict:
-    return parse_budgets((os.environ if environ is None else environ).get(ENV_BUDGETS))
+    raw = (os.environ if environ is None else environ).get(ENV_BUDGETS, "").strip()
+    return parse_budgets(raw or DEFAULT_BUDGETS)
 
 
 def local_date(now: float) -> str:
