@@ -5801,7 +5801,7 @@ function libraryBack() {
 // button returns to the library list.
 const HASH_FIELDS = {
   artist: ['key', 'id', 'name', 'mbid'],
-  album: ['key', 'id', 'artist', 'name', 'year', 'mbid'],
+  album: ['key', 'id', 'artist', 'name', 'year', 'mbid', 'browseOnly'],
   genre: ['tag'],
 };
 const HASH_FIELD_MAX = 300;
@@ -5840,6 +5840,7 @@ function decodeLibraryHash(hash) {
     type, key: get('key'), id: get('id'), artist: get('artist') || '', name: get('name'),
     year: get('year'), mbid: get('mbid'), artworkUrl: get('id') ? '/api/owned/artwork/' + get('id') : null,
     owned: Boolean(get('id')),
+    browseOnly: get('browseOnly') === 'true' || undefined,
   };
 }
 
@@ -7305,6 +7306,10 @@ const albumPage = {album: null, target: null};
 // The album's own state: a green check when every song is in the library, the Get button when not.
 // Before the tracklist arrives an owned album shows the check, as it always did.
 function setAlbumAction(album, tracks) {
+  if (albumPage.target.browseOnly && !album.owned) {
+    $('albumAction').replaceChildren();
+    return;
+  }
   if (isListeningRoom()) {
     const context = albumPage.target.discovery;
     const metadata = {...context?.item, ...album};
@@ -7322,7 +7327,7 @@ function setAlbumAction(album, tracks) {
       ...listeningRoomAlbumActions(album.artist, album.name, metadata, album.owned, context));
     return;
   }
-  const complete = tracks ? tracks.every(track => track.owned) : Boolean(album.owned);
+  const complete = tracks && !albumPage.target.browseOnly ? tracks.every(track => track.owned) : Boolean(album.owned);
   const state = buildAlbumState({
     owned: complete, artist: album.artist, name: album.name, year: album.year,
     release_group_mbid: album.release_group_mbid,
@@ -7364,7 +7369,7 @@ function buildTrackRow(track, index) {
   // A song the library lacks gets its own Get, once the album it belongs to is known.
   const album = albumPage.album;
   row.append(track.owned ? buildOwnedCheck()
-    : album ? wrapInActionGroup(createTrackGetButton({
+    : album && !albumPage.target.browseOnly ? wrapInActionGroup(createTrackGetButton({
         artist: album.artist, album: album.name, title: track.title,
         track_number: track.track_number || index + 1, year: album.year,
       }), 'Actions for ' + track.title)

@@ -29,6 +29,7 @@ class TrackGetUIContractTests(unittest.TestCase):
     def test_unowned_tracks_get_their_own_button_and_owned_tracks_keep_the_check(self):
         row = block(self.js, "function buildTrackRow(", "// \"17 songs")
         self.assertIn("track.owned ? buildOwnedCheck()", row)
+        self.assertIn("album && !albumPage.target.browseOnly ? wrapInActionGroup", row)
         self.assertIn("createTrackGetButton({", row)
         self.assertIn("title: track.title", row)
         self.assertIn("album: album.name", row)
@@ -72,6 +73,7 @@ class TrackGetUIContractTests(unittest.TestCase):
         source = block(self.js, "function setAlbumAction(", "// A track: number")
         script = (
             "const made = [];\n"
+            "const albumPage = {target: {}};\n"
             "const isListeningRoom = () => false;\n"
             "const $ = () => ({replaceChildren: x => made.push(x)});\n"
             "const buildAlbumState = item => item;\n"
@@ -83,12 +85,15 @@ class TrackGetUIContractTests(unittest.TestCase):
             "setAlbumAction(album, [{owned: true}, {owned: true}]); out.push(made.pop().owned);\n"
             "setAlbumAction(album, [{owned: true}, {owned: false}]); out.push(made.pop().owned);\n"
             "setAlbumAction({...album, owned: false}, [{owned: true}, {owned: true}]); out.push(made.pop().owned);\n"
+            "albumPage.target.browseOnly = true;\n"
+            "setAlbumAction({...album, owned: false}); out.push(made.pop() === undefined);\n"
+            "setAlbumAction(album, [{owned: false}]); out.push(made.pop().owned);\n"
             "console.log(JSON.stringify(out));\n"
         )
         result = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, 0, result.stderr)
         # Before the tracklist: the album's own state. After: owned only when no track is missing.
-        self.assertEqual(json.loads(result.stdout), [True, False, True, False, True])
+        self.assertEqual(json.loads(result.stdout), [True, False, True, False, True, True, True])
 
     def test_song_cards_are_named_after_the_song_and_retry_through_the_song_endpoint(self):
         cards = block(self.js, "function renderAcquisitions(", "const ACTIVE_DOWNLOAD_STATUSES")
