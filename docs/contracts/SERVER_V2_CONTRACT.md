@@ -293,3 +293,12 @@ Authenticated full-list discovery mix with fresh ownership matching. Contract: [
 ## Radio mix preview actions (LB-19)
 
 Authenticated stored previews, per-track downloads and explicit private playlist saves: [Radio mix actions](RADIO_MIX_ACTIONS_CONTRACT.md).
+
+## GET /api/discovery/cover-color (LB-32)
+
+Authenticated `GET /api/discovery/cover-color?color=3b82f6` with `Cache-Control: no-store`. Accepts six hex digits, case-insensitive, with optional URL-encoded `#` and surrounding whitespace. Optional `count` is 1–25 (default 25). Invalid input returns 422.
+
+- The body includes `color` (lowercase, without `#`), `state=ready|empty|unconfigured|unavailable`, `index_state` (owned index state or null), `total_count` before the client limit, and `items`.
+- Each item includes `release_mbid`, `artist`, `album`, `rgb` (three integers or null), `distance`, `cover_url` (Cover Art Archive thumbnail or null), `owned`, `album_id`, `artist_key`, and `album_key`. Results sort by increasing ListenBrainz distance, with source order on ties. Each release MBID appears once.
+- Ownership uses the current index, including on cache hits. Exact release MBID wins, then a unique normalized artist/title pair with no local release MBID. Without index data, `owned` is null. For album navigation, use `/api/albums/{artist_key}/{album_key}` with `id=album_id` for owned entries or `artist` and `name=album` for other entries.
+- The public source read requires configured ListenBrainz settings in Discair and uses shared pacing. The server caches up to 256 colors per process (24 hours for results, one hour for empty responses). Upstream failures return `unavailable` and can be retried.
