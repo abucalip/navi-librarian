@@ -504,15 +504,39 @@
   <section id="newReleases" class="page hidden lr-discover-list" aria-labelledby="newReleasesHeading">
     <div class="panel">
       <h2 id="newReleasesHeading">New releases</h2>
-      <p>Full albums released in the last 24 months by artists who already have a full album in your library.</p>
       <div class="controls">
-        <div class="action-group" role="group" aria-label="New releases">
-          <button data-load-discovery="new_releases" type="button" title="Load new releases" aria-label="Load new releases"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#list-plus"></use></svg></button>
-          <button data-refresh-discovery="new_releases" type="button" title="Refresh in background" aria-label="Refresh in background"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#rotate-cw"></use></svg></button>
-        </div>
+        <label for="newReleasesView">Release feed</label>
+        <select id="newReleasesView">
+          <option value="musicbrainz" selected>MusicBrainz</option>
+          <option value="personal">Personal</option>
+          <option value="upcoming">Upcoming</option>
+        </select>
       </div>
-      <p id="newReleasesStatus" class="status-line" role="status" aria-live="polite"></p>
-      <div id="newReleasesCards" class="ranked-list"></div>
+      <div id="musicBrainzReleases">
+        <p>Full albums released in the last 24 months by artists who already have a full album in your library.</p>
+        <div class="controls">
+          <div class="action-group" role="group" aria-label="New releases">
+            <button data-load-discovery="new_releases" type="button" title="Load new releases" aria-label="Load new releases"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#list-plus"></use></svg></button>
+            <button data-refresh-discovery="new_releases" type="button" title="Refresh in background" aria-label="Refresh in background"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#rotate-cw"></use></svg></button>
+          </div>
+        </div>
+        <p id="newReleasesStatus" class="status-line" role="status" aria-live="polite"></p>
+        <div id="newReleasesCards" class="ranked-list"></div>
+      </div>
+      <div id="freshReleases" hidden>
+        <div class="controls">
+          <label for="freshReleasesType">Release type</label>
+          <select id="freshReleasesType">
+            <option value="">All types</option>
+            <option value="Album">Albums</option>
+            <option value="EP">EPs</option>
+            <option value="Single">Singles</option>
+          </select>
+          <button id="freshReleasesReload" type="button">Reload</button>
+        </div>
+        <p id="freshReleasesStatus" class="status-line" role="status"></p>
+        <div id="freshReleasesResults" class="ranked-list"></div>
+      </div>
     </div>
   </section>
 
@@ -1031,6 +1055,7 @@
 <script src="/static/docker-update.js" defer></script>
 <script src="/static/vendor/notyf/notyf.min.js" defer></script>
 <script src="/static/app.js" defer></script>
+<script src="/static/fresh-releases.js" defer></script>
 <script src="/static/listening-room/home.js" defer></script>
 <script src="/static/listening-room/discover.js" defer></script>
 <script src="/static/listening-room/playlist-inbox.js" defer></script>

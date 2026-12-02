@@ -35,6 +35,7 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Area | Start here | Focused tests |
 | --- | --- | --- |
 | Web templates and UI | `app/templates/`, `static/app.js`, `static/radio.js`, `static/listening-room/` | `tests/test_*_ui_contract.py` |
+| Web Fresh Releases | `static/fresh-releases.js` | `tests/test_fresh_releases_ui.py` |
 | Web Playlist Inbox | `static/listening-room/playlist-inbox.js` | `tests/test_api_playlist_inbox.py` |
 | Web Artist Radio and Discovery Mix | `static/listening-room/radio-mixes.js`, `static/listening-room/radio-mixes.css` | `tests/test_radio_mixes_ui.py` |
 | Android app | Moved to [`abucalip/discair-android`](https://github.com/abucalip/discair-android) | — |
