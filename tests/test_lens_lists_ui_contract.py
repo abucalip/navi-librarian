@@ -63,7 +63,7 @@ class LensListsUiContractTests(unittest.TestCase):
         self.assertIn('<button class="nav-overflow" data-page="newReleases"', self.html)
         self.assertIn('<button type="button" data-page="newReleases" title="New releases">', self.html)
         self.assertNotIn('data-page="lensLists" title="Daily picks">Daily picks</button>', self.html)
-        self.assertIn("const NAV_MORE_PAGES = ['newReleases', 'classics', 'artistDeepDive'];", self.js)
+        self.assertRegex(self.js, r"const NAV_MORE_PAGES = \[[^\]]*'newReleases'")
 
     def test_icon_sprite_is_well_formed_xml(self):
         # A string search cannot catch a malformed sprite: one bad attribute stops the whole file

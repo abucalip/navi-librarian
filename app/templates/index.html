@@ -218,14 +218,15 @@
         <p id="navGroupDiscover" class="nav-group-label">Discover</p>
         <button data-page="recommendations" title="Recommendations"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#compass"></use></svg><span>Recommendations</span></button>
         <button class="nav-overflow" data-page="newReleases" title="New releases"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#calendar-plus"></use></svg><span>New releases</span></button>
+        <button class="nav-overflow" data-page="coverColor" title="Cover Color"><svg class="icon" aria-hidden="true" focusable="false"><use href="#lr-palette"></use></svg><span>Cover Color</span></button>
         <button data-page="personalDiscoveries" title="Personal Discoveries"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#user-round"></use></svg><span>Personal Discoveries</span></button>
         <button data-page="lensLists" title="Daily picks"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#list-music"></use></svg><span>Daily picks</span></button>
         <button class="nav-overflow" data-page="classics" title="Add to your collection"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#library"></use></svg><span>Add to your collection</span></button>
         <button class="nav-overflow" data-page="artistDeepDive" title="Artist Deep Dives"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#mic-vocal"></use></svg><span>Artist Deep Dives</span></button>
       </div>
     </div>
-    <!-- Phone bottom bar (under 620px): five destinations stay in the bar and the two overflow
-         destinations open from More, a disclosure like the header menu. The panel is hidden
+    <!-- Phone bottom bar (under 620px): overflow destinations open from More, a disclosure
+         like the header menu. The panel is hidden
          on wider screens, where the overflow buttons above stay in the rail. -->
     <button id="navMoreButton" class="nav-more-toggle" type="button" title="More"
             aria-expanded="false" aria-controls="navMorePanel">
@@ -234,6 +235,7 @@
     </button>
     <div id="navMorePanel" class="nav-more-panel" hidden>
       <button type="button" data-page="newReleases" title="New releases">New releases</button>
+      <button type="button" data-page="coverColor" title="Cover Color">Cover Color</button>
       <button type="button" data-page="classics" title="Add to your collection">Add to your collection</button>
       <button type="button" data-page="artistDeepDive" title="Artist Deep Dives">Artist Deep Dives</button>
     </div>
@@ -265,6 +267,7 @@
     <a href="#artistDeepDive" data-lr-page="artistDeepDive">Artist Deep Dives</a>
     <a href="#classics" data-lr-page="classics">Add to your collection</a>
     <a href="#newReleases" data-lr-page="newReleases">New releases</a>
+    <a href="#coverColor" data-lr-page="coverColor">Cover Color</a>
     <a href="#playlistInbox" data-lr-page="playlistInbox">Playlist Inbox</a>
   </div>
 
@@ -537,6 +540,27 @@
         <p id="freshReleasesStatus" class="status-line" role="status"></p>
         <div id="freshReleasesResults" class="ranked-list"></div>
       </div>
+    </div>
+  </section>
+
+  <section id="coverColor" class="page hidden lr-discover-list" aria-labelledby="coverColorHeading">
+    <div class="panel">
+      <h2 id="coverColorHeading">Cover Color</h2>
+      <p id="coverColorPrompt">Choose a color to find matching album covers.</p>
+      <div id="coverColorSwatches" class="controls" role="group" aria-labelledby="coverColorPrompt">
+        <button type="button" data-color="dc2626" aria-pressed="false"><span aria-hidden="true" style="--swatch: #dc2626"></span>Red</button>
+        <button type="button" data-color="ea580c" aria-pressed="false"><span aria-hidden="true" style="--swatch: #ea580c"></span>Orange</button>
+        <button type="button" data-color="eab308" aria-pressed="false"><span aria-hidden="true" style="--swatch: #eab308"></span>Yellow</button>
+        <button type="button" data-color="16a34a" aria-pressed="false"><span aria-hidden="true" style="--swatch: #16a34a"></span>Green</button>
+        <button type="button" data-color="3b82f6" aria-pressed="false"><span aria-hidden="true" style="--swatch: #3b82f6"></span>Blue</button>
+        <button type="button" data-color="9333ea" aria-pressed="false"><span aria-hidden="true" style="--swatch: #9333ea"></span>Purple</button>
+        <button type="button" data-color="ec4899" aria-pressed="false"><span aria-hidden="true" style="--swatch: #ec4899"></span>Pink</button>
+        <button type="button" data-color="18181b" aria-pressed="false"><span aria-hidden="true" style="--swatch: #18181b"></span>Black</button>
+        <button type="button" data-color="fafafa" aria-pressed="false"><span aria-hidden="true" style="--swatch: #fafafa"></span>White</button>
+      </div>
+      <p id="coverColorStatus" class="status-line" role="status"></p>
+      <button id="coverColorReload" type="button" hidden>Reload results</button>
+      <ol id="coverColorResults" class="owned-album-grid" aria-label="Covers ranked by color similarity" role="list"></ol>
     </div>
   </section>
 
@@ -1056,6 +1080,7 @@
 <script src="/static/vendor/notyf/notyf.min.js" defer></script>
 <script src="/static/app.js" defer></script>
 <script src="/static/fresh-releases.js" defer></script>
+<script src="/static/cover-color.js" defer></script>
 <script src="/static/listening-room/home.js" defer></script>
 <script src="/static/listening-room/discover.js" defer></script>
 <script src="/static/listening-room/playlist-inbox.js" defer></script>

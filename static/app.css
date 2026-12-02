@@ -1040,6 +1040,16 @@ button.inline-link:focus-visible { outline: 2px solid var(--focus); outline-offs
 .owned-album-art .owned-check-glyph { width: 16px; height: 16px; }
 .owned-album-name { font: var(--name-weight) calc(var(--text-md) * var(--name-scale))/var(--title-leading) var(--name-face); letter-spacing: var(--name-tracking); text-transform: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .owned-album-year { color: var(--text-muted); font-size: var(--text-sm); }
+#coverColorSwatches button { display: inline-flex; align-items: center; gap: var(--space-2); min-height: 44px; }
+#coverColorSwatches button > span { width: 1.25em; height: 1.25em; border: 1px solid var(--text-muted); border-radius: 50%; background: var(--swatch); }
+#coverColorStatus:empty { margin: 0; }
+#coverColorStatus:empty::before { content: none; }
+#coverColorResults:empty { display: none; }
+#coverColorResults .owned-album-art { display: grid; place-items: center; color: var(--text-muted); text-align: center; }
+#coverColorResults .owned-album-art > * { grid-area: 1 / 1; }
+#coverColorResults .owned-album-art > img { z-index: 1; }
+#coverColorResults .inline-link { min-height: 44px; text-align: left; overflow-wrap: anywhere; }
+#coverColorResults p { margin: 0; overflow-wrap: anywhere; }
 .ranked-album-list { counter-reset: ranked; }
 .ranked-album-list .album-row { counter-increment: ranked; }
 .ranked-album-list .album-row::before { content: counter(ranked); flex: 0 0 2.5ch; padding-left: var(--space-2); color: var(--text-muted); font: var(--display-weight) var(--text-md)/1 var(--display); font-variant-numeric: tabular-nums; }
