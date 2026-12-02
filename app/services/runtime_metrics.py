@@ -27,6 +27,7 @@ OUTCOMES = ("ok", "not_found", "rate_limited", "timeout", "error")
 # A request whose host is configured, not fixed (Navidrome), names its provider in the request
 # extension ``PROVIDER_EXTENSION``; only names in ``_LABELS`` are accepted.
 _HOSTS = {
+    "all.api.radio-browser.info": "radio",
     "musicbrainz.org": "musicbrainz",
     "coverartarchive.org": "coverartarchive",
     "wikidata.org": "wikidata",

@@ -8,7 +8,7 @@ This contract turns [`RADIO_PLAYBACK_PROPOSAL.md`](../plans/RADIO_PLAYBACK_PROPO
 
 - **In scope:** playback of the owner's Navidrome internet radio stations in the Android client (stage 1) and the macOS client (stage 2), with station logos, the live song, and a Download button when the live song has usable metadata.
 - **Lifted scope:** the "radio is out of scope" lines in `PRODUCT.md`, `ANDROID_PLAYER_CONTRACT.md` and `MACOS_CLIENT_CONTRACT.md` point here. The macOS line stays in force until stage 2 starts.
-- **Not in scope:** recording a stream (owner excluded it on 2026-11-10); changes to the web UI, which stays without playback; browsing Radio Browser or adding stations to Navidrome (idea 9, needs its own approval).
+- **Not in scope:** recording a stream (owner excluded it on 2026-11-10); changes to the web UI, which stays without playback. Directory discovery and station creation are covered by [ER](../plans/ER.md).
 
 ## 2. Principles
 
