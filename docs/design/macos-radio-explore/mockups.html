@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Discair for Mac · Radio Explore Mockup (ER)</title>
+  <style>
+    :root {
+      --ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+      --dp: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px;
+      font: 14px/1.45 var(--ui);
+      background: #f4f4f6;
+      color: #1d1d1f;
+    }
+    .pg { max-width: 1180px; margin: 0 auto; }
+    .hdr { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 14px; margin-bottom: 16px; }
+    .hdr h1 { font: 700 22px/1.15 var(--dp); margin: 2px 0 4px; letter-spacing: -.3px; }
+    .hdr .mu { color: #636368; font-size: 13px; margin: 0; }
+    .controls { display: flex; gap: 8px; flex-wrap: wrap; }
+    .seg-bar { display: inline-flex; background: #e5e5ea; padding: 3px; border-radius: 9px; gap: 2px; }
+    .seg-bar button {
+      border: 0; background: transparent; color: #636368; font: 600 12px var(--ui);
+      padding: 5px 11px; border-radius: 7px; cursor: pointer;
+    }
+    .seg-bar button[aria-pressed="true"] { background: #fff; color: #1d1d1f; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+
+    /* Cupertino Day & Night tokens from CupertinoPalette.swift */
+    .app {
+      --c: #ffffff; --p: #f5f5f7; --f: #ececf0; --fp: #e6e6eb;
+      --t: #1d1d1f; --t2: #636368; --t3: #8e8e93;
+      --sep: #e5e5ea; --seps: #d1d1d6;
+      --a: #d61f4a; --as: #c8163f; --at: #fce8ec; --oa: #ffffff;
+      --ok: #187a48; --okt: #e6f4ec;
+      --wn: #8a5200; --wnt: #fff4dc;
+      background: var(--c); color: var(--t); font: 13px/1.38 var(--ui);
+      border-radius: 16px; border: 1px solid rgba(0,0,0,.12);
+      box-shadow: 0 18px 46px rgba(0,0,0,.14); overflow: hidden;
+      min-width: 960px; position: relative;
+    }
+    .app[data-mode="night"] {
+      --c: #0b0b0d; --p: #151518; --f: #202025; --fp: #26262b;
+      --t: #f2f2f4; --t2: #9e9ea7; --t3: #6e6e78;
+      --sep: #27272c; --seps: #3a3a41;
+      --a: #ff7a8f; --as: #ff92a4; --at: #33202a; --oa: #0b0b0d;
+      --ok: #47c285; --okt: #16291f;
+      --wn: #f2b04a; --wnt: #2b2416;
+      border-color: rgba(255,255,255,.12); box-shadow: 0 24px 60px rgba(0,0,0,.5);
+    }
+
+    .scroll-x { overflow-x: auto; padding-bottom: 6px; }
+    .win { display: flex; height: 690px; }
+    .sb {
+      width: 184px; margin: 8px 0 8px 8px; border-radius: 16px; background: var(--p);
+      padding: 12px 8px; flex: none; display: flex; flex-direction: column; gap: 2px;
+    }
+    .tl { display: flex; gap: 7px; padding: 2px 6px 14px; }
+    .tl i { width: 11px; height: 11px; border-radius: 50%; display: block; }
+    .sb .r { padding: 6px 9px; border-radius: 8px; color: var(--t); }
+    .sb .r.on { background: var(--f); font-weight: 600; color: var(--a); }
+    .sb .g { padding: 12px 9px 4px; color: var(--t2); font-weight: 600; font-size: 11.5px; }
+
+    .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
+    .top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 18px 24px 10px; }
+    .top h2 { font: 700 28px/1.15 var(--dp); letter-spacing: -.4px; margin: 0; }
+    .top .sub { font-size: 12.5px; color: var(--t2); margin-top: 2px; }
+    .top-r { display: flex; align-items: center; gap: 8px; padding-top: 4px; }
+
+    .cu-seg { display: inline-flex; background: var(--f); padding: 2px; border-radius: 8px; gap: 2px; }
+    .cu-seg span { padding: 4px 12px; border-radius: 6px; font-size: 12px; font-weight: 500; color: var(--t2); }
+    .cu-seg span.on { background: var(--c); color: var(--t); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+
+    .fbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 24px 12px; }
+    .srch {
+      flex: 1; min-width: 200px; background: var(--f); color: var(--t); border: 1px solid transparent;
+      border-radius: 99px; padding: 6px 12px; font: 12.5px var(--ui); outline: none;
+    }
+    .srch:focus { border-color: var(--a); background: var(--c); }
+    .sel {
+      background: var(--f); color: var(--t); border: 0; border-radius: 99px;
+      padding: 5px 10px; font: 12px var(--ui); outline: none; cursor: pointer;
+    }
+    .chip {
+      padding: 4px 11px; border-radius: 99px; background: var(--f); color: var(--t2);
+      font: 500 12px var(--ui); border: 0; cursor: pointer; white-space: nowrap;
+    }
+    .chip.on { background: var(--t); color: var(--c); font-weight: 600; }
+
+    .btn {
+      font: 600 12px var(--ui); border-radius: 99px; padding: 5px 12px; border: 0;
+      cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap;
+    }
+    .btn.primary { background: var(--a); color: var(--oa); }
+    .btn.soft { background: var(--f); color: var(--t); }
+    .panel .btn.soft { background: var(--fp); }
+    .btn.outline { background: transparent; color: var(--t2); box-shadow: inset 0 0 0 1px var(--seps); }
+    .btn.added { background: var(--okt); color: var(--ok); }
+
+    .body { flex: 1; min-height: 0; display: flex; gap: 20px; padding: 0 24px; }
+    .col-l { flex: 1; min-width: 0; overflow-y: auto; padding: 0 4px 86px 0; }
+    .col-r { width: 320px; flex: none; overflow-y: auto; padding-bottom: 86px; }
+    .eye { font: 700 11px/16px var(--ui); letter-spacing: .06em; text-transform: uppercase; color: var(--t2); }
+
+    .sec { margin-bottom: 18px; }
+    .sec-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
+    .g-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .g-card {
+      border-radius: 12px; padding: 10px 12px; color: #fff; cursor: pointer;
+      display: flex; flex-direction: column; justify-content: space-between; height: 64px;
+    }
+    .g-card small { font-size: 10.5px; opacity: .82; }
+    .g-card b { font-size: 13px; }
+    .c-wrap { display: flex; flex-wrap: wrap; gap: 6px; }
+    .st-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; }
+
+    .card {
+      background: var(--p); border-radius: 14px; padding: 11px 12px; cursor: pointer;
+      display: flex; flex-direction: column; gap: 8px; min-width: 0;
+    }
+    .card.sel { background: var(--at); box-shadow: inset 0 0 0 1.5px var(--a); }
+    .card-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .card-bot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mx { flex: 1; min-width: 0; }
+    .mx b, .mx span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mx span { font-size: 11.5px; color: var(--t2); }
+
+    .logo {
+      border-radius: 22%; display: grid; place-items: center; color: #fff; font-weight: 700;
+      flex: none; letter-spacing: -.4px;
+    }
+    .row {
+      display: flex; align-items: center; gap: 10px; padding: 7px 9px; border-radius: 10px; cursor: pointer;
+    }
+    .row.sel { background: var(--at); }
+    .row + .row { border-top: 1px solid var(--sep); }
+    .row.sel + .row, .row.sel { border-top-color: transparent; }
+    .live-b {
+      font-size: 9.5px; font-weight: 700; letter-spacing: .06em; padding: 1px 5px;
+      border-radius: 4px; background: var(--a); color: var(--oa); margin-left: 6px;
+    }
+
+    .panel { background: var(--p); border-radius: 20px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+    .kv { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; border-top: 1px solid var(--sep); padding-top: 10px; font-size: 11.5px; }
+    .kv small { display: block; color: var(--t3); font-size: 11px; }
+    .kv b { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .opts { border-top: 1px solid var(--sep); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+    .opts label { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
+    .opts small { display: block; color: var(--t2); font-size: 11px; }
+    .tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tags button {
+      border: 0; background: var(--fp); color: var(--t2); border-radius: 99px;
+      padding: 2px 8px; font: 11px var(--ui); cursor: pointer;
+    }
+    .acts { display: flex; gap: 8px; }
+    .acts .btn { flex: 1; }
+
+    .pb {
+      position: absolute; left: 12px; right: 12px; bottom: 10px; height: 68px; border-radius: 15px;
+      overflow: hidden; color: #fff; background: #272133; box-shadow: 0 8px 26px rgba(0,0,0,.28);
+      display: flex; align-items: center; gap: 12px; padding: 0 14px;
+    }
+    .pb::before {
+      content: ""; position: absolute; inset: -30px;
+      background: radial-gradient(circle at 15% 40%, #d95f86, transparent 50%),
+                  radial-gradient(circle at 82% 65%, #3f6fd6, transparent 55%), #2b223d;
+      filter: blur(22px);
+    }
+    .pb::after { content: ""; position: absolute; inset: 0; background: rgba(0,0,0,.3); }
+    .pb > * { position: relative; z-index: 1; }
+    .pb .tag-p { font-size: 10px; font-weight: 700; letter-spacing: .08em; background: #fff; color: #b3123c; border-radius: 4px; padding: 1px 6px; }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  </style>
+</head>
+<body>
+  <div class="pg">
+    <div class="hdr">
+      <div>
+        <div class="eye">Discair for Mac · Approved Spec (ER.md)</div>
+        <h1>Radio Explore — Browse Hub + Station Details Inspector</h1>
+        <p class="mu">Cupertino Day &amp; Night. Powered by Radio Browser via <code>navi-librarian</code>. Click genres, countries, tags, or stations to test both states.</p>
+      </div>
+      <div class="controls">
+        <div class="seg-bar" id="viewBar">
+          <button data-v="hub" aria-pressed="true">Browse Hub</button>
+          <button data-v="filtered" aria-pressed="false">Filtered Results (Jazz)</button>
+        </div>
+        <div class="seg-bar" id="modeBar">
+          <button data-m="day" aria-pressed="true">Day</button>
+          <button data-m="night" aria-pressed="false">Night</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="scroll-x">
+      <div class="app" id="app" data-mode="day">
+        <div class="win">
+          <div class="sb">
+            <div class="tl"><i style="background:#ff5f57"></i><i style="background:#febc2e"></i><i style="background:#28c840"></i></div>
+            <div class="r">Home</div>
+            <div class="r">Library</div>
+            <div class="r on">Radio</div>
+            <div class="g">Discover</div>
+            <div class="r">For You</div>
+            <div class="r">Fresh Releases</div>
+            <div class="r">Cover Color</div>
+            <div class="g">Manage</div>
+            <div class="r">Playlist Inbox</div>
+            <div class="r">Downloads</div>
+            <div class="r">Settings</div>
+          </div>
+
+          <div class="main">
+            <div class="top">
+              <div>
+                <h2>Radio</h2>
+                <div class="sub">Explore 64,000+ working stations · Radio Browser</div>
+              </div>
+              <div class="top-r">
+                <button class="btn outline" id="surpriseBtn">Surprise me</button>
+                <div class="cu-seg"><span>Stations</span><span class="on">Explore</span><span>Heard</span></div>
+              </div>
+            </div>
+
+            <div class="fbar" id="fbar"></div>
+
+            <div class="body">
+              <div class="col-l" id="colL"></div>
+              <div class="col-r" id="colR"></div>
+            </div>
+
+            <div class="pb" id="pb"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const STATIONS = [
+      { id: "fip", name: "FIP Jazz", init: "FJ", bg: "linear-gradient(135deg,#e11d48,#9f1239)", country: "France", code: "FR", flag: "🇫🇷", lang: "French", tags: ["jazz","eclectic","radio france"], codec: "AAC", br: 192, hls: false, votes: 4820, trend: "+42", home: "radiofrance.fr/fip" },
+      { id: "gs", name: "SomaFM: Groove Salad", init: "GS", bg: "linear-gradient(135deg,#0d9488,#115e59)", country: "United States", code: "US", flag: "🇺🇸", lang: "English", tags: ["ambient","downtempo","electronic"], codec: "AAC", br: 256, hls: false, votes: 6150, trend: "+29", home: "somafm.com/groovesalad" },
+      { id: "rp", name: "Radio Paradise (320k)", init: "RP", bg: "linear-gradient(135deg,#2563eb,#1e3a8a)", country: "United States", code: "US", flag: "🇺🇸", lang: "English", tags: ["eclectic","rock","world"], codec: "AAC", br: 320, hls: false, votes: 7280, trend: "+51", home: "radioparadise.com" },
+      { id: "nts", name: "NTS Radio 1", init: "NTS", bg: "linear-gradient(135deg,#27272a,#09090b)", country: "United Kingdom", code: "GB", flag: "🇬🇧", lang: "English", tags: ["electronic","experimental","indie"], codec: "MP3", br: 192, hls: false, votes: 3910, trend: "+38", home: "nts.live" },
+      { id: "jj", name: "JJAZZ.NET", init: "JJ", bg: "linear-gradient(135deg,#4f46e5,#312e81)", country: "Japan", code: "JP", flag: "🇯🇵", lang: "Japanese", tags: ["jazz","fusion","lounge"], codec: "MP3", br: 192, hls: false, votes: 1420, trend: "+19", home: "jjazz.net" },
+      { id: "kexp", name: "KEXP 90.3 FM", init: "KX", bg: "linear-gradient(135deg,#ea580c,#9a3412)", country: "United States", code: "US", flag: "🇺🇸", lang: "English", tags: ["indie","rock","alternative"], codec: "AAC", br: 160, hls: false, votes: 5340, trend: "+31", home: "kexp.org" },
+      { id: "sc", name: "Radio Swiss Classic", init: "SC", bg: "linear-gradient(135deg,#9333ea,#581c87)", country: "Switzerland", code: "CH", flag: "🇨🇭", lang: "German", tags: ["classical","baroque"], codec: "MP3", br: 128, hls: false, votes: 3110, trend: "+11", home: "radioswissclassic.ch" },
+      { id: "tsf", name: "TSF Jazz", init: "TSF", bg: "linear-gradient(135deg,#b45309,#78350f)", country: "France", code: "FR", flag: "🇫🇷", lang: "French", tags: ["jazz","swing","soul"], codec: "MP3", br: 128, hls: false, votes: 2790, trend: "+22", home: "tsfjazz.com" }
+    ];
+    const GENRES = [
+      { id: "all", label: "All Genres", n: "64k", bg: "" },
+      { id: "jazz", label: "Jazz", n: "2,840", bg: "linear-gradient(135deg,#4f46e5,#312e81)" },
+      { id: "electronic", label: "Electronic", n: "4,120", bg: "linear-gradient(135deg,#0d9488,#115e59)" },
+      { id: "indie", label: "Indie & Alt", n: "2,190", bg: "linear-gradient(135deg,#ea580c,#9a3412)" },
+      { id: "ambient", label: "Ambient", n: "1,640", bg: "linear-gradient(135deg,#0284c7,#1e3a8a)" },
+      { id: "classical", label: "Classical", n: "1,980", bg: "linear-gradient(135deg,#9333ea,#581c87)" },
+      { id: "world", label: "World", n: "3,450", bg: "linear-gradient(135deg,#e11d48,#881337)" }
+    ];
+    const COUNTRIES = [
+      { code: "ALL", name: "All Countries", flag: "🌍", n: "64k" },
+      { code: "US", name: "United States", flag: "🇺🇸", n: "12,005" },
+      { code: "DE", name: "Germany", flag: "🇩🇪", n: "6,603" },
+      { code: "FR", name: "France", flag: "🇫🇷", n: "3,033" },
+      { code: "GB", name: "United Kingdom", flag: "🇬🇧", n: "2,890" },
+      { code: "JP", name: "Japan", flag: "🇯🇵", n: "640" },
+      { code: "CH", name: "Switzerland", flag: "🇨🇭", n: "520" }
+    ];
+
+    const st = { mode: "day", q: "", genre: "all", country: "ALL", minBr: 0, relayReady: true, sort: "trend", sel: "gs", play: "gs", autoRelay: true, autoTag: true, added: new Set(["fip","kexp"]) };
+    const isFilt = () => st.genre !== "all" || st.country !== "ALL" || st.q.trim() !== "" || st.minBr > 0;
+
+    function list() {
+      let r = STATIONS.filter(s => {
+        if (st.genre !== "all" && !s.tags.includes(st.genre)) return false;
+        if (st.country !== "ALL" && s.code !== st.country) return false;
+        if (st.minBr && s.br < st.minBr) return false;
+        if (st.relayReady && s.hls) return false;
+        if (st.q.trim()) {
+          const hay = (s.name + " " + s.country + " " + s.tags.join(" ") + " " + s.lang).toLowerCase();
+          if (!hay.includes(st.q.toLowerCase())) return false;
+        }
+        return true;
+      });
+      if (st.sort === "votes") r.sort((a,b) => b.votes - a.votes);
+      else if (st.sort === "br") r.sort((a,b) => b.br - a.br);
+      else if (st.sort === "name") r.sort((a,b) => a.name.localeCompare(b.name));
+      else r.sort((a,b) => parseInt(b.trend) - parseInt(a.trend));
+      return r;
+    }
+
+    function card(s) {
+      const add = st.added.has(s.id), sel = st.sel === s.id, pl = st.play === s.id;
+      return `<div class="card ${sel?'sel':''}" data-sel="${s.id}">
+        <div class="card-top">
+          <div class="logo" style="width:40px;height:40px;font-size:12px;background:${s.bg}">${s.init}</div>
+          <div class="mx"><b>${s.name}${pl?'<span class="live-b">LIVE</span>':''}</b><span>${s.flag} ${s.country} · ${s.codec} ${s.br}k</span></div>
+        </div>
+        <div class="card-bot">
+          <span style="font-size:11px;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${s.tags.slice(0,2).join(" · ")}</span>
+          <div style="display:flex;gap:6px">
+            <button class="btn soft" data-play="${s.id}" style="padding:3px 8px">${pl?'■':'▶'}</button>
+            <button class="btn ${add?'added':'primary'}" data-add="${s.id}" style="padding:3px 9px">${add?'✓ Added':'+ Add'}</button>
+          </div>
+        </div>
+      </div>`;
+    }
+
+    function row(s) {
+      const add = st.added.has(s.id), sel = st.sel === s.id, pl = st.play === s.id;
+      return `<div class="row ${sel?'sel':''}" data-sel="${s.id}">
+        <div class="logo" style="width:36px;height:36px;font-size:11px;background:${s.bg}">${s.init}</div>
+        <div class="mx"><b>${s.name}${pl?'<span class="live-b">PREVIEW</span>':''}</b><span>${s.flag} ${s.country} · ${s.tags.join(", ")}</span></div>
+        <div style="text-align:right;font-size:11px;color:var(--t2);flex:none"><div>${s.codec} ${s.br}k</div><div>${s.hls?'HLS':'Relay-ready'}</div></div>
+        <button class="btn soft" data-play="${s.id}" style="padding:4px 9px">${pl?'■':'▶'}</button>
+        <button class="btn ${add?'added':'primary'}" data-add="${s.id}" style="padding:4px 10px">${add?'✓ Added':'+ Add'}</button>
+      </div>`;
+    }
+
+    function render() {
+      document.getElementById("app").setAttribute("data-mode", st.mode);
+      const f = isFilt();
+      document.getElementById("fbar").innerHTML = `
+        <input id="qIn" class="srch" value="${st.q}" placeholder="Search stations, genres, countries, or languages…" />
+        <select id="cSel" class="sel">${COUNTRIES.map(c => `<option value="${c.code}" ${st.country===c.code?'selected':''}>${c.flag} ${c.name}</option>`).join("")}</select>
+        <select id="gSel" class="sel">${GENRES.map(g => `<option value="${g.id}" ${st.genre===g.id?'selected':''}>${g.label}</option>`).join("")}</select>
+        <select id="bSel" class="sel"><option value="0" ${st.minBr===0?'selected':''}>Any quality</option><option value="128" ${st.minBr===128?'selected':''}>≥ 128 kbps</option><option value="192" ${st.minBr===192?'selected':''}>≥ 192 kbps</option></select>
+        <select id="sSel" class="sel"><option value="trend" ${st.sort==='trend'?'selected':''}>Trending</option><option value="votes" ${st.sort==='votes'?'selected':''}>Top Voted</option><option value="br" ${st.sort==='br'?'selected':''}>Bitrate</option><option value="name" ${st.sort==='name'?'selected':''}>A–Z</option></select>
+        <button id="rrBtn" class="chip ${st.relayReady?'on':''}">Relay-ready</button>
+        ${f ? '<button id="clrBtn" class="chip">Clear</button>' : ''}
+      `;
+
+      const colL = document.getElementById("colL");
+      if (!f) {
+        colL.innerHTML = `
+          <div class="sec">
+            <div class="sec-h"><span class="eye">Browse by Genre</span><span style="font-size:11.5px;color:var(--t2)">Curated genres · Radio Browser counts</span></div>
+            <div class="g-grid">${GENRES.slice(1).map(g => `<div class="g-card" data-g="${g.id}" style="background:${g.bg}"><small>${g.n} stations</small><b>${g.label}</b></div>`).join("")}</div>
+          </div>
+          <div class="sec">
+            <div class="sec-h"><span class="eye">Browse by Country</span></div>
+            <div class="c-wrap">${COUNTRIES.slice(1).map(c => `<button class="chip" data-c="${c.code}">${c.flag} ${c.name} <span style="opacity:.65">${c.n}</span></button>`).join("")}</div>
+          </div>
+          <div class="sec">
+            <div class="sec-h"><span class="eye">Trending Worldwide</span><span style="font-size:11.5px;color:var(--t2)">Click to inspect · ▶ to audition</span></div>
+            <div class="st-grid">${STATIONS.slice(0,6).map(card).join("")}</div>
+          </div>
+          <div class="sec">
+            <div class="sec-h"><span class="eye">High Bitrate (≥ 192 kbps)</span></div>
+            <div class="st-grid">${STATIONS.filter(s => s.br >= 192).slice(0,4).map(card).join("")}</div>
+          </div>
+        `;
+      } else {
+        const rows = list();
+        colL.innerHTML = `
+          <div class="sec-h"><div style="display:flex;align-items:center;gap:8px"><button id="hubBtn" class="chip">← Browse Hub</button><span class="eye">${rows.length} stations</span></div></div>
+          <div>${rows.length ? rows.map(row).join("") : '<p style="color:var(--t2);padding:24px 0">No stations match these filters.</p>'}</div>
+        `;
+      }
+
+      const s = STATIONS.find(x => x.id === st.sel) || STATIONS[0];
+      const add = st.added.has(s.id), pl = st.play === s.id;
+      document.getElementById("colR").innerHTML = `
+        <div class="panel">
+          <div style="display:flex;justify-content:space-between;align-items:center"><span class="eye">Station Details</span><span style="font-size:11px;font-weight:600;color:var(--ok)">● Online</span></div>
+          <div style="display:flex;gap:12px;align-items:center">
+            <div class="logo" style="width:56px;height:56px;font-size:16px;background:${s.bg}">${s.init}</div>
+            <div class="mx"><b style="font-size:15px">${s.name}</b><span>${s.flag} ${s.country} · ${s.lang}</span></div>
+          </div>
+          <div class="tags">${s.tags.map(t => `<button data-tag="${t}">#${t}</button>`).join("")}</div>
+          <div class="kv">
+            <div><small>Stream</small><b>${s.codec} · ${s.br} kbps</b></div>
+            <div><small>Community</small><b>▲ ${s.votes.toLocaleString()} (${s.trend})</b></div>
+            <div><small>Relay</small><b style="color:${s.hls?'var(--t2)':'var(--ok)'}">${s.hls?'HLS (direct only)':'Compatible'}</b></div>
+            <div><small>Homepage</small><b>${s.home}</b></div>
+          </div>
+          <div class="opts">
+            <label><span>Enable Librarian relay<small>Song titles &amp; Download when supported</small></span><input id="tRelay" type="checkbox" ${st.autoRelay?'checked':''} /></label>
+            <label><span>Auto-tag as <b>#${s.tags[0]}</b></span><input id="tTag" type="checkbox" ${st.autoTag?'checked':''} /></label>
+          </div>
+          <div class="acts">
+            <button class="btn soft" data-play="${s.id}">${pl?'■ Stop Preview':'▶ Audition'}</button>
+            <button class="btn ${add?'added':'primary'}" data-add="${s.id}">${add?'✓ Added':'+ Add Station'}</button>
+          </div>
+        </div>
+      `;
+
+      const ps = STATIONS.find(x => x.id === st.play) || STATIONS[0];
+      const padd = st.added.has(ps.id);
+      document.getElementById("pb").innerHTML = `
+        <div class="logo" style="width:44px;height:44px;font-size:12px;background:${ps.bg}">${ps.init}</div>
+        <div class="mx"><b style="font-size:13.5px"><span class="tag-p" style="margin-right:6px">PREVIEW</span>${ps.name}</b><span style="color:rgba(255,255,255,.78)">${ps.flag} ${ps.country} · ${ps.codec} ${ps.br} kbps · Auditioning via Librarian</span></div>
+        <button class="btn" data-add="${ps.id}" style="background:${padd?'rgba(71,194,133,.28)':'#fff'};color:${padd?'#b8f5d2':'#b3123c'}">${padd?'✓ In My Stations':'+ Add to My Stations'}</button>
+      `;
+
+      document.querySelectorAll("#viewBar button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.v === (f ? "filtered" : "hub"))));
+      wire();
+    }
+
+    function reset() { st.q = ""; st.genre = "all"; st.country = "ALL"; st.minBr = 0; render(); }
+    function wire() {
+      document.querySelectorAll("[data-sel]").forEach(el => el.onclick = () => { st.sel = el.dataset.sel; render(); });
+      document.querySelectorAll("[data-play]").forEach(el => el.onclick = e => { e.stopPropagation(); st.sel = el.dataset.play; st.play = el.dataset.play; render(); });
+      document.querySelectorAll("[data-add]").forEach(el => el.onclick = e => { e.stopPropagation(); const id = el.dataset.add; st.added.has(id) ? st.added.delete(id) : st.added.add(id); render(); });
+      document.querySelectorAll("[data-g]").forEach(el => el.onclick = () => { st.genre = el.dataset.g; render(); });
+      document.querySelectorAll("[data-c]").forEach(el => el.onclick = () => { st.country = el.dataset.c; render(); });
+      document.querySelectorAll("[data-tag]").forEach(el => el.onclick = () => { const t = el.dataset.tag; GENRES.some(g => g.id === t) ? st.genre = t : st.q = t; render(); });
+      const q = document.getElementById("qIn"); if (q) q.oninput = e => { st.q = e.target.value; render(); document.getElementById("qIn")?.focus(); };
+      const c = document.getElementById("cSel"); if (c) c.onchange = e => { st.country = e.target.value; render(); };
+      const g = document.getElementById("gSel"); if (g) g.onchange = e => { st.genre = e.target.value; render(); };
+      const b = document.getElementById("bSel"); if (b) b.onchange = e => { st.minBr = Number(e.target.value); render(); };
+      const s = document.getElementById("sSel"); if (s) s.onchange = e => { st.sort = e.target.value; render(); };
+      const rr = document.getElementById("rrBtn"); if (rr) rr.onclick = () => { st.relayReady = !st.relayReady; render(); };
+      const clr = document.getElementById("clrBtn"); if (clr) clr.onclick = reset;
+      const hub = document.getElementById("hubBtn"); if (hub) hub.onclick = reset;
+      const tr = document.getElementById("tRelay"); if (tr) tr.onchange = e => { st.autoRelay = e.target.checked; };
+      const tt = document.getElementById("tTag"); if (tt) tt.onchange = e => { st.autoTag = e.target.checked; };
+    }
+
+    document.querySelectorAll("#viewBar button").forEach(b => b.onclick = () => {
+      if (b.dataset.v === "hub") reset();
+      else { st.q = ""; st.country = "ALL"; st.genre = "jazz"; st.sel = "jj"; render(); }
+    });
+    document.querySelectorAll("#modeBar button").forEach(b => b.onclick = () => {
+      st.mode = b.dataset.m;
+      document.querySelectorAll("#modeBar button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+      render();
+    });
+    document.getElementById("surpriseBtn").onclick = () => {
+      const p = STATIONS[Math.floor(Math.random() * STATIONS.length)];
+      st.sel = p.id; st.play = p.id; render();
+    };
+    render();
+  </script>
+</body>
+</html>
