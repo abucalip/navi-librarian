@@ -64,14 +64,15 @@ def _take_rounds(buckets, limit):
     return result
 
 
-def build_queue(owned, artists, rankings, *, familiarity="familiar", count=40):
+def build_queue(owned, artists, rankings, *, familiarity="familiar", count=40, hated=frozenset()):
     """Rank library candidates, balance artists and deduplicate exact recording copies."""
     if not artists:
         return []
     share, play_weight, popular_weight = MODES[familiarity]
     popularity = _popularity(owned, artists, rankings)
     ids = {a["id"] for a in artists}
-    songs = [s for s in owned.songs if s["artist_id"] in ids and s.get("id")]
+    songs = [s for s in owned.songs if s["artist_id"] in ids and s.get("id")
+             and normalize_mbid(s.get("recording_mbid")) not in hated]
     maximum = max((s.get("plays", 0) for s in songs), default=0)
 
     def score(song):

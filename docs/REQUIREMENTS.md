@@ -11,6 +11,7 @@ Concise user-facing behavior ledger for the **server and web client** (native cl
 | DISC-01 | Generate new-music recommendations using shared discovery/recommendation logic. | Implemented |
 | DISC-02 | Provide discovery lists for personal discoveries, classics / collection-building, and Artist Deep Dives. | Implemented |
 | DISC-03 | Refresh discovery lists and preserve user feedback (save/dismiss). | Implemented |
+| DISC-04 | Sync ListenBrainz recording feedback and exclude hated recordings from generated mixes and recording-based recommendations. | Implemented |
 | DISC-04 | Never recommend albums already owned in Navidrome. | Core |
 | DISC-05 | Filter non-album releases and avoid false artist matches (including Various Artists and similarly named artists). | Implemented |
 | DISC-06 | Show album metadata (release year, artwork) when reliable; missing external metadata must not break discovery. | Implemented |

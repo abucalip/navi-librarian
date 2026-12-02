@@ -178,6 +178,7 @@ def save_rediscover_edition(
     now: float,
     listens: Iterable[Mapping[str, Any]] = (),
     limit: int = DEFAULT_LIMIT,
+    hated: frozenset[str] = frozenset(),
     navidrome: PlaylistClient | None = None,
     scan_marker=None,
 ) -> LocalMixResult:
@@ -185,7 +186,7 @@ def save_rediscover_edition(
     recipe = LocalMixRecipe(
         key=REDISCOVER_RECIPE,
         title=REDISCOVER_TITLE,
-        generate=lambda data: build_rediscover_mix(data, listens, now=now, limit=limit),
+        generate=lambda data: build_rediscover_mix(data, listens, now=now, limit=limit, hated=hated),
     )
     return save_local_mix_edition(
         store_path,

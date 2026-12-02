@@ -146,3 +146,13 @@ def test_coverage_and_variety_against_familiar_artist_radio():
         item.song_id.startswith("favorite" if position % 2 == 0 else "neglected")
         for position, item in enumerate(mix)
     )
+
+
+def test_hated_recording_excludes_all_copies_before_selection():
+    data = library([
+        song("favorite", playCount=8, played=timestamp(300), musicBrainzId=mbid(101)),
+        song("copy", musicBrainzId=mbid(101)),
+        song("other", musicBrainzId=mbid(102)),
+    ])
+    mix = build_rediscover_mix(data, now=NOW, limit=1, hated={mbid(101)})
+    assert [row.song_id for row in mix] == ["other"]

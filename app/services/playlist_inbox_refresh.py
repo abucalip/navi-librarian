@@ -1,7 +1,7 @@
 """Publish ListenBrainz Inbox editions and advance their private rolling copies."""
 
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import logging
 from time import time
@@ -9,6 +9,7 @@ from time import time
 import httpx
 
 from app.worker_schedule import NOT_READY
+from discovery.listenbrainz_feedback import cache_key, hated_recordings
 from discovery.playlist_sync import sync_edition
 from discovery.search.index import SongInventoryError, build_owned_data, fetch_song_inventory
 from discovery.search.normalize import normalize_mbid
@@ -54,7 +55,29 @@ def _hosted_copy(username, metadata, mbid):
     return f"listenbrainz:{username.casefold()}:hosted:{source}", f"Discair · {title}"
 
 
-def _refresh_hosted(path, provider, username, editions):
+def _hosted_feedback_changed(current, hated):
+    if current is None:
+        return False
+    excluded = current.snapshot.metadata.get("feedback_excluded_mbids", ())
+    return any(mbid not in hated for mbid in excluded) or any(
+        row["recording_mbid"] in hated for row in current.snapshot.tracks
+    )
+
+
+def _without_hated_tracks(snapshot, hated):
+    allowed = (row for row in snapshot.tracks if row["recording_mbid"] not in hated)
+    return replace(snapshot, tracks=tuple({**row, "position": i} for i, row in enumerate(allowed)))
+
+
+def _filter_hosted(snapshot, hated):
+    excluded = hated.intersection(row["recording_mbid"] for row in snapshot.tracks)
+    if not excluded:
+        return snapshot
+    filtered = _without_hated_tracks(snapshot, excluded)
+    return replace(filtered, metadata={**snapshot.metadata, "feedback_excluded_mbids": sorted(excluded)})
+
+
+def _refresh_hosted(path, provider, username, editions, hated):
     copies = {}
     failed = False
     try:
@@ -71,11 +94,11 @@ def _refresh_hosted(path, provider, username, editions):
         version = row.last_modified_at or row.generated_at or _EARLIEST
         saved_version = _date(metadata.get("last_modified_at") or metadata.get("generated_at"))
         try:
-            if current is None or version > saved_version:
-                snapshot = PlaylistSnapshot.from_hosted(provider.playlist_details(mbid))
+            if current is None or version > saved_version or _hosted_feedback_changed(current, hated):
+                snapshot = _filter_hosted(PlaylistSnapshot.from_hosted(provider.playlist_details(mbid)), hated)
                 detail = snapshot.metadata
                 detail_version = _date(detail.get("last_modified_at") or detail.get("generated_at"))
-                if detail_version < version:
+                if detail_version < max(version, saved_version):
                     raise ValueError("Playlist detail is older than its listing")
                 edition_id = _publish(path, snapshot, current)
                 metadata = detail
@@ -115,28 +138,33 @@ def _cf_track(position, recommendation, metadata):
     }
 
 
-def _refresh_cf(path, provider, username, editions):
+def _refresh_cf(path, provider, username, editions, hated):
     source = username.casefold()
     current = editions.get(("cf", source))
     page = provider.recording_recommendations(count=CF_COUNT)
     if len(page.recordings) != min(page.total_count, CF_COUNT):
         raise ValueError("Incomplete ListenBrainz CF recommendation page")
-    if not page.recordings:
-        return None
+    dated = datetime.fromtimestamp(page.last_updated, timezone.utc) if page.recordings else _EARLIEST
+    if not page.recordings or (current and dated < _date(current.snapshot.metadata.get("generated_at"))):
+        if current is None:
+            return None
+        snapshot = _without_hated_tracks(current.snapshot, hated)
+        if snapshot.tracks == current.snapshot.tracks:
+            return Copy(current.id, CF_TITLE) if page.recordings else None
+        edition_id = _publish(path, snapshot, current)
+        return Copy(edition_id, CF_TITLE) if edition_id is not None else NOT_READY
     version = str(page.last_updated)
-    dated = datetime.fromtimestamp(page.last_updated, timezone.utc)
-    if current and dated < _date(current.snapshot.metadata.get("generated_at")):
-        return Copy(current.id, CF_TITLE)
-    signature = tuple((row.recording_mbid, row.score) for row in page.recordings)
+    allowed = [row for row in page.recordings if row.recording_mbid not in hated]
+    signature = tuple((row.recording_mbid, row.score) for row in allowed)
     if (current and current.snapshot.edition_key == version
             and signature == tuple((row["recording_mbid"], row.get("score")) for row in current.snapshot.tracks)):
         edition_id = current.id
     else:
-        metadata = provider.recording_metadata(tuple(mbid for mbid, _ in signature))
+        metadata = provider.recording_metadata(tuple(mbid for mbid, _ in signature)) if signature else {}
         snapshot = PlaylistSnapshot(
             "cf", source, version,
             {"title": CF_TITLE, "creator": "ListenBrainz", "generated_at": dated.isoformat()},
-            tuple(_cf_track(i, row, metadata.get(row.recording_mbid, {})) for i, row in enumerate(page.recordings)),
+            tuple(_cf_track(i, row, metadata.get(row.recording_mbid, {})) for i, row in enumerate(allowed)),
         )
         edition_id = _publish(path, snapshot, current)
     return Copy(edition_id, CF_TITLE) if edition_id is not None else NOT_READY
@@ -192,6 +220,16 @@ def _sync_copies(librarian, path, copies):
     return NOT_READY if retry else None
 
 
+def _refresh_feedback(librarian, provider, username):
+    try:
+        snapshot = provider.recording_feedback()
+    except _PROVIDER_ERRORS as error:
+        logger.warning("ListenBrainz feedback refresh failed (%s)", type(error).__name__)
+        return hated_recordings(librarian._metadata_cache_get, username), True
+    librarian._metadata_cache_set(cache_key(username), snapshot)
+    return frozenset(snapshot["hated"]), False
+
+
 def refresh_once(librarian, path):
     settings = librarian._discovery_settings_read()
     try:
@@ -203,13 +241,14 @@ def refresh_once(librarian, path):
         provider = PlaylistInboxClient(client, username, token=token)
         if not provider.configured:
             return None
+        hated, feedback_failed = _refresh_feedback(librarian, provider, username)
         with closing(open_readonly(path)) as db:
             editions: dict[tuple[str, str], PlaylistEdition] = {
                 (row.snapshot.source_kind, row.snapshot.source_key): row for row in list_current_editions(db)
             }
-        copies, retry = _refresh_hosted(path, provider, username, editions)
+        copies, retry = _refresh_hosted(path, provider, username, editions, hated)
         try:
-            cf = _refresh_cf(path, provider, username, editions)
+            cf = _refresh_cf(path, provider, username, editions, hated)
         except _PROVIDER_ERRORS as error:
             logger.warning("Playlist Inbox CF refresh failed (%s)", type(error).__name__)
             retry = True
@@ -219,4 +258,4 @@ def refresh_once(librarian, path):
             elif cf is not None:
                 copies[f"listenbrainz:{username.casefold()}:cf"] = cf
     sync = _sync_copies(librarian, path, copies)
-    return NOT_READY if retry or sync is NOT_READY else None
+    return NOT_READY if feedback_failed or retry or sync is NOT_READY else None

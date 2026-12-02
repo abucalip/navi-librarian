@@ -33,6 +33,7 @@ class ListenBrainz:
         self.recommendations = [MISSING, RECORDING, RECORDING]
         self.updated = 1_800_000_000
         self.fail = set()
+        self.feedback = []
 
     def add_hosted(self, mbid, day):
         payload = deepcopy(HOSTED_FIXTURE)
@@ -48,6 +49,12 @@ class ListenBrainz:
         self.requests.append(path)
         if path in self.fail:
             return httpx.Response(503)
+        if path.endswith("/get-feedback"):
+            offset = int(request.url.params["offset"])
+            page = self.feedback[offset:offset + 2]
+            return httpx.Response(200, json={
+                "feedback": page, "count": len(page), "offset": offset, "total_count": len(self.feedback),
+            })
         if path.endswith("/createdfor"):
             summaries = []
             for item in reversed(tuple(self.hosted.values())):
@@ -65,7 +72,9 @@ class ListenBrainz:
                 ]}})
         assert path == "/1/metadata/recording/"
         assert request.method == "POST"
-        assert json.loads(request.content)["recording_mbids"] == list(dict.fromkeys(self.recommendations))
+        assert json.loads(request.content)["recording_mbids"] == list(dict.fromkeys(
+            mbid for mbid in self.recommendations if {"recording_mbid": mbid, "score": -1} not in self.feedback
+        ))
         return httpx.Response(200, json={mbid: {
             "recording": {"name": "Recommendation", "length": 170000},
             "artist": {"name": "Artist"}, "release": {"name": "Album"},
@@ -79,13 +88,16 @@ def inbox(monkeypatch, tmp_path):
     upstream, nav = ListenBrainz(), Navidrome()
     nav.songs = [{"id": "owned", "title": "Fixture track 1", "musicBrainzId": RECORDING}]
     settings = {"listenbrainz_username": "fixture-listener", "listenbrainz_token": "test-token"}
-    librarian = SimpleNamespace(_discovery_settings_read=lambda: settings, _navidrome_config=lambda: CONFIG)
+    cache = {}
+    librarian = SimpleNamespace(_discovery_settings_read=lambda: settings, _navidrome_config=lambda: CONFIG,
+                                _metadata_cache_get=lambda key, ttl_seconds: cache.get(key),
+                                _metadata_cache_set=cache.__setitem__)
     provider = refresh.PlaylistInboxClient
     monkeypatch.setattr(refresh, "PlaylistClient", nav.client)
     with httpx.Client(transport=httpx.MockTransport(upstream.respond)) as client:
         monkeypatch.setattr(refresh, "PlaylistInboxClient", lambda _, username, token:
                             provider(client, username, token=token, sleep=lambda _: None))
-        yield SimpleNamespace(path=path, upstream=upstream, nav=nav, settings=settings,
+        yield SimpleNamespace(path=path, upstream=upstream, nav=nav, settings=settings, cache=cache,
                               run=lambda: refresh.refresh_once(librarian, path))
 
 
@@ -117,7 +129,7 @@ def test_refresh_keeps_one_rolling_copy_per_feed_and_skips_unchanged_details(inb
     inbox.nav.requests.clear()
     assert inbox.run() is None
     assert editions(inbox) == initial
-    assert len(inbox.upstream.requests) == 2
+    assert len(inbox.upstream.requests) == 3
     assert not inbox.nav.requests
 
     newest = inbox.upstream.add_hosted(NEW_HOSTED, 6)
@@ -182,3 +194,31 @@ def test_empty_hosted_listing_still_creates_a_private_cf_copy(inbox):
     assert set(editions(inbox)) == {("cf", "fixture-listener")}
     playlist = copies(inbox)[refresh.CF_TITLE]
     assert not playlist.public and playlist.song_ids == ()
+
+
+def test_feedback_filters_current_editions_and_updates_private_copies(inbox):
+    assert inbox.run() is None
+    initial = copies(inbox)
+    inbox.upstream.feedback = [
+        {"score": 1, "recording_mbid": MISSING},
+        {"score": 1, "recording_msid": RECORDING, "recording_mbid": None},
+        {"score": -1, "recording_mbid": RECORDING},
+    ]
+    assert inbox.run() is None
+    assert inbox.cache["lb:feedback:v1:fixture-listener"] == {"loved": [MISSING], "hated": [RECORDING]}
+    for edition in editions(inbox).values():
+        tracks = edition.snapshot.tracks
+        assert all(track["recording_mbid"] != RECORDING for track in tracks)
+        assert [track["position"] for track in tracks] == list(range(len(tracks)))
+    assert all(copy.id == initial[name].id and not copy.song_ids for name, copy in copies(inbox).items())
+
+    filtered = editions(inbox)
+    inbox.upstream.fail.add("/1/feedback/user/fixture-listener/get-feedback")
+    inbox.upstream.feedback = []
+    assert inbox.run() is NOT_READY
+    assert editions(inbox) == filtered
+
+    inbox.upstream.fail.clear()
+    assert inbox.run() is None
+    assert all(copy.id == initial[name].id and copy.song_ids == initial[name].song_ids
+               for name, copy in copies(inbox).items())

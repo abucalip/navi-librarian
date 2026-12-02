@@ -1,7 +1,7 @@
 """Build a playable Rediscover your library mix from local snapshots."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Set
 from itertools import chain
 from typing import Any
 
@@ -124,6 +124,7 @@ def build_rediscover_mix(
     *,
     now: float,
     limit: int = DEFAULT_LIMIT,
+    hated: Set[str] = frozenset(),
 ) -> tuple[TrackMatch, ...]:
     """Return owned tracks, alternating dormant favorites and neglected tracks.
 
@@ -136,6 +137,7 @@ def build_rediscover_mix(
         return ()
 
     songs, records = _play_records(owned, listens, now)
+    records = [record for record in records if normalize_mbid(songs[record.key].get("recording_mbid")) not in hated]
     config = GemsConfig(now=now, min_records_with_history=1, limit=len(records))
     favorites = [gem.record.key for gem in find_forgotten_gems(records, config).gems]
     favorite_ids = set(favorites)

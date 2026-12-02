@@ -11,6 +11,7 @@ from app.api.dependencies import get_librarian
 from app.api.search import owned_view
 from app.services.similar_precompute import cache_reader
 from discovery.artist_radio import build_queue, radio_artists
+from discovery.listenbrainz_feedback import hated_recordings
 from discovery.search.cache import SIMILAR_TTL_SECONDS, read_cached
 from discovery.search.network import LIMITER
 from discovery.search.normalize import normalize_key
@@ -37,7 +38,7 @@ def artist_radio(
             "requested_count": count, "index_state": None, "similar_state": "unavailable",
             "popularity_state": "unavailable", "tracks": []}
     try:
-        listenbrainz_username(lambda: settings)
+        username = listenbrainz_username(lambda: settings)
     except ValueError:
         return body
     if not token:
@@ -69,6 +70,7 @@ def artist_radio(
         ) if mbid else None
         complete = complete and rows is not None
         rankings[artist["id"]] = rows or []
-    tracks = build_queue(view.data, artists, rankings, familiarity=familiarity, count=count)
+    hated = hated_recordings(librarian._metadata_cache_get, username)
+    tracks = build_queue(view.data, artists, rankings, familiarity=familiarity, count=count, hated=hated)
     return {**body, "state": "ready" if tracks else "empty",
             "popularity_state": "ready" if complete else "partial", "tracks": tracks}
