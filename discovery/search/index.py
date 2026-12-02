@@ -12,6 +12,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from discovery.recommendations import is_various_artists
@@ -180,7 +181,22 @@ def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "sampling_rate": song.get("samplingRate") if isinstance(song.get("samplingRate"), (int, float)) else None,
         # Navidrome's play count for the song (Subsonic ``playCount``); zero when absent.
         "plays": _count(song.get("playCount")),
+        "last_played": _played_epoch(song.get("played")),
+        "starred": bool(song.get("starred")),
+        "rating": _count(song.get("userRating")) or None,
     }
+
+
+def _played_epoch(value: Any) -> float | None:
+    if not isinstance(value, str) or value.startswith("0001"):
+        return None
+    try:
+        played = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if played.tzinfo is None:
+        played = played.replace(tzinfo=timezone.utc)
+    return played.timestamp()
 
 
 def _count(value: Any) -> int:
