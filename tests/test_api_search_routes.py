@@ -309,7 +309,7 @@ class SearchRouteTests(unittest.TestCase):
         sections = [data["section"] for name, data in events if name == "section"]
         # Owned sections lead; network sections follow in the order they finish.
         self.assertEqual(sections[:2], ["artist", "owned_albums"])
-        self.assertEqual(sorted(sections[2:]), ["albums", "bio", "missing_albums", "similar", "tags", "top_songs"])
+        self.assertEqual(sorted(sections[2:]), ["albums", "bio", "missing_albums", "missing_essentials", "similar", "tags", "top_songs"])
 
     def test_artist_answers_200_while_the_index_is_building(self):
         self.building_index()

@@ -24,6 +24,7 @@ from discovery.search.normalize import normalize_key
 from discovery.search.genre_page import GenreNetwork
 from discovery.search.providers import DeezerSearch, DiscogsSearch, ListenBrainzRadio, MusicBrainzSearch, genre_candidate
 from discovery.search.runner import ExternalSearch, FetchRegistry, Part
+from integrations.listenbrainz.artist_radio import top_recordings as lb_top_recordings
 from integrations.listenbrainz.client import request_headers
 from settings.service import discogs_generation, discogs_token_and_source
 
@@ -191,7 +192,22 @@ def artist_network(
     get = http_get or httpx.get
     rate_limiter = limiter or LIMITER
     musicbrainz = MusicBrainzSearch(get=get, pause=time.sleep)
-    listenbrainz = ListenBrainzRadio(get=get, limiter=rate_limiter, headers=request_headers())
+    headers = request_headers()
+    listenbrainz = ListenBrainzRadio(get=get, limiter=rate_limiter, headers=headers)
+
+    def fetch_top_recordings(mbid: str, *, remaining, cancelled) -> list[dict[str, Any]] | None:
+        if cancelled.is_set():
+            return None
+        return lb_top_recordings(
+            mbid,
+            read=cache_read,
+            write=cache_write,
+            headers=headers,
+            limiter=rate_limiter,
+            remaining=remaining,
+            get=get,
+        )
+
     deezer = DeezerSearch(get=get, cache_read=cache_read, cache_write=cache_write)
     discogs = DiscogsSearch(get=get, limiter=rate_limiter, token=discogs_token) if discogs_token else None
     sources = {
@@ -212,6 +228,7 @@ def artist_network(
         album_year=album_year,
         album_description=album_description,
         listenbrainz=listenbrainz,
+        top_recordings=fetch_top_recordings,
         deezer=deezer,
         discogs=discogs,
         discogs_generation=discogs_gen,

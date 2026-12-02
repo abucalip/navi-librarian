@@ -18,8 +18,11 @@ from discovery.search.artist_facts import ActiveYearsReader, active_years
 from discovery.search.index import IndexView
 from discovery.search.query import find_artist, owned_albums
 
-SECTION_ORDER = ("artist", "owned_albums", "bio", "tags", "top_songs", "albums", "missing_albums", "similar")
-_NETWORK_SECTIONS = ("bio", "tags", "top_songs", "albums", "missing_albums", "similar")
+SECTION_ORDER = (
+    "artist", "owned_albums", "bio", "tags", "top_songs",
+    "missing_essentials", "albums", "missing_albums", "similar",
+)
+_NETWORK_SECTIONS = ("bio", "tags", "top_songs", "missing_essentials", "albums", "missing_albums", "similar")
 
 
 @dataclass
@@ -45,6 +48,8 @@ def artist_capabilities(view: IndexView, network: ArtistNetwork | None = None) -
         if network is None:
             sections[name] = availability(False, NOT_IN_BUILD)
         elif name == "similar" and network.listenbrainz is None and network.deezer is None:
+            sections[name] = availability(False, "source_disabled")
+        elif name == "missing_essentials" and network.top_recordings is None:
             sections[name] = availability(False, "source_disabled")
         else:
             sections[name] = availability(True)

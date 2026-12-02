@@ -39,6 +39,7 @@ from discovery.search.providers import (
 )
 from discovery.search.runner import SEARCH_DEADLINE_SECONDS
 from discovery.search.similar import DEEZER, LISTENBRAINZ, SIMILAR_LIMIT, fuse_similar
+from discovery.missing_essentials import missing_essentials
 from discovery.search.top_songs import top_songs
 
 MISSING_ALBUMS_LIMIT = 50
@@ -71,6 +72,8 @@ class ArtistNetwork:
     album_description: Callable[[str, str], dict[str, Any]] | None = None
     # ListenBrainz radio, which needs the artist's MBID. None when the source is not wired.
     listenbrainz: ListenBrainzRadio | None = None
+    # Shared 30-day cached ListenBrainz top recordings fetcher (LB-17/LB-30).
+    top_recordings: Callable[..., list[dict[str, Any]] | None] | None = None
     # Deezer fallback for top songs and similar artists when ListenBrainz has no data or no MBID.
     deezer: DeezerSearch | None = None
     # Discogs styles join the shared tags when a token is saved. ``discogs_generation`` keys their cache entries.
@@ -579,9 +582,16 @@ def iter_network_sections(
             mbid=mbid_once(), remaining=remaining, cancelled=cancelled,
         )
 
+    def missing_essentials_job() -> dict[str, Any]:
+        return missing_essentials(
+            network, name, owned_data,
+            mbid=mbid_once(), remaining=remaining, cancelled=cancelled,
+        )
+
     jobs = {
         "bio": ("bio", bio_job),
         "top_songs": ("items", top_songs_job),
+        "missing_essentials": ("items", missing_essentials_job),
         "tags": ("items", tags_job),
         "catalog": ("items", catalog_job),
         "similar": ("items", similar_job),

@@ -1,4 +1,4 @@
-"""Bounded top-recordings read for Artist Radio and future Missing Essentials."""
+"""Bounded top-recordings read shared by Artist Radio and Missing Essentials."""
 
 import threading
 import time
@@ -26,10 +26,20 @@ def _parse(body):
         if not mbid:
             raise ValueError("Invalid recording ID")
         length = row.get("length")
-        rows.append({"recording_mbid": mbid, "title": row["recording_name"],
-                     "artist": row.get("artist_name") if isinstance(row.get("artist_name"), str) else None,
-                     "album": row.get("release_name") if isinstance(row.get("release_name"), str) else None,
-                     "duration_ms": length if isinstance(length, int) and length > 0 else None})
+        count = row.get("total_listen_count")
+        rows.append({
+            "recording_mbid": mbid,
+            "title": row["recording_name"],
+            "artist": row.get("artist_name") if isinstance(row.get("artist_name"), str) else None,
+            "album": row.get("release_name") if isinstance(row.get("release_name"), str) else None,
+            "duration_ms": length if isinstance(length, int) and not isinstance(length, bool) and length > 0 else None,
+            "listen_count": (
+                int(count)
+                if isinstance(count, (int, float)) and not isinstance(count, bool) and count >= 0
+                else None
+            ),
+            "release_mbid": normalize_mbid(row.get("release_mbid")),
+        })
     return rows
 
 
