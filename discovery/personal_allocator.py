@@ -185,14 +185,15 @@ def allocate_personal_recommendations(request: AllocationRequest) -> AllocationR
             return
 
         processed.add(identity)
-        if any(by_id[item].artist_key == candidate.artist_key for item in selected):
-            record(candidate, "artist_already_selected",
-                   "Another album by this artist has already been selected.")
-            return
+        artist_already_selected = any(
+            by_id[item].artist_key == candidate.artist_key for item in selected
+        )
 
-        # Ownership is precomputed, so under the coverage policy only candidates
-        # that could be selected use the check budget; owned ones are free to skip.
-        if not coverage_policy or candidate.ownership is OwnershipStatus.CLEAR:
+        # Repeated artists do not use the check budget. Under the coverage
+        # policy, ownership rejections are also free to skip.
+        if not artist_already_selected and (
+            not coverage_policy or candidate.ownership is OwnershipStatus.CLEAR
+        ):
             checked += 1
         if candidate.ownership is OwnershipStatus.EXACT_OWNED:
             record(candidate, "already_owned",
@@ -202,6 +203,10 @@ def allocate_personal_recommendations(request: AllocationRequest) -> AllocationR
             review.append(candidate.candidate_id)
             record(candidate, "held_for_ownership_review",
                    "The album title exists in Navidrome under a different artist credit; manual review is recommended.")
+            return
+        if artist_already_selected:
+            record(candidate, "artist_already_selected",
+                   "Another album by this artist has already been selected.")
             return
 
         selected.append(candidate.candidate_id)
