@@ -31,13 +31,17 @@ def response(body, status=200):
 
 def rows():
     return [{"recording_mbid": mbid(1), "recording_name": "Song", "artist_name": "Artist",
-             "release_name": "Album", "length": 180000}]
+             "release_name": "Album", "release_mbid": mbid(99), "length": 180000,
+             "total_listen_count": 420}]
 
 
 def test_full_ranked_response_cached_for_thirty_days_and_empty_for_one_hour():
     calls = []
     cache, limiter, kwargs = harness(lambda url, **kw: calls.append((url, kw)) or response(rows() * 319))
-    assert len(top_recordings(mbid(0), **kwargs)) == 319
+    fetched = top_recordings(mbid(0), **kwargs)
+    assert len(fetched) == 319
+    assert fetched[0]["listen_count"] == 420
+    assert fetched[0]["release_mbid"] == mbid(99)
     assert len(top_recordings(mbid(0), **kwargs)) == 319
     assert len(calls) == len(limiter.calls) == 1
     assert calls[0][1]["follow_redirects"] is False
