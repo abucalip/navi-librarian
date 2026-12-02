@@ -27,7 +27,13 @@ def configured_hated_recordings(cache_get, settings_read):
     if settings_read is None:
         return frozenset()
     try:
-        username = listenbrainz_username(settings_read)
+        settings = settings_read()
+    except Exception as error:
+        # Feedback is optional input for discovery and local mix generation.
+        logger.warning("ListenBrainz feedback settings read failed (%s)", type(error).__name__)
+        return frozenset()
+    try:
+        username = listenbrainz_username(lambda: settings)
     except ValueError:
         return frozenset()
     return hated_recordings(cache_get, username)
