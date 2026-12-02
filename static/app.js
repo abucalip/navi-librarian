@@ -32,7 +32,7 @@ let activePage = 'dashboard';
 const isListeningRoom = () => document.documentElement.dataset.layout === 'listeningroom';
 const listeningRoomPhone = window.matchMedia('(width < 720px)');
 // Destinations behind the phone bottom bar's More control (under 620px); see index.html.
-const NAV_MORE_PAGES = ['newReleases', 'classics', 'artistDeepDive'];
+const NAV_MORE_PAGES = ['newReleases', 'coverColor', 'classics', 'artistDeepDive'];
 
 function showPage(name, hash) {
   activePage = name;
@@ -42,7 +42,7 @@ function showPage(name, hash) {
     el.classList.toggle('active', el.dataset.page === name));
   // Settings lives in the header menu, so the gear toggle carries the "you are here" cue.
   $('appMenuButton').classList.toggle('is-current', name === 'settings' || name === 'saved' || name === 'library' || name === 'blocklist');
-  // The phone bar's More control carries the cue when one of its two destinations is current.
+  // The phone bar's More control carries the cue for overflow destinations.
   $('navMoreButton').classList.toggle('is-current', NAV_MORE_PAGES.includes(name));
   moveNavIndicator();
   syncNavAria();
@@ -115,7 +115,7 @@ function syncListeningRoomShell() {
   lrDiscovery.hidden = !inDiscover;
   window.listeningRoomHome?.syncGettingVisibility();
   window.listeningRoomDiscover?.sync(activePage);
-  lrMode.hidden = !(inDiscover || activePage === 'dashboard') || activePage === 'playlistInbox';
+  lrMode.hidden = !(inDiscover || activePage === 'dashboard') || ['playlistInbox', 'coverColor'].includes(activePage);
   syncListeningRoomViewport();
   if (isListeningRoom() && !lrMode.hidden && lrModeValue === null && lrModeRetry.hidden) {
     updateListeningRoomMode();
@@ -347,7 +347,7 @@ appMenuContainer.addEventListener('focusout', event => {
   const next = event.relatedTarget;
   if (next && !appMenuContainer.contains(next)) setAppMenuOpen(false);
 });
-// Phone bottom bar More control: a disclosure over two destinations, the same pattern as the
+// Phone bottom bar More control: a disclosure over overflow destinations, the same pattern as the
 // header menu, with Escape added because it is the only way out of the panel from the keyboard.
 const navMoreButton = $('navMoreButton');
 const navMorePanel = $('navMorePanel');
@@ -5970,7 +5970,7 @@ function namedAlbumTarget(artist, album, item = {}, listName) {
 function openLibraryTarget(target) {
   const returnFocus = albumModalReturnFocus || document.activeElement;
   if (!$('albumModalBackdrop').hidden) closeAlbumModal();
-  if (isListeningRoom() && target.discovery && activePage !== 'library') {
+  if (target.returnPage === activePage || (isListeningRoom() && target.discovery && activePage !== 'library')) {
     target = {...target, returnPage: activePage, returnFocus};
   }
   navigateTo('library');

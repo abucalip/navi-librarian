@@ -186,7 +186,7 @@ LB-06's shared route contract and fixtures are in [Playlist Inbox API](../contra
 | LB-30 · Missing Essentials on artist pages | LB-02, LB-17 | Reuse cached `/1/popularity/top-recordings-for-artist/{mbid}` intersected with `OwnedData.songs` to expose top unowned recordings on the artist page API with Download eligibility. |
 | LB-31 · ListenBrainz feedback sync | LB-02, LB-07 | Read `/1/feedback/user/{u}/get-feedback` (loves `score=1` and hates `score=-1`); exclude hated recordings from mixes/discovery and optionally expose loved tracks as a discovery seed or rolling Navidrome playlist (`Discair · ListenBrainz Loved`). |
 | LB-32 · Serve cover-color results | — | Add bounded, cached server read of `/1/explore/color/{color}` by normalized hex color. Preserve similarity order, collapse duplicate releases, join ownership via `OwnedData.albums` without N+1 MusicBrainz calls, and test missing art and malformed input. |
-| LB-33 · Web cover-color browser | LB-32 | Add accessible swatches and result cards in Web Discover. Verify keyboard selection and owned/unowned album navigation. |
+| LB-33 · Web cover-color browser (implemented, pending review) | LB-32 | Discover has labeled swatches and similarity-ranked cards that open owned and unowned album pages. |
 | LB-34 · Android cover-color browser | LB-32 | Add swatches and results in Android Discover. Verify TalkBack labels, selection, and retry. |
 | LB-35 · macOS cover-color browser | LB-32 | Add swatches and results in macOS Discover. Verify keyboard and VoiceOver selection, retry, and album navigation. |
 

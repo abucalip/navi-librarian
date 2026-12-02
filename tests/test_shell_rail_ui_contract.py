@@ -64,8 +64,8 @@ class RailStructureTests(unittest.TestCase):
 
     def test_rail_icons_are_decorative(self):
         icons = re.findall(r'<svg class="icon"[^>]*>', self.rail)
-        # Nine navigation icons, the phone's More disclosure and the update badge.
-        self.assertEqual(len(icons), 11)
+        # Ten navigation icons, the phone's More disclosure and the update badge.
+        self.assertEqual(len(icons), 12)
         for tag in icons:
             self.assertIn('aria-hidden="true"', tag)
             self.assertIn('focusable="false"', tag)
@@ -135,18 +135,17 @@ class RailStructureTests(unittest.TestCase):
 
     def test_every_rail_item_has_a_tooltip_title_matching_its_name(self):
         for label in ["Dashboard", "Acquisitions", "Recommendations", "New releases",
-                      "Personal Discoveries", "Add to your collection", "Artist Deep Dives"]:
+                      "Cover Color", "Personal Discoveries", "Add to your collection", "Artist Deep Dives"]:
             self.assertIn(f'title="{label}"', self.rail, msg=label)
 
     def test_rail_items_meet_the_44px_target_floor(self):
         self.assertRegex(self.css, r"nav button \{[^}]*min-height: 44px;")
 
     def test_phone_bar_keeps_six_destinations_and_a_more_disclosure(self):
-        # UI_BACKLOG_EXECUTION section 36: six destinations (Library joined Collection) stay in the phone bar, and the other
-        # two open from More. Each overflow destination is in the rail too, for 621px and up.
+        # Six destinations stay in the phone bar. Each More destination is in the desktop rail too.
         # Daily lists took the bar slot New releases held (Discover keeps three bar destinations).
         bar_pages = ["dashboard", "library", "acquisitions", "recommendations", "personalDiscoveries", "lensLists"]
-        more_pages = ["newReleases", "classics", "artistDeepDive"]
+        more_pages = ["newReleases", "coverColor", "classics", "artistDeepDive"]
         for page in bar_pages:
             button = re.search(rf'<button[^>]*data-page="{page}"[^>]*>', self.rail).group(0)
             self.assertNotIn("nav-overflow", button, msg=page)
