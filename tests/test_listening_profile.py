@@ -31,6 +31,25 @@ class ListeningProfileTests(unittest.TestCase):
         self.assertTrue(result["read_only"])
         self.assertIn("three pages", result["note"])
 
+    def test_artist_credit_variants_share_artist_and_album_counts(self):
+        listens = [
+            {"track_metadata": {"artist_name": artist, "release_name": "Debut"}}
+            for artist in (" Björk ", "BJÖRK", "Bjo\u0308rk", "Bjork", " ")
+        ]
+
+        result = build_listening_profile(listens, "listener", 30)
+
+        self.assertEqual(result["listens_retrieved"], 5)
+        self.assertEqual(result["distinct_artists"], 2)
+        self.assertEqual(result["top_artists"], [
+            {"artist": "Björk", "listens": 3},
+            {"artist": "Bjork", "listens": 1},
+        ])
+        self.assertEqual(result["top_albums"], [
+            {"artist": "Björk", "album": "Debut", "listens": 3},
+            {"artist": "Bjork", "album": "Debut", "listens": 1},
+        ])
+
     def test_empty_history_returns_empty_rankings(self):
         result = build_listening_profile([], "", 7)
         self.assertEqual(result["listens_retrieved"], 0)

@@ -102,6 +102,18 @@ class PersonalAllocatorTests(unittest.TestCase):
         self.assertEqual(statuses["duplicate"], "duplicate_candidate")
         self.assertEqual(statuses["second-album"], "artist_already_selected")
 
+    def test_title_conflict_is_reviewed_after_selecting_same_artist(self):
+        result = allocate_personal_recommendations(request([
+            item("first", artist="same", score=3),
+            item("conflict", artist="same", score=2, ownership=OwnershipStatus.TITLE_CONFLICT),
+            item("other", score=1),
+        ], count=2, targets={"adjacent": 2}, max_checks=2))
+
+        self.assertEqual(result.selected_candidate_ids, ("first", "other"))
+        self.assertEqual(result.ownership_review_candidate_ids, ("conflict",))
+        statuses = {decision.candidate_id: decision.status for decision in result.decisions}
+        self.assertEqual(statuses["conflict"], "held_for_ownership_review")
+
     def test_duplicate_identity_takes_precedence_over_family_cap_diagnostic(self):
         result = allocate_personal_recommendations(request([
             item("selected-jazz", artist="artist-a", album="same",
