@@ -17,6 +17,7 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Rediscover your library | `discovery/rediscover_library.py`, `discovery/local_mix_inbox.py`, `app/services/local_mix_refresh.py`, `intelligence/insights/forgotten_gems.py` | `tests/test_rediscover_library.py`, `tests/test_local_mix_inbox.py`, `tests/test_local_mix_refresh.py` |
 | Explicit radio mix previews, saves and downloads | `app/api/radio_mixes.py`, `discovery/radio_mixes.py`, `intelligence/store/radio_mixes.py` | `tests/test_radio_mixes.py`, `tests/test_radio_mixes_ui.py` |
 | Playlist Inbox and rolling copies | `app/api/playlist_inbox.py`, `discovery/playlist_inbox.py`, `discovery/recording_match.py`, `discovery/playlist_sync.py`, `intelligence/store/playlist_editions.py` | `tests/test_api_playlist_inbox.py`, `tests/test_playlist_*.py` |
+| ListenBrainz feedback sync and recording exclusions | `integrations/listenbrainz/inbox.py`, `discovery/listenbrainz_feedback.py` | `tests/test_playlist_inbox_refresh.py`, `tests/test_api_lb_radio.py` |
 | Scheduled Playlist Inbox import | `app/services/discovery_schedule.py`, `app/services/playlist_inbox_refresh.py` | `tests/test_playlist_inbox_refresh.py` |
 | Playlist Inbox downloads | `discovery/playlist_download.py`, `acquisition/track_service.py` | `tests/test_acquisition_track.py` |
 | Managed playlist reconciliation | `app/services/playlist_reconcile.py` | `tests/test_playlist_reconcile.py` |

@@ -18,9 +18,9 @@ from discovery import lens_service
 HOUR = 3600.0
 WEEK = float(local_mix_refresh.CADENCE_SECONDS)
 ENTRY_NAMES = [
+    "playlist_inbox_refresh",
     "discovery_lists",
     "lens_lists",
-    "playlist_inbox_refresh",
     "local_mix_refresh",
     "playlist_reconcile",
 ]

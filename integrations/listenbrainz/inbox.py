@@ -22,6 +22,8 @@ from integrations.listenbrainz.jspf import (
 _API = "https://api.listenbrainz.org/1"
 _PLAYLIST_PAGE_SIZE = 25
 _MAX_PLAYLIST_PAGES = 100
+_FEEDBACK_PAGE_SIZE = 100
+_MAX_FEEDBACK_PAGES = 100
 _REQUEST_SPACING = 0.2  # Match the spacing of the recent-listens client.
 
 
@@ -142,6 +144,41 @@ class PlaylistInboxClient:
             raise ValueError("Invalid ListenBrainz recommendations metadata")
         recordings = tuple(_parse_recommendation(item) for item in payload["mbids"])
         return RecommendationPage(updated, recordings, total)
+
+    def recording_feedback(self) -> dict[str, list[str]] | None:
+        """Read one complete set of loves and hates with MusicBrainz recording IDs."""
+        if not self.configured:
+            return None
+        recordings: dict[int, set[str]] = {1: set(), -1: set()}
+        offset = 0
+        total_count = None
+        for _ in range(_MAX_FEEDBACK_PAGES):
+            body = self._request(
+                "GET", f"feedback/user/{self._username}/get-feedback",
+                params={"count": _FEEDBACK_PAGE_SIZE, "offset": offset},
+            ).json()
+            page = body.get("feedback") if isinstance(body, dict) else None
+            if not isinstance(page, list) or body.get("offset") != offset or body.get("count") != len(page):
+                raise ValueError("Invalid ListenBrainz feedback page")
+            total = body.get("total_count")
+            if type(total) is not int or total < offset + len(page) or total_count not in (None, total):
+                raise ValueError("Invalid ListenBrainz feedback total")
+            total_count = total
+            for entry in page:
+                if not isinstance(entry, dict) or type(entry.get("score")) is not int:
+                    raise ValueError("Invalid ListenBrainz feedback entry")
+                mbid = entry.get("recording_mbid")
+                score = entry["score"]
+                if mbid and score in recordings:
+                    if not isinstance(mbid, str):
+                        raise ValueError("Invalid ListenBrainz feedback recording MBID")
+                    recordings[score].add(str(UUID(mbid)))
+            offset += len(page)
+            if offset == total:
+                return {"loved": sorted(recordings[1] - recordings[-1]), "hated": sorted(recordings[-1])}
+            if not page:
+                raise ValueError("Incomplete ListenBrainz feedback")
+        raise ValueError("ListenBrainz feedback exceeded the page limit")
 
     def recording_metadata(self, mbids: tuple[str, ...]) -> dict:
         """Enrich one bounded CF page with a single recording metadata lookup."""

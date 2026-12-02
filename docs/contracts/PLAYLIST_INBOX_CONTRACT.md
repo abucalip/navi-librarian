@@ -27,7 +27,7 @@ This field comes from SQLite. It describes linkage rather than current playlist 
 
 ## GET /api/playlists/inbox/{edition_id}
 
-The response contains the edition summary, `listenbrainz_configured`, `index_state`, and `tracks`. A stored historical edition can still be read by ID. Each track carries its original zero-based `position`, display metadata and identifiers. Repeated tracks retain each occurrence and its position.
+The response contains the edition summary, `listenbrainz_configured`, `index_state`, and `tracks`. A stored historical edition can still be read by ID. Each track carries its zero-based `position` within the edition, display metadata and identifiers. Repeated tracks retain each occurrence. New ListenBrainz editions exclude recordings marked hated before assigning positions and syncing the rolling copy.
 
 - `match_state` is `owned`, `missing`, `ambiguous`, or `null` when the index has no usable data. `song_id` is set only for `owned`.
 - `acquisition_status` is the saved status of an existing single-track job, or `null`. An attached job includes `acquisition_key` with the saved `artist` and `job_album` for lookup in `GET /api/acquisitions`, where the job's `album` is its synthetic job album. A row with an album requires a known, unambiguous match state, a matching normalized job key, and matching saved artist, album, and full title. Recording IDs must agree when both are known. Label comparison ignores case, whitespace, and Unicode composition while preserving punctuation and title qualifiers.

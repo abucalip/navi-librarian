@@ -131,3 +131,17 @@ def test_unicode_tag_and_canonical_artist_prompt():
     assert radio_seed(None, '  A\u0301MBIENT   folk ')[0]['value'] == 'ámbient folk'
     assert radio_seed(None, '日本のジャズ')[1] == 'tag:(日本のジャズ)'
     assert radio_seed(UUID(MBID), None)[1] == f'artist:({MBID})'
+
+
+def test_cached_mix_reflects_current_account_feedback(radio):
+    sign_in(radio.client)
+    assert radio.client.get(URL, params={"tag": "jazz"}).json()["owned_count"] == 2
+    feedback = {"lb:feedback:v1:owner": {"hated": [MBID]}}
+    radio.librarian._metadata_cache_get = lambda key, ttl_seconds: feedback.get(key)
+    body = radio.client.get(URL, params={"tag": "jazz"}).json()
+    assert body["owned_count"] == 0
+    assert body["total_count"] == 3
+    assert [row["position"] for row in body["tracks"]] == [0, 1, 2]
+    assert len(radio.calls) == 1
+    radio.librarian.settings["listenbrainz_username"] = "other"
+    assert radio.client.get(URL, params={"tag": "jazz"}).json()["owned_count"] == 2

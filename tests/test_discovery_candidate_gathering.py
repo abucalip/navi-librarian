@@ -80,16 +80,18 @@ class TagSearchRetryTests(unittest.TestCase):
 
 
 class SupplementaryLaneStopTests(unittest.TestCase):
-    def _run(self, *, release_group_statuses):
+    def _run(self, *, release_group_statuses, recording_ids=None, hated=()):
         mb_client = _TagSearchClient(release_group_statuses)
-        cache = {}
-        for index in range(3):
-            cache[f"mb:recording:rec-{index}"] = _recording("Dominant", index)
+        recording_ids = recording_ids or [f"rec-{index}" for index in range(3)]
+        cache = {"lb:feedback:v1:fixture-user": {"hated": list(hated)}}
+        for index, mbid in enumerate(recording_ids):
+            cache[f"mb:recording:{mbid}"] = _recording("Dominant", index)
         cache["mb:artist-genres:artist-Dominant"] = ["synthetic jazz", "synthetic soul"]
-        pages = {0: [_cf_item(i) for i in range(3)]}
+        pages = {0: [{**_cf_item(i), "recording_mbid": mbid} for i, mbid in enumerate(recording_ids)]}
         providers = RecommendationProviders(
             listenbrainz_recent=lambda days: [],
             listenbrainz_username=lambda: "fixture-user",
+            settings_read=lambda: {"listenbrainz_username": "fixture-user"},
             music_key=lambda value: "".join(str(value).casefold().split()),
             metadata_cache_get=lambda key, **kwargs: cache.get(key),
             metadata_cache_set=lambda *args, **kwargs: None,
@@ -122,6 +124,13 @@ class SupplementaryLaneStopTests(unittest.TestCase):
         supplementary = result["candidate_supply"]["supplementary"]
         self.assertEqual(supplementary["supplementary_queries_failed"], 0)
         self.assertGreater(supplementary["supplementary_candidates_added"], 0)
+
+
+    def test_hated_recording_is_removed_before_album_candidate_resolution(self):
+        mbids = [f"12345678-1234-1234-1234-123456789ab{i}" for i in range(3)]
+        result, _ = self._run(release_group_statuses=[], recording_ids=mbids, hated=mbids[:1])
+        self.assertEqual(result["cf_recording_mbids"], mbids[1:])
+        self.assertEqual(result["cf_recordings_returned"], 3)
 
 
 class _TagSearchClient:

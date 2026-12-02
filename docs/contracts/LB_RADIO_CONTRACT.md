@@ -12,9 +12,9 @@
 | `seed` | `{kind: artist\|tag, value: normalized seed}` |
 | `mode` | Requested mode |
 | `index_state` | Owned-index state, null before matching |
-| `total_count` | Full source track count, including repeats |
+| `total_count` | Track count after ListenBrainz hate exclusions, including repeats |
 | `owned_count` | Owned occurrences; null when ownership is unknown |
-| `tracks` | Full source order, including owned, missing and ambiguous occurrences |
+| `tracks` | Source order after ListenBrainz hate exclusions, including owned, missing and ambiguous occurrences |
 
 Each track uses the shared JSPF fields: zero-based `position`, `recording_mbid`, `title`, `artist`, `album`, `duration_ms`, `conflicting_recording_mbids`, `artist_mbids`, `release_mbid`, `caa_id`, `caa_release_mbid`; plus `match_state` (`owned`, `missing`, `ambiguous`, or null) and `song_id` (owned only). Optional source metadata may be null.
 

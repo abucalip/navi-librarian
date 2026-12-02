@@ -28,8 +28,10 @@ from discovery.candidate_supply import (
     summarize_cf_recordings,
     summarize_supplementary_yield,
 )
+from discovery.listenbrainz_feedback import configured_hated_recordings
 from discovery.pick_because import record_seed_tag
 from discovery.recommendations import decayed_listen_weights, merge_discovery_source
+from discovery.search.normalize import normalize_mbid
 from discovery.tag_queries import tag_from_query
 
 _RETRYABLE_STATUS_CODES = (429, 500, 502, 503, 504)
@@ -638,6 +640,11 @@ def gather_recommendation_candidates(
             "recommendations": [],
             "message": "ListenBrainz returned no recording recommendations."
         }, ensure_ascii=False, indent=2)
+
+    hated = configured_hated_recordings(providers.metadata_cache_get, providers.settings_read)
+    if hated:
+        recommendations = [item for item in recommendations if normalize_mbid(item.get("recording_mbid")) not in hated]
+        cf_recording_mbids = [str(item["recording_mbid"]) for item in recommendations]
 
     # Resolve a bounded number of recordings through MusicBrainz.
     # Group tracks by album before checking Navidrome.

@@ -11,6 +11,7 @@ from app.api.dependencies import get_librarian
 from app.api.search import owned_view
 from app.services.similar_precompute import cache_reader
 from discovery.lb_radio import mix_tracks, radio_seed
+from discovery.listenbrainz_feedback import hated_recordings
 from discovery.search.network import LIMITER
 from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.discovery_mix import MixClient, MixError, cache_key
@@ -56,5 +57,6 @@ def discovery_mix(
             headers["Retry-After"] = "2"
         return JSONResponse({**body, "state": error.code}, status_code=_ERROR_STATUS[error.code], headers=headers)
     view = owned_view(librarian)
-    return {**body, "state": "ready" if playlist.tracks else "empty", "index_state": view.state,
-            **mix_tracks(playlist, view.data)}
+    hated = hated_recordings(librarian._metadata_cache_get, username)
+    mix = mix_tracks(playlist, view.data, hated=hated)
+    return {**body, "state": "ready" if mix["tracks"] else "empty", "index_state": view.state, **mix}

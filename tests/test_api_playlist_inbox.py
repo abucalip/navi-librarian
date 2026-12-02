@@ -37,6 +37,9 @@ EXAMPLES = json.loads((Path(__file__).parent / "fixtures" / "listenbrainz_inbox_
 
 
 class FakeLibrarian:
+    def _metadata_cache_get(self, key, ttl_seconds):
+        return None
+
     def __init__(self, directory):
         self.DATA_DIR = Path(directory)
         self.DISCOVERY_DB = self.DATA_DIR / "navidrome_discovery.sqlite3"

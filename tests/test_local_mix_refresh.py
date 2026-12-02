@@ -93,6 +93,7 @@ def env(monkeypatch, tmp_path):
         DISCOVERY_DB=tmp_path / "discovery.sqlite3",
         _navidrome_config=lambda: CONFIG,
         _discovery_settings_read=lambda: {},
+        _metadata_cache_get=lambda key, ttl_seconds: None,
         _music_key=lambda value: value.casefold(),
     )
     monkeypatch.setattr(refresh, "PlaylistClient", nav.client)

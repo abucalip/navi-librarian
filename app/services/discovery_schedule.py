@@ -87,12 +87,12 @@ def entries(librarian):
     path = librarian.DATA_DIR / STORE_FILE
     reconciler = PlaylistReconciler(path, max_idle_seconds=CHECK_SECONDS)
     return (
+        worker_schedule.Entry("playlist_inbox_refresh", worker_schedule.interval(CHECK_SECONDS),
+                              lambda: playlist_inbox_refresh.refresh_once(librarian, path)),
         worker_schedule.Entry("discovery_lists", worker_schedule.interval(CHECK_SECONDS),
                               lambda: refresh_stale_lists_once(librarian)),
         worker_schedule.Entry("lens_lists", worker_schedule.interval(lens_service.DAILY_CHECK_SECONDS),
                               lambda: refresh_lens_lists_once(librarian)),
-        worker_schedule.Entry("playlist_inbox_refresh", worker_schedule.interval(CHECK_SECONDS),
-                              lambda: playlist_inbox_refresh.refresh_once(librarian, path)),
         worker_schedule.Entry("local_mix_refresh", worker_schedule.interval(local_mix_refresh.CADENCE_SECONDS),
                               lambda: local_mix_refresh.refresh_once(librarian, path)),
         worker_schedule.Entry("playlist_reconcile", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),

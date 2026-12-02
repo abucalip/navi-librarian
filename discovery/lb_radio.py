@@ -1,9 +1,10 @@
 """Structured LB Radio seeds and full-list ownership presentation (LB-18)."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import unicodedata
 
 from discovery.recording_match import match_recordings
+from discovery.search.normalize import normalize_mbid
 
 
 def radio_seed(artist_mbid, tag):
@@ -21,13 +22,14 @@ def radio_seed(artist_mbid, tag):
     return {"kind": "tag", "value": value}, f"tag:({value})"
 
 
-def mix_tracks(playlist, owned):
+def mix_tracks(playlist, owned, *, hated=frozenset()):
     """Keep source order and repeats, including missing and ambiguous recordings."""
-    matches = match_recordings(playlist.tracks, owned) if owned is not None else None
+    tracks = [track for track in playlist.tracks if normalize_mbid(track.recording_mbid) not in hated]
+    matches = match_recordings(tracks, owned) if owned is not None else None
     rows = []
-    for position, track in enumerate(playlist.tracks):
+    for position, track in enumerate(tracks):
         match = matches[position] if matches is not None else None
-        rows.append({**asdict(track), "match_state": match.state if match else None,
+        rows.append({**asdict(replace(track, position=position)), "match_state": match.state if match else None,
                      "song_id": match.song_id if match else None})
     return {"total_count": len(rows),
             "owned_count": sum(row["match_state"] == "owned" for row in rows) if matches is not None else None,

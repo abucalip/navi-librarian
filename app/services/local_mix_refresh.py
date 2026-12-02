@@ -6,6 +6,7 @@ import logging
 from time import time
 
 from app.worker_schedule import NOT_READY
+from discovery.listenbrainz_feedback import configured_hated_recordings
 from discovery.local_mix_inbox import save_rediscover_edition
 from discovery.search.index import SongInventoryError, build_owned_data, fetch_song_inventory
 from integrations.navidrome.client import items
@@ -58,6 +59,7 @@ def refresh_once(librarian, path, *, now: float | None = None):
             owned,
             edition_key=edition_key,
             now=when,
+            hated=configured_hated_recordings(librarian._metadata_cache_get, librarian._discovery_settings_read),
             navidrome=navidrome,
             scan_marker=marker,
         )
