@@ -1,0 +1,16 @@
+{
+  "station": {
+    "id": "17",
+    "name": "Example FM",
+    "proxied": false,
+    "homepage_url": null,
+    "logo_url": "/api/radio/stations/17/logo",
+    "favourite": false,
+    "tags": [
+      "ambient"
+    ],
+    "last_played_at": null
+  },
+  "relay_enabled": false,
+  "relay_note": "Set the app address to enable relay."
+}
