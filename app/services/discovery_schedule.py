@@ -25,7 +25,7 @@ import time
 
 from app import worker_schedule
 from app.api.insights import STORE_FILE
-from app.services import playlist_inbox_refresh
+from app.services import local_mix_refresh, playlist_inbox_refresh
 from app.services.playlist_reconcile import PlaylistReconciler
 from discovery import lens_service
 from discovery import refresh as discovery_refresh
@@ -93,6 +93,8 @@ def entries(librarian):
                               lambda: refresh_lens_lists_once(librarian)),
         worker_schedule.Entry("playlist_inbox_refresh", worker_schedule.interval(CHECK_SECONDS),
                               lambda: playlist_inbox_refresh.refresh_once(librarian, path)),
+        worker_schedule.Entry("local_mix_refresh", worker_schedule.interval(local_mix_refresh.CADENCE_SECONDS),
+                              lambda: local_mix_refresh.refresh_once(librarian, path)),
         worker_schedule.Entry("playlist_reconcile", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),
                               lambda: reconcile_playlists_once(librarian, reconciler),
                               retry_seconds=worker_schedule.TICK_SECONDS),
