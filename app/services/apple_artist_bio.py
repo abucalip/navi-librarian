@@ -1,6 +1,6 @@
 """Direct Apple Music artist-biography lookup using its public iTunes and web endpoints.
 
-The iTunes Search API resolves an exact artist name to an Apple artist ID. The public artist page
+The iTunes Search API resolves the primary matching artist to an Apple artist ID. The public artist page
 embeds its full About biography in serialized page data; the artist header is accepted only when its
 Apple artist ID matches. JSON-LD description is a fallback. No developer token or Navidrome plugin is required.
 """
@@ -139,18 +139,25 @@ def parse_artist_biography(page: str, artist: str, artist_id: int | None = None)
     return None
 
 
-def _exact_artist_id(results: list[dict[str, Any]], artist: str) -> int | None:
+def pick_apple_artist_id(results: list[dict[str, Any]], artist: str) -> int | None:
+    """Pick the primary Apple Music artist ID from iTunes Search in result order."""
+    cleaned_key = str(artist or "").strip().casefold()
     wanted = normalize_artist_name(artist)
-    matches = {
-        int(item["artistId"])
-        for item in results
-        if isinstance(item, dict)
-        and item.get("wrapperType") == "artist"
-        and normalize_artist_name(item.get("artistName", "")) == wanted
-        and str(item.get("artistId", "")).isdigit()
-    }
-    # Same-name artists are ambiguous. Do not silently pick a different performer.
-    return next(iter(matches)) if len(matches) == 1 else None
+    if not wanted:
+        return None
+    normalized_fallback: int | None = None
+    for item in results:
+        if not isinstance(item, dict) or item.get("wrapperType") != "artist":
+            continue
+        raw_id = str(item.get("artistId", ""))
+        if not raw_id.isdigit():
+            continue
+        item_name = str(item.get("artistName") or "").strip()
+        if item_name.casefold() == cleaned_key:
+            return int(raw_id)
+        if normalized_fallback is None and normalize_artist_name(item_name) == wanted:
+            normalized_fallback = int(raw_id)
+    return normalized_fallback
 
 
 def _parse_classical_biography(page: str) -> str | None:
@@ -169,7 +176,10 @@ def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
     try:
         response = get(
             APPLE_SEARCH_URL,
-            params={"term": name, "entity": "musicArtist", "limit": 10, "country": APPLE_COUNTRIES[0]},
+            params={
+                "term": name, "entity": "musicArtist", "attribute": "artistTerm",
+                "limit": 10, "country": APPLE_COUNTRIES[0],
+            },
             headers=APPLE_HEADERS,
             timeout=APPLE_TIMEOUT,
         )
@@ -178,7 +188,7 @@ def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
     except Exception:
         return None, False
 
-    artist_id = _exact_artist_id(results, name)
+    artist_id = pick_apple_artist_id(results, name)
     if artist_id is None:
         return None, True
 
@@ -192,6 +202,9 @@ def lookup_artist_biography(get, artist: str) -> tuple[str | None, bool]:
                 timeout=APPLE_TIMEOUT,
             )
             response.raise_for_status()
+            if response.url.path.rstrip("/").rsplit("/", 1)[-1] != str(artist_id):
+                answered = False
+                continue
             biography = parse_artist_biography(response.text, name, artist_id)
             if biography:
                 return biography, True

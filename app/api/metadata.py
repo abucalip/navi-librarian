@@ -17,8 +17,8 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_librarian
-from app.services.artist_bio import resolve_artist_bio_with_source
 from app.services import apple_artist_bio, artist_photo_sources, deezer_artist_bio
+from app.services import artist_bio as artist_bio_sources
 from app.services.fallback_artwork import (
     parse_qobuz_albums, select_apple_artwork, select_qobuz_artwork,
 )
@@ -49,7 +49,7 @@ _EXTERNAL_HTTP = runtime_metrics.MeteredClient(
 )
 
 # The same provider order is used by the standalone route and artist-page sections:
-# Apple Music, Deezer, identity-checked Wikipedia/Wikidata, then Navidrome.
+# Apple Music, Deezer, Wikidata-verified Wikipedia, then Navidrome.
 _ARTIST_BIO_CACHE_TTL = 24 * 60 * 60
 _ARTIST_BIO_NEGATIVE_TTL = 60 * 60
 _artist_bio_cache = LayeredCache("artist-bio")
@@ -91,14 +91,11 @@ def artist_bio(artist: str, librarian=None):
     value = _artist_bio_cache.get_or_load(
         cache_key,
         lambda: _load_artist_bio(name, librarian),
-        store_key="artist-bio:v7:" + key,
+        store_key="artist-bio:v8:" + key,
         stored_ttl=_ARTIST_BIO_CACHE_TTL,
         accept_stored=lambda item: isinstance(item, dict) and bool(item.get("bio"))
         and item.get("source") in ("apple_music", "deezer"),
     )
-    # Accept the old in-memory string shape during a rolling process update.
-    if isinstance(value, str):
-        value = {"bio": value, "source": "wikidata" if value else None}
     return {"artist": name, "bio": value.get("bio") or "", "source": value.get("source")}
 
 
@@ -111,36 +108,35 @@ def _load_wikipedia_artist_bio(name):
         "format": "json",
         "limit": 10,
     }
-    summary_url = (
-        "https://en.wikipedia.org/api/rest_v1/page/summary/"
-        + __import__("urllib.parse", fromlist=["quote"]).quote(name.replace(" ", "_"), safe="")
-    )
-
-    # Start both requests together. The summary is used only after its Wikidata identity is checked.
+    get = _EXTERNAL_HTTP.get
     with ThreadPoolExecutor(max_workers=2) as pool:
-        search_future = pool.submit(
-            _EXTERNAL_HTTP.get, "https://www.wikidata.org/w/api.php", params=params
-        )
-        summary_future = pool.submit(_EXTERNAL_HTTP.get, summary_url)
-        entities = []
-        page = {}
-        search_ok = False
+        search_future = pool.submit(get, "https://www.wikidata.org/w/api.php", params=params)
+        summary_future = pool.submit(artist_bio_sources.fetch_wikipedia_summary, get, name)
         try:
             search_response = search_future.result()
             search_response.raise_for_status()
-            entities = search_response.json().get("search", [])
-            search_ok = True
+            entities = search_response.json()["search"]
         except Exception:
-            pass
-        try:
-            summary_response = summary_future.result()
-            if summary_response.status_code == 200:
-                page = summary_response.json()
-        except Exception:
-            pass
+            return "", False
+        page, summary_answered = summary_future.result()
 
-    bio, source = resolve_artist_bio_with_source(name, entities, page)
-    return bio, search_ok, source or "wikidata"
+    if not isinstance(entities, list):
+        return "", False
+    entities = [item for item in entities if isinstance(item, dict)]
+    bio = artist_bio_sources.wikipedia_artist_extract(entities, page)
+    if bio:
+        return bio, True
+
+    candidate = artist_bio_sources.unambiguous_music_entity(name, entities)
+    if candidate is None:
+        return "", summary_answered
+
+    # A bare artist name may resolve to a disambiguation page or an unrelated namesake.
+    title, sitelink_answered = artist_bio_sources.fetch_enwiki_title(get, candidate["id"])
+    if not title or title.casefold() == name.casefold():
+        return "", summary_answered and sitelink_answered
+    page, answered = artist_bio_sources.fetch_wikipedia_summary(get, title)
+    return artist_bio_sources.wikipedia_artist_extract([candidate], page), answered
 
 
 def _load_artist_bio(name, librarian=None):
@@ -162,10 +158,10 @@ def _load_artist_bio(name, librarian=None):
         )
 
     catalogs_answered = apple_answered and deezer_answered
-    wikipedia_bio, wikipedia_answered, wikipedia_source = _load_wikipedia_artist_bio(name)
+    wikipedia_bio, wikipedia_answered = _load_wikipedia_artist_bio(name)
     if wikipedia_bio:
         return Loaded(
-            {"bio": wikipedia_bio, "source": wikipedia_source},
+            {"bio": wikipedia_bio, "source": "wikipedia"},
             memory_ttl=_ARTIST_BIO_NEGATIVE_TTL if catalogs_answered else 60,
         )
 

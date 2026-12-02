@@ -330,7 +330,7 @@ class ArtistBioTests(_Case):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography",
                           side_effect=[(None, True), ("Full Apple Music biography.", True)]) as apple, \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Short summary.", True, "wikipedia")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Short summary.", True)):
             self.assertEqual(metadata.artist_bio("Portishead")["source"], "wikipedia")
             self.assertEqual(self.store.data, {})
             self.clock.now += HOUR - 1
@@ -339,9 +339,9 @@ class ArtistBioTests(_Case):
             self.clock.now += 2
             self.assertEqual(metadata.artist_bio("Portishead")["source"], "apple_music")
 
-    def test_catalog_lookup_ignores_persisted_wikipedia_summaries(self):
-        old_bio = {"bio": "Short Wikipedia summary.", "source": "wikipedia"}
-        self.store.data["artist-bio:v6:portishead"] = old_bio
+    def test_catalog_lookup_refreshes_cached_deezer_bios_after_selection_changes(self):
+        old_bio = {"bio": "Old Deezer biography.", "source": "deezer"}
+        self.store.data["artist-bio:v7:portishead"] = old_bio
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography",
                           return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography",
@@ -353,16 +353,16 @@ class ArtistBioTests(_Case):
         self.assertEqual(result["source"], "deezer")
         deezer.assert_called_once()
         wikipedia.assert_not_called()
-        self.assertEqual(self.store.data["artist-bio:v6:portishead"], old_bio)
-        self.assertEqual(self.store.data["artist-bio:v7:portishead"], {
+        self.assertEqual(self.store.data["artist-bio:v7:portishead"], old_bio)
+        self.assertEqual(self.store.data["artist-bio:v8:portishead"], {
             "bio": "Full Deezer biography.", "source": "deezer",
         })
-        self.assertEqual(self.store.reads[-1], ("artist-bio:v7:portishead", persistent_metadata.FOUND_TTL))
+        self.assertEqual(self.store.reads[-1], ("artist-bio:v8:portishead", persistent_metadata.FOUND_TTL))
 
     def test_the_route_keeps_a_navidrome_bio_in_memory_only_after_external_misses(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")), \
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True)), \
              patch.object(metadata, "_navidrome_artist_bio", return_value="From the library.") as local:
             result = metadata.artist_bio_route("Artist", metadata.Response(), object())
             self.assertEqual(result["bio"], "From the library.")

@@ -97,17 +97,16 @@ class AppleArtistBioTests(unittest.TestCase):
             "Singer & composer.",
         )
 
-    def test_requires_one_unambiguous_exact_itunes_artist_id(self):
+    def test_prefers_the_first_exact_artist_to_normalized_variants_and_namesakes(self):
         results = [
-            {"wrapperType": "artist", "artistName": "Portishead Tribute", "artistId": 1},
-            {"wrapperType": "artist", "artistName": "Portishead", "artistId": 2},
-            {"wrapperType": "collection", "artistName": "Portishead", "artistId": 3},
+            {"wrapperType": "artist", "artistName": "Sadé", "artistId": 1},
+            {"wrapperType": "collection", "artistName": "Sade", "artistId": 2},
+            {"wrapperType": "artist", "artistName": "Sade", "artistId": 475591},
+            {"wrapperType": "artist", "artistName": "Sade", "artistId": 409092966},
         ]
-        self.assertEqual(apple_artist_bio._exact_artist_id(results, "Portishead"), 2)
-        ambiguous = results + [
-            {"wrapperType": "artist", "artistName": "Portishead", "artistId": 4},
-        ]
-        self.assertIsNone(apple_artist_bio._exact_artist_id(ambiguous, "Portishead"))
+        self.assertEqual(apple_artist_bio.pick_apple_artist_id(results, "sade"), 475591)
+        self.assertEqual(apple_artist_bio.pick_apple_artist_id(results, "Sadé"), 1)
+        self.assertEqual(apple_artist_bio.pick_apple_artist_id(results, "Sa.De."), 1)
 
     def test_lookup_uses_itunes_id_then_the_apple_artist_page(self):
         page = """
@@ -127,7 +126,8 @@ class AppleArtistBioTests(unittest.TestCase):
             calls.append(request.url)
             if request.url.host == "itunes.apple.com":
                 return httpx.Response(200, json={"results": [
-                    {"wrapperType": "artist", "artistName": "Portishead", "artistId": 123}
+                    {"wrapperType": "artist", "artistName": "Portishead", "artistId": 123},
+                    {"wrapperType": "artist", "artistName": "Portishead", "artistId": 456},
                 ]})
             if str(request.url) == id_page:
                 return httpx.Response(301, headers={"Location": artist_page})
@@ -139,6 +139,27 @@ class AppleArtistBioTests(unittest.TestCase):
         self.assertEqual(result, ("Long artist biography.", True))
         self.assertEqual([str(url) for url in calls[1:]], [id_page, artist_page])
         self.assertEqual(calls[0].params["entity"], "musicArtist")
+        self.assertEqual(calls[0].params["attribute"], "artistTerm")
+
+    def test_rejects_an_artist_page_redirected_to_a_namesake(self):
+        def respond(request):
+            if request.url.host == "itunes.apple.com":
+                return httpx.Response(200, json={"results": [
+                    {"wrapperType": "artist", "artistName": "Artist", "artistId": 123},
+                ]})
+            if request.url.host == "classical.music.apple.com":
+                return httpx.Response(404)
+            if request.url.path.endswith("/123"):
+                return httpx.Response(301, headers={"Location": "/us/artist/artist/456"})
+            return httpx.Response(200, text="""
+                <script type="application/ld+json">
+                {"@type":"MusicGroup","name":"Artist","description":"Biography of a different artist."}
+                </script>
+            """)
+
+        with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+            result = apple_artist_bio.lookup_artist_biography(client.get, "Artist")
+        self.assertEqual(result, (None, False))
 
     def test_provider_failure_is_not_reported_as_a_definitive_no_bio(self):
         def broken(*args, **kwargs):

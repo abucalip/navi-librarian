@@ -15,9 +15,10 @@ import os
 import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 
 from app.services import apple_artist_bio, artist_bio
 from app.services.deezer_artwork import pick_artist, select_artist_artwork
@@ -32,7 +33,6 @@ _OG_IMAGE_REV = re.compile(
     r'<meta\b(?=[^>]*\bcontent=["\']([^"\']+)["\'])[^>]*\bproperty=["\']og:image["\']',
     re.IGNORECASE,
 )
-_WIKIPEDIA_SUMMARY_URL = "https://en.wikipedia.org/api/rest_v1/page/summary/"
 _WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
 _WIKIPEDIA_HEADERS = {
     "User-Agent": "NaviLibrarian/1.0 (artist photo lookup)",
@@ -188,27 +188,6 @@ def lookup_deezer_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, b
 _APPLE_PHOTO_TIMEOUT = 4.0
 
 
-def _pick_apple_artist_id(results: list[dict[str, Any]], artist: str) -> int | None:
-    """Pick the primary Apple Music artist ID from iTunes Search results (ordered by relevance)."""
-    cleaned_key = str(artist or "").strip().casefold()
-    wanted = apple_artist_bio.normalize_artist_name(artist)
-    if not wanted:
-        return None
-    normalized_fallback: int | None = None
-    for item in results:
-        if not isinstance(item, dict) or item.get("wrapperType") != "artist":
-            continue
-        raw_id = str(item.get("artistId", ""))
-        if not raw_id.isdigit():
-            continue
-        item_name = str(item.get("artistName") or "").strip()
-        if item_name.casefold() == cleaned_key:
-            return int(raw_id)
-        if normalized_fallback is None and apple_artist_bio.normalize_artist_name(item_name) == wanted:
-            normalized_fallback = int(raw_id)
-    return normalized_fallback
-
-
 def lookup_apple_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bool]:
     """Look up an artist photo on Apple Music. Returns ``(result_or_none, answered)``."""
     cleaned = str(name or "").strip()
@@ -231,7 +210,7 @@ def lookup_apple_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bo
     except Exception:
         return None, False
 
-    artist_id = _pick_apple_artist_id(results, cleaned)
+    artist_id = apple_artist_bio.pick_apple_artist_id(results, cleaned)
     if artist_id is None:
         return None, True
 
@@ -263,8 +242,7 @@ def parse_wikipedia_artist_photo(
     """Extract a raster artist photo from a Wikipedia REST summary after artist verification."""
     if not isinstance(summary, dict) or not summary:
         return None
-    bio, source = artist_bio.resolve_artist_bio_with_source(name, entities, summary)
-    if not bio or source != "wikipedia":
+    if not artist_bio.wikipedia_artist_extract(entities, summary):
         return None
     for key in ("originalimage", "thumbnail"):
         image = summary.get(key)
@@ -290,8 +268,7 @@ def _pick_music_wikidata_entity(entities: list[dict[str, Any]], name: str) -> di
         item
         for item in entities
         if isinstance(item, dict)
-        and item.get("id")
-        and artist_bio._ARTIST_DESCRIPTION_RE.search(str(item.get("description") or ""))
+        and artist_bio.is_music_entity(item)
     ]
     if not music_entities:
         return None
@@ -302,43 +279,6 @@ def _pick_music_wikidata_entity(entities: list[dict[str, Any]], name: str) -> di
         )
     )
     return music_entities[0]
-
-
-def _fetch_enwiki_title(get, qid: str) -> str | None:
-    """Resolve a Wikidata QID to its English Wikipedia page title via ``wbgetentities``."""
-    try:
-        response = get(
-            _WIKIDATA_API_URL,
-            params={
-                "action": "wbgetentities",
-                "ids": qid,
-                "props": "sitelinks",
-                "sitefilter": "enwiki",
-                "format": "json",
-            },
-            headers=_WIKIPEDIA_HEADERS,
-            timeout=3.0,
-        )
-        response.raise_for_status()
-        entity = (response.json().get("entities") or {}).get(qid) or {}
-        title = ((entity.get("sitelinks") or {}).get("enwiki") or {}).get("title")
-        return str(title).strip() if isinstance(title, str) and title.strip() else None
-    except Exception:
-        return None
-
-
-def _fetch_wikipedia_summary(get, title: str) -> tuple[dict[str, Any], bool]:
-    """Fetch a Wikipedia REST page summary. Returns ``(summary_dict, answered)``."""
-    summary_url = _WIKIPEDIA_SUMMARY_URL + quote(title.replace(" ", "_"), safe="")
-    try:
-        response = get(summary_url, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
-        if response.status_code == 200:
-            return response.json(), True
-        if response.status_code == 404:
-            return {}, True
-    except Exception:
-        pass
-    return {}, False
 
 
 def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bool]:
@@ -363,9 +303,10 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
         except Exception:
             return [], False
 
+    wiki_get = partial(get, headers=_WIKIPEDIA_HEADERS, timeout=3.0)
     with ThreadPoolExecutor(max_workers=2) as pool:
         search_future = pool.submit(_search_wikidata)
-        summary_future = pool.submit(_fetch_wikipedia_summary, get, cleaned)
+        summary_future = pool.submit(artist_bio.fetch_wikipedia_summary, wiki_get, cleaned)
         entities, search_ok = search_future.result()
         summary, summary_ok = summary_future.result()
 
@@ -381,9 +322,9 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
     if best_entity is not None:
         qid = str(best_entity.get("id") or "")
         if qid and qid != str(summary.get("wikibase_item") or ""):
-            enwiki_title = _fetch_enwiki_title(get, qid)
+            enwiki_title, _ = artist_bio.fetch_enwiki_title(wiki_get, qid)
             if enwiki_title and enwiki_title.casefold() != cleaned.casefold():
-                disambiguated_summary, _ = _fetch_wikipedia_summary(get, enwiki_title)
+                disambiguated_summary, _ = artist_bio.fetch_wikipedia_summary(wiki_get, enwiki_title)
                 photo = parse_wikipedia_artist_photo(disambiguated_summary, entities, cleaned)
                 if photo is not None:
                     return photo, True

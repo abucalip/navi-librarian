@@ -77,10 +77,10 @@ class MetadataRoutesTests(unittest.TestCase):
             metadata.artist_bio("")
         self.assertEqual(raised.exception.status_code, 400)
 
-        metadata._artist_bio_cache.put("artist", "A musician.", 60)
+        metadata._artist_bio_cache.put("artist", {"bio": "A musician.", "source": "wikipedia"}, 60)
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:
             self.assertEqual(metadata.artist_bio(" Artist "), {
-                "artist": "Artist", "bio": "A musician.", "source": "wikidata"
+                "artist": "Artist", "bio": "A musician.", "source": "wikipedia"
             })
         client.get.assert_not_called()
 
@@ -96,11 +96,46 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_wikipedia_is_used_before_navidrome(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True, "wikipedia")), \
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True)), \
              patch.object(metadata, "_navidrome_artist_bio") as navidrome:
             result = metadata.artist_bio("Artist", librarian=object())
         self.assertEqual(result["source"], "wikipedia")
         navidrome.assert_not_called()
+
+    def test_sade_uses_band_article_and_never_displays_the_wikidata_label(self):
+        extract = "Sade formed in London in 1982. The band released Diamond Life in 1984."
+
+        def get(url, params=None):
+            if params and params["action"] == "wbsearchentities":
+                return _Response({"search": [
+                    {"id": "Q194187", "label": "Sade Adu", "description": "British singer"},
+                    {"id": "Q658182", "label": "Sade", "description": "British band"},
+                ]})
+            if params and params["action"] == "wbgetentities":
+                self.assertEqual(params["ids"], "Q658182")
+                return _Response({"entities": {"Q658182": {"sitelinks": {"enwiki": {"title": "Sade (band)"}}}}})
+            if url.endswith("/Sade"):
+                return _Response({"type": "disambiguation", "wikibase_item": "Q289591", "extract": "Sade may refer to…"})
+            self.assertTrue(url.endswith("/Sade_%28band%29"))
+            return _Response({"type": "standard", "wikibase_item": page_qid, "extract": extract}, status_code)
+
+        for page_qid, status_code, expected_text, expected_source in (
+            ("Q658182", 200, extract, "wikipedia"),
+            ("Q194187", 200, "From the library.", "navidrome"),
+            ("Q658182", 404, "From the library.", "navidrome"),
+            ("Q658182", 503, "From the library.", "navidrome"),
+        ):
+            with self.subTest(page_qid=page_qid, status_code=status_code), \
+                 patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
+                 patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
+                 patch.object(metadata._EXTERNAL_HTTP, "get", side_effect=get) as wikimedia, \
+                 patch.object(metadata, "_navidrome_artist_bio", return_value="From the library."):
+                metadata._artist_bio_cache.clear()
+                result = metadata.artist_bio_route("Sade", metadata.Response(), object())
+                self.assertEqual(result, {"artist": "Sade", "bio": expected_text, "source": expected_source})
+                self.assertEqual(wikimedia.call_count, 4)
+                if status_code == 503:
+                    self.assertEqual(metadata._load_artist_bio("Sade", object()).memory_ttl, 60)
 
     def test_deezer_is_used_after_apple_and_before_wikipedia(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
@@ -114,7 +149,7 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_deezer_failure_keeps_wikipedia_as_a_short_lived_fallback(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, False)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True, "wikipedia")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True)):
             loaded = metadata._load_artist_bio("Artist")
         self.assertEqual(loaded.value["source"], "wikipedia")
         self.assertEqual(loaded.memory_ttl, 60)
@@ -135,7 +170,7 @@ class MetadataRoutesTests(unittest.TestCase):
         library = Library()
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True)):
             # A previous unowned lookup's negative result must not suppress this library fallback.
             metadata.artist_bio("Artist", librarian=None)
             result = metadata.artist_bio_route("Artist", metadata.Response(), library)
@@ -145,7 +180,7 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_wikipedia_bio_is_not_persisted_when_apple_lookup_failed(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, False)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True, "wikipedia")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("Wikipedia bio.", True)):
             loaded = metadata._load_artist_bio("Artist")
         self.assertEqual(loaded.value["source"], "wikipedia")
         self.assertEqual(loaded.memory_ttl, 60)
@@ -154,7 +189,7 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_navidrome_fallback_is_short_lived_when_an_external_provider_failed(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, False)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")), \
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True)), \
              patch.object(metadata, "_navidrome_artist_bio", return_value="Library bio."):
             loaded = metadata._load_artist_bio("Artist", object())
         self.assertEqual(loaded.value["source"], "navidrome")
@@ -164,7 +199,7 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_unowned_artist_stops_after_external_sources(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")), \
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True)), \
              patch.object(metadata, "_navidrome_artist_bio") as navidrome:
             result = metadata.artist_bio("Nobody", librarian=None)
         self.assertEqual(result["bio"], "")
@@ -184,14 +219,14 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_external_lookup_failure_keeps_only_a_short_lived_empty_memory_result(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, False)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", False, "wikidata")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", False)):
             metadata.artist_bio("Artist")
         self.assertEqual(metadata._artist_bio_cache.peek("artist"), {"bio": "", "source": None})
 
     def test_artist_bio_caches_a_definitive_no_bio_answer_briefly(self):
         with patch.object(metadata.apple_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
              patch.object(metadata.deezer_artist_bio, "lookup_artist_biography", return_value=(None, True)), \
-             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True, "wikidata")):
+             patch.object(metadata, "_load_wikipedia_artist_bio", return_value=("", True)):
             metadata.artist_bio("Artist")
         self.assertIn("artist", metadata._artist_bio_cache)
 
