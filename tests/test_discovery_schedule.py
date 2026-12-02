@@ -12,11 +12,18 @@ from unittest import mock
 
 import app.worker as worker
 from app import worker_schedule
-from app.services import discovery_schedule
+from app.services import discovery_schedule, local_mix_refresh
 from discovery import lens_service
 
 HOUR = 3600.0
-ENTRY_NAMES = ["discovery_lists", "lens_lists", "playlist_inbox_refresh", "playlist_reconcile"]
+WEEK = float(local_mix_refresh.CADENCE_SECONDS)
+ENTRY_NAMES = [
+    "discovery_lists",
+    "lens_lists",
+    "playlist_inbox_refresh",
+    "local_mix_refresh",
+    "playlist_reconcile",
+]
 
 
 class Entries(unittest.TestCase):
@@ -31,6 +38,10 @@ class Entries(unittest.TestCase):
             self.assertTrue(entry.due(1000.0, None))                  # first start after upgrade: due at once
             self.assertFalse(entry.due(1000.0 + HOUR - 1, 1000.0))    # a restart inside the hour waits
             self.assertTrue(entry.due(1000.0 + HOUR, 1000.0))
+        local_mix = self.entries["local_mix_refresh"]
+        self.assertTrue(local_mix.due(1000.0, None))
+        self.assertFalse(local_mix.due(1000.0 + WEEK - 1, 1000.0))
+        self.assertTrue(local_mix.due(1000.0 + WEEK, 1000.0))
         reconcile = self.entries["playlist_reconcile"]
         self.assertTrue(reconcile.due(1000, None))
         self.assertFalse(reconcile.due(1299, 1000))
@@ -42,6 +53,10 @@ class Entries(unittest.TestCase):
                                return_value=worker_schedule.NOT_READY) as refresh:
             self.assertIs(self.entries["playlist_inbox_refresh"].run(), worker_schedule.NOT_READY)
         refresh.assert_called_once_with(self.lib, self.lib.DATA_DIR / discovery_schedule.STORE_FILE)
+        with mock.patch.object(discovery_schedule.local_mix_refresh, "refresh_once",
+                               return_value=worker_schedule.NOT_READY) as local_refresh:
+            self.assertIs(self.entries["local_mix_refresh"].run(), worker_schedule.NOT_READY)
+        local_refresh.assert_called_once_with(self.lib, self.lib.DATA_DIR / discovery_schedule.STORE_FILE)
         with mock.patch.object(discovery_schedule, "reconcile_playlists_once",
                                return_value=worker_schedule.NOT_READY) as reconcile:
             self.assertIs(self.entries["playlist_reconcile"].run(), worker_schedule.NOT_READY)
