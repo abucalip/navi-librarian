@@ -34,11 +34,14 @@ class TrackGetUIContractTests(unittest.TestCase):
         self.assertIn("title: track.title", row)
         self.assertIn("album: album.name", row)
 
-    def test_top_songs_get_a_button_when_they_name_an_album(self):
+    def test_top_songs_get_a_button_when_they_name_an_album_and_are_eligible(self):
         row = block(self.js, "function buildTopSongRow(", "function paintTopSongs(")
         self.assertIn("item.owned ? buildOwnedCheck()", row)
+        self.assertIn("item.download_eligible !== false && item.album && item.artist", row)
         self.assertIn("? wrapInActionGroup(createTrackGetButton(", row)
-        self.assertIn("artist: ctx.name", block(self.js, "function paintTopSongs(", "function hideTopSongs("))
+        listening_room = block(self.js, "function buildListeningRoomTopSong(", "function buildTopSongRow(")
+        self.assertIn("!item.owned && item.download_eligible !== false && item.artist", listening_room)
+        self.assertIn("artist: song.artist || ctx.name", block(self.js, "function paintTopSongs(", "function hideTopSongs("))
         self.assertIn(".top-song > .get-track", self.css)
 
     def test_song_get_posts_to_the_track_endpoint_and_never_claims_success_early(self):
