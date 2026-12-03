@@ -5,8 +5,10 @@ import secrets
 from urllib.parse import urlsplit
 
 from integrations.navidrome.client import items
+from integrations.radio import safe_fetch
 
 STREAM_PATH = "/radio/stream/"
+_UNSET = object()
 
 
 class StationError(ValueError):
@@ -78,6 +80,7 @@ def list_stations(api_call, store) -> list[dict]:
             "stream_url": local["original_url"] if proxied else station["stream_url"],
             "playable_url": station["stream_url"],
             "homepage_url": station["homepage_url"] or None,
+            "metadata_url": own.get("metadata_url") or None,
             "logo_url": logo_path(station["id"]),
             "favourite": bool(own.get("favourite", False)),
             "tags": list(own.get("tags", [])),
@@ -121,7 +124,9 @@ def _update(api_call, station: dict, stream_url: str) -> None:
     api_call("updateInternetRadioStation", **params)
 
 
-def update_station(api_call, store, station_id: str, name, stream_url, homepage_url) -> dict:
+def update_station(
+    api_call, store, station_id: str, name, stream_url, homepage_url, metadata_url=_UNSET,
+) -> dict:
     if not all(isinstance(value, str) for value in (name, stream_url, homepage_url)):
         raise StationError("Station details must be text.")
     name, stream_url, homepage_url = (value.strip() for value in (name, stream_url, homepage_url))
@@ -134,6 +139,20 @@ def update_station(api_call, store, station_id: str, name, stream_url, homepage_
     if not valid_urls:
         raise StationError("Enter valid HTTP or HTTPS station addresses.")
 
+    cleaned_metadata_url: str | None = None
+    if metadata_url is not _UNSET:
+        if metadata_url is None:
+            cleaned_metadata_url = None
+        elif isinstance(metadata_url, str):
+            cleaned_metadata_url = metadata_url.strip() or None
+        else:
+            raise StationError("Metadata URL must be text.")
+        if cleaned_metadata_url is not None:
+            try:
+                safe_fetch.check_url(cleaned_metadata_url)
+            except (safe_fetch.UnsafeURL, safe_fetch.FetchFailed) as exc:
+                raise StationError("Enter a valid public HTTP or HTTPS metadata URL.") from exc
+
     station = _find(api_call, station_id)
     local = store.get_station(station_id)
     proxied = _is_proxied(station, local)
@@ -143,6 +162,8 @@ def update_station(api_call, store, station_id: str, name, stream_url, homepage_
              streamUrl=station["stream_url"] if proxied else stream_url, homepageUrl=homepage_url)
     if proxied:
         store.save_station(station_id, local["token"], name, stream_url)
+    if metadata_url is not _UNSET:
+        store.set_metadata_url(station_id, cleaned_metadata_url)
     return {"id": station_id}
 
 

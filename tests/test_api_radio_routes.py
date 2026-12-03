@@ -351,7 +351,7 @@ class NowRouteTests(unittest.TestCase):
         play = self.store.list_plays()[0]
         self.assertEqual(body, {"state": "ok", "raw_title": "Pink Floyd - Time", "artist": "Pink Floyd",
                                 "title": "Time", "play_id": play["id"], "in_library": True,
-                                "cover_url": "/api/owned/artwork/al-42"})
+                                "cover_url": "/api/owned/artwork/al-42", "metadata_source": "icy"})
 
     def test_library_is_asked_once_per_song_not_per_request(self):
         self.library_has()
@@ -398,7 +398,120 @@ class NowRouteTests(unittest.TestCase):
         self.assertIsNotNone(by_id["1"]["play_id"])
         self.assertEqual(by_id["2"]["state"], "idle")
         self.assertEqual(set(by_id["2"]), {"id", "state", "raw_title", "artist", "title", "play_id",
-                                           "in_library", "cover_url"})
+                                           "in_library", "cover_url", "metadata_source"})
+
+    def test_metadata_url_persists_validates_and_clears(self):
+        self.librarian.api_call.side_effect = lambda endpoint, **kw: (
+            {"internetRadioStations": {"internetRadioStation": [
+                {"id": "1", "name": "FIP", "streamUrl": "http://app/radio/stream/tok", "homepageUrl": ""},
+            ]}}
+            if endpoint == "getInternetRadioStations"
+            else {}
+        )
+        with mock.patch("integrations.radio.safe_fetch.resolve_host", return_value=["93.184.216.34"]):
+            res = self.client.put("/api/radio/stations/1", json={
+                "name": "FIP",
+                "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
+                "homepage_url": "",
+                "metadata_url": "https://www.radiofrance.fr/fip",
+            })
+            self.assertEqual(res.status_code, 200)
+            listed = self.client.get("/api/radio/stations").json()["items"]
+            self.assertEqual(listed[0]["metadata_url"], "https://www.radiofrance.fr/fip")
+
+            # Omitting metadata_url keeps the saved value.
+            res = self.client.put("/api/radio/stations/1", json={
+                "name": "FIP",
+                "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
+                "homepage_url": "",
+            })
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(self.store.get_metadata_url("1"), "https://www.radiofrance.fr/fip")
+
+            # Clearing with blank string removes it.
+            res = self.client.put("/api/radio/stations/1", json={
+                "name": "FIP",
+                "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
+                "homepage_url": "",
+                "metadata_url": "   ",
+            })
+            self.assertEqual(res.status_code, 200)
+            self.assertIsNone(self.store.get_metadata_url("1"))
+
+        # Private/loopback metadata_url is rejected.
+        with mock.patch("integrations.radio.safe_fetch.resolve_host", return_value=["127.0.0.1"]):
+            bad = self.client.put("/api/radio/stations/1", json={
+                "name": "FIP",
+                "stream_url": "https://icecast.radiofrance.fr/fip-hifi.aac",
+                "homepage_url": "",
+                "metadata_url": "http://127.0.0.1/feed.xml",
+            })
+            self.assertEqual(bad.status_code, 400)
+
+    def test_external_feed_poller_feeds_tracker_now_and_proxied_cover(self):
+        self.store.save_station("1", "tok", "FIP", "https://icecast.radiofrance.fr/fip-hifi.aac")
+        self.library_has()
+        png_bytes = tile_png("FIP", 128)
+        fip_payload = (
+            b'{"now":{"firstLine":{"title":"Breathe"},"secondLine":{"title":"Pink Floyd"},'
+            b'"cover":"https://images.example/cover.png","endTime":2000}}'
+        )
+
+        def stream_handler(request):
+            return httpx.Response(200, stream=Chunks(b"A" * 16), headers={"content-type": "audio/aac"})
+
+        def feed_handler(request):
+            return httpx.Response(200, content=fip_payload, headers={"content-type": "application/json"})
+
+        radio.client_factory = lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(stream_handler), **kw)
+        poller = radio.metadata_feed.MetadataFeedPoller(
+            clock=self.clock,
+            wall_clock=lambda: 1980.0,
+            client=httpx.Client(transport=httpx.MockTransport(feed_handler)),
+        )
+        cover_cache = radio_now.LiveCoverCache(clock=self.clock)
+        calls = []
+
+        def listen_clock():
+            calls.append(None)
+            return 100.0 if len(calls) == 1 else 200.0
+
+        real_tracker = radio.ListenTracker
+        with mock.patch.object(radio, "FEED_POLLER", poller), \
+                mock.patch.object(radio_now, "LIVE_COVERS", cover_cache), \
+                mock.patch("integrations.radio.safe_fetch.resolve_host", return_value=["93.184.216.34"]), \
+                mock.patch.object(radio, "ListenTracker",
+                                  lambda *a, **kw: real_tracker(*a, clock=listen_clock, **kw)):
+            response = TestClient(self.make_app()).get("/radio/stream/tok")
+            self.assertEqual(response.status_code, 200)
+
+            # Play was logged through the same ListenTracker pipeline.
+            plays = self.store.list_plays()
+            self.assertEqual([(p["artist"], p["title"]) for p in plays], [("Pink Floyd", "Breathe")])
+
+            # While listening, /now returns metadata_source="auto" and a proxied cover_url.
+            tracker = real_tracker(self.store, "1", "FIP", clock=self.clock, holder=self.now, has_metadata=False)
+            tracker.set_title("Pink Floyd - Breathe", source="auto", cover_url="https://images.example/cover.png")
+            now_body = self.client.get("/api/radio/stations/1/now").json()
+            self.assertEqual(now_body["state"], "ok")
+            self.assertEqual(now_body["metadata_source"], "auto")
+            self.assertTrue(now_body["cover_url"].startswith("/api/radio/stations/1/now-cover?v="))
+            self.assertNotIn("images.example", now_body["cover_url"])
+
+            # /now-cover fetches once through safe_fetch.fetch_image and caches in memory.
+            with mock.patch("integrations.radio.safe_fetch.fetch_image",
+                            return_value=(png_bytes, "image/png")) as fetch_img:
+                first = self.client.get(now_body["cover_url"])
+                second = self.client.get(now_body["cover_url"])
+            self.assertEqual(first.status_code, 200)
+            self.assertEqual(first.headers["content-type"], "image/png")
+            self.assertEqual(first.content, png_bytes)
+            self.assertEqual(second.status_code, 200)
+            self.assertEqual(fetch_img.call_count, 1)
+
+            # Unknown station or mismatched version returns 404.
+            self.assertEqual(self.client.get("/api/radio/stations/999/now-cover").status_code, 404)
+            self.assertEqual(self.client.get("/api/radio/stations/1/now-cover?v=wrong").status_code, 404)
 
 
 if __name__ == "__main__":

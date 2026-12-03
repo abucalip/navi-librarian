@@ -31,6 +31,7 @@ Each station gains:
 |---|---|
 | `logo_url` | Server path under `/api/radio/stations/{id}/logo`, never a third-party URL. Always present; the generated tile is served when nothing else is found. |
 | `homepage_url` | Station homepage from Navidrome, or null. |
+| `metadata_url` | Optional owner-set external metadata feed URL (RSS/Atom, Radio France page, or Icecast/SHOUTcast JSON), or null. |
 | `favourite` | Boolean, owner-set. |
 | `last_played_at` | Last time a play of this station was logged, or null. Used for sort order. |
 | `tags` | Free-text list, owner-set, for grouping. May be empty. |
@@ -42,13 +43,13 @@ Order: favourites first, then by `last_played_at` descending, then by name.
 
 #### Station management
 
-- `PUT /api/radio/stations/{id}` replaces `name`, `stream_url`, and `homepage_url`. A blank or omitted homepage clears it. A relayed station keeps its playback URL and uses the updated original stream on its next connection.
+- `PUT /api/radio/stations/{id}` replaces `name`, `stream_url`, and `homepage_url`, and optionally sets or clears `metadata_url` (validated via `safe_fetch.check_url`; blank or `null` clears it; omitting leaves it unchanged). A blank or omitted homepage clears it. A relayed station keeps its playback URL and uses the updated original stream on its next connection.
 - `DELETE /api/radio/stations/{id}` removes the station from Navidrome and disables its relay token. Listening history remains available.
 - Both writes use the Librarian session and the configured Navidrome account. On success they return `{"id": "..."}`. The Mac refreshes the station list after either write and stops local playback if the current station was deleted.
 
 ### 3.2 Live song: `GET /api/radio/stations/{id}/now`
 
-Returns `{state, raw_title, artist, title, play_id, in_library, cover_url}`.
+Returns `{state, raw_title, artist, title, play_id, in_library, cover_url, metadata_source}`.
 
 - `state` is one of:
   - `ok`: an artist and title were parsed;
@@ -58,9 +59,11 @@ Returns `{state, raw_title, artist, title, play_id, in_library, cover_url}`.
   - `unavailable`: the relay is down or the station cannot be reached.
 - `play_id` is null until the song has been heard for the 30-second threshold, then it is the `radio_plays` id.
 - `in_library` is true when the artist and title match the Navidrome library.
-- `cover_url` is a server artwork path for the live song from the existing artwork pipeline, or null.
+- `cover_url` is a server artwork path for the live song (owned-library artwork or `/api/radio/stations/{id}/now-cover?v={short_hash}` from an external metadata feed), or null. Third-party image URLs are never exposed.
+- `metadata_source` is `"icy"`, `"custom"`, `"auto"`, or `null`.
+- `GET /api/radio/stations/{id}/now-cover` proxies the current live track cover image through `safe_fetch.fetch_image` (SSRF-checked, 2 MB cap, magic-byte validated, no SVG) with a bounded in-memory LRU cache (16 entries, 10-minute TTL).
 - **Download is enabled only when `state` is `ok` and `play_id` is set.** Clients apply this rule.
-- The server keeps the current title per station in memory, fed by the relay (`ListenTracker`). `/now` makes no provider call and no upstream connection.
+- The server keeps the current title per station in memory, fed by the relay (`ListenTracker`, with in-stream ICY taking priority over external metadata feeds). `/now` makes no provider call and no upstream connection.
 
 Slice 2 note (PR #966, merged 2026-11-10): `/now` also returns `idle` when nobody is listening, and `unavailable` when the relay could not reach the station in the last 20 seconds (the five states above did not cover these two cases). A station that is not relayed, or is unknown, returns `not_proxied` without a Navidrome call. `cover_url` is set only for songs found in the library (the Navidrome cover of that song, served through the owned-artwork route); other songs get `null`. The library answer is looked up once per song and kept until the song changes.
 

@@ -43,7 +43,8 @@ CREATE INDEX IF NOT EXISTS radio_plays_heard ON radio_plays (heard_at DESC);
 CREATE TABLE IF NOT EXISTS radio_station_prefs (
     station_id TEXT PRIMARY KEY,
     favourite INTEGER NOT NULL DEFAULT 0,
-    tags TEXT NOT NULL DEFAULT '[]'
+    tags TEXT NOT NULL DEFAULT '[]',
+    metadata_url TEXT
 );
 CREATE TABLE IF NOT EXISTS radio_logo_state (
     station_id TEXT PRIMARY KEY,
@@ -62,6 +63,9 @@ _ADDED_PLAY_COLUMNS = {
     "scrobbled": "INTEGER NOT NULL DEFAULT 0",
     "loved": "INTEGER NOT NULL DEFAULT 0",
 }
+_ADDED_PREF_COLUMNS = {
+    "metadata_url": "TEXT",
+}
 
 
 class RadioStore:
@@ -73,6 +77,10 @@ class RadioStore:
             for column, declaration in _ADDED_PLAY_COLUMNS.items():
                 if column not in present:
                     db.execute(f"ALTER TABLE radio_plays ADD COLUMN {column} {declaration}")
+            pref_present = {row["name"] for row in db.execute("PRAGMA table_info(radio_station_prefs)").fetchall()}
+            for column, declaration in _ADDED_PREF_COLUMNS.items():
+                if column not in pref_present:
+                    db.execute(f"ALTER TABLE radio_station_prefs ADD COLUMN {column} {declaration}")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -114,9 +122,30 @@ class RadioStore:
 
     def station_prefs(self) -> dict[str, dict[str, Any]]:
         with self._connect() as db:
-            rows = db.execute("SELECT station_id, favourite, tags FROM radio_station_prefs").fetchall()
-        return {row["station_id"]: {"favourite": bool(row["favourite"]), "tags": json.loads(row["tags"])}
-                for row in rows}
+            rows = db.execute(
+                "SELECT station_id, favourite, tags, metadata_url FROM radio_station_prefs").fetchall()
+        return {
+            row["station_id"]: {
+                "favourite": bool(row["favourite"]),
+                "tags": json.loads(row["tags"]),
+                "metadata_url": row["metadata_url"] or None,
+            }
+            for row in rows
+        }
+
+    def get_metadata_url(self, station_id: str) -> str | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT metadata_url FROM radio_station_prefs WHERE station_id = ?", (station_id,)).fetchone()
+        return (row["metadata_url"] or None) if row else None
+
+    def set_metadata_url(self, station_id: str, metadata_url: str | None) -> None:
+        cleaned = (metadata_url or "").strip() or None
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO radio_station_prefs (station_id, metadata_url) VALUES (?, ?) "
+                "ON CONFLICT(station_id) DO UPDATE SET metadata_url = excluded.metadata_url",
+                (station_id, cleaned))
 
     def set_favourite(self, station_id: str, favourite: bool) -> None:
         with self._connect() as db:
