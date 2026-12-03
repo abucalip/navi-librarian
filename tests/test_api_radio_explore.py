@@ -16,7 +16,7 @@ from tests.test_api_radio_routes import Chunks
 
 UID = "962cc6df-0601-11e8-ae97-52543be04c81"
 BASE = "/api/radio/explore/"
-FIXTURES = Path(__file__).resolve().parents[1] / "intelligence/contract-fixtures"
+FIXTURES = Path(__file__).resolve().parent / "fixtures/contract-fixtures/librarian"
 STREAM = "https://radio.example/live"
 
 
@@ -58,7 +58,7 @@ def api(tmp_path, monkeypatch):
 
 def contract(name, body):
     path = FIXTURES / f"radio_explore_{name}.json"
-    assert json.loads(path.read_text()) == body
+    assert json.loads(path.read_text())["response"]["body"] == body
 
 
 def test_directory_and_add_contracts(api):
@@ -77,7 +77,7 @@ def test_directory_and_add_contracts(api):
 def test_preview_redirect(api, monkeypatch, private):
     issued = api.post(BASE + "preview", json=dict(stationuuid=UID)).json()
     url = issued["preview_url"]
-    contract("preview", dict(issued, preview_url=url.replace(url.split("/")[-1], "example-token")))
+    contract("preview", dict(issued, preview_url=url.replace(url.split("/")[-1], "example")))
     hosts = []
     def resolve(host):
         hosts.append(host)
