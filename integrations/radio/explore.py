@@ -15,7 +15,7 @@ ORDERS = dict(trend="clicktrend", votes="votes", clicks="clickcount", bitrate="b
               name="name", random="random")
 
 
-def _tags(value):
+def normalize_tags(value):
     tags = {}
     for part in (value or "").split(","):
         tag = part.strip()[:24].strip()
@@ -33,11 +33,11 @@ def _station(row):
     item = {key: (row.get(key) or "").strip() or None
             for key in ("name", "country", "state", "language")}
     item.update(stationuuid=uid, country_code=row.get("countrycode") or None,
-                tags=_tags(row.get("tags")), codec=codec or None, hls=hls,
+                tags=normalize_tags(row.get("tags")), codec=codec or None, hls=hls,
                 relay_ready=not hls and codec in {"MP3", "AAC", "AAC+", "FLAC"},
                 homepage_url=row.get("homepage") or None,
                 logo_url=f"/api/radio/explore/logo/{uid}",
-                preview_url=f"/api/radio/explore/preview/{uid}")
+                preview_url="/api/radio/explore/preview")
     for key, source in (("bitrate", "bitrate"), ("votes", "votes"),
                         ("click_count", "clickcount"), ("click_trend", "clicktrend")):
         item[key] = int(row.get(source) or 0)
@@ -141,3 +141,10 @@ class Directory:
                     return row
             raise LookupError("Unknown directory station")
         return self._cached("lookup", uid, 1800, 512, load)
+
+    def click(self, uid):
+        """Radio Browser asks clients to count explicit playback attempts."""
+        try:
+            self._get(f"url/{UUID(uid)}")
+        except (httpx.HTTPError, ValueError):
+            pass

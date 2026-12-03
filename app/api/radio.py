@@ -4,7 +4,11 @@ from __future__ import annotations
 import threading
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from typing import Literal
+from uuid import UUID
+from urllib.parse import urljoin
+from pydantic import BaseModel, Field
+from fastapi import BackgroundTasks, Query, APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
@@ -12,6 +16,8 @@ from acquisition import track_service
 from app.api.dependencies import get_librarian
 from discovery.search.query import artwork_url
 from integrations.musicbrainz.recording_album import lookup_recording_album
+from integrations.radio import explore, explore_station, safe_fetch
+from integrations.radio.icy import IcyParser
 from integrations.radio import library_match, logos, relay, scrobble, stations
 from integrations.radio import now as radio_now
 from integrations.radio.listening import ListenTracker
@@ -281,11 +287,16 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
     if station is None:
         raise HTTPException(status_code=404, detail="Unknown radio stream.")
     wants_metadata = request.headers.get("icy-metadata") == "1"
-    client = client_factory(timeout=_UPSTREAM_TIMEOUT, follow_redirects=True, max_redirects=5)
+    public_stream = store.get_setting("explore_stream:" + station["station_id"]) == station["original_url"]
+    client = _public_client() if public_stream else client_factory(
+        timeout=_UPSTREAM_TIMEOUT, follow_redirects=True, max_redirects=5)
     try:
-        upstream = await client.send(
-            client.build_request("GET", station["original_url"], headers=relay.UPSTREAM_REQUEST_HEADERS),
-            stream=True)
+        if public_stream:
+            upstream = await _public_stream(client, station["original_url"])
+        else:
+            upstream = await client.send(
+                client.build_request("GET", station["original_url"], headers=relay.UPSTREAM_REQUEST_HEADERS),
+                stream=True)
     except Exception:
         await client.aclose()
         radio_now.NOW.mark_unreachable(station["station_id"])
@@ -316,3 +327,152 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
             await client.aclose()
 
     return StreamingResponse(body(), media_type=content_type, headers=headers)
+
+
+directory = explore.Directory(httpx.Client(trust_env=False))
+preview_tokens = explore_station.PreviewTokens()
+
+
+def _directory_call(action, *args, **kwargs):
+    try:
+        return action(*args, **kwargs)
+    except LookupError as exc:
+        raise HTTPException(404, "Unknown directory station.") from exc
+    except (httpx.HTTPError, ValueError, RuntimeError) as exc:
+        raise HTTPException(502, "Could not reach Radio Browser.") from exc
+
+
+def _mark_owned(items, owned):
+    for item in items:
+        row = _directory_call(directory.lookup, item["stationuuid"])
+        station = explore_station.match(row, owned)
+        item.update(already_added=bool(station), owned_station_id=station["id"] if station else None)
+
+
+@router.get("/api/radio/explore/hub")
+def explore_hub(librarian=Depends(get_librarian), store=Depends(get_store)):
+    hub = _directory_call(directory.hub)
+    owned = _station_call(lambda: stations.list_stations(librarian.api_call, store))
+    _mark_owned(hub["trending"] + hub["high_bitrate"], owned)
+    return hub
+
+
+@router.get("/api/radio/explore/facets")
+def explore_facets():
+    return _directory_call(directory.facets)
+
+
+@router.get("/api/radio/explore/search")
+def explore_search(q: str = "", tag: str = "", country_code: str = "", language: str = "",
+                   bitrate_min: int = 0, relay_ready: bool = True,
+                   sort: Literal["trend", "votes", "clicks", "bitrate", "name", "random"] = "trend",
+                   limit: int = Query(30, ge=1, le=50), offset: int = Query(0, ge=0),
+                   librarian=Depends(get_librarian), store=Depends(get_store)):
+    if bitrate_min not in (0, 128, 192):
+        raise HTTPException(422, "Unsupported minimum bitrate.")
+    page = _directory_call(directory.search, q=q, tag=tag, country_code=country_code,
+                           language=language, bitrate_min=bitrate_min, relay_ready=relay_ready,
+                           sort=sort, limit=limit, offset=offset)
+    _mark_owned(page["items"], _station_call(lambda: stations.list_stations(librarian.api_call, store)))
+    return page
+
+
+@router.get("/api/radio/explore/logo/{stationuuid}")
+def explore_logo(stationuuid: UUID, librarian=Depends(get_librarian)):
+    data, kind = _directory_call(explore_station.logo, directory, str(stationuuid), librarian.DATA_DIR)
+    return Response(data, media_type=kind, headers={"Cache-Control": LOGO_CACHE_CONTROL})
+
+
+class PreviewRequest(BaseModel):
+    stationuuid: UUID
+
+
+class AddRequest(PreviewRequest):
+    enable_relay: bool = True
+    auto_tag: bool = True
+    tags: list[str] = Field(default_factory=list)
+
+
+def _checked_station(uid):
+    row = _directory_call(directory.lookup, str(uid))
+    try:
+        safe_fetch.check_url(explore_station.stream_url(row))
+    except (ValueError, safe_fetch.FetchFailed) as exc:
+        raise HTTPException(400, "Station has no usable public stream address.") from exc
+    return row
+
+
+@router.post("/api/radio/explore/preview")
+def explore_preview(payload: PreviewRequest, background: BackgroundTasks):
+    row = _checked_station(payload.stationuuid)
+    uid = str(payload.stationuuid)
+    token = preview_tokens.issue(uid, explore_station.stream_url(row))
+    background.add_task(directory.click, uid)
+    return dict(preview_url=f"/radio/preview/{token}", stationuuid=uid)
+
+
+@router.post("/api/radio/explore/add")
+def explore_add(payload: AddRequest, librarian=Depends(get_librarian), store=Depends(get_store)):
+    row = _checked_station(payload.stationuuid)
+    auto = explore.normalize_tags(row.get("tags")) if payload.auto_tag else []
+    tags = _station_call(lambda: stations.clean_tags(auto + payload.tags))
+    with _STATION_WRITE_LOCK:
+        return _station_call(lambda: explore_station.add(librarian.api_call, store, row, tags, payload.enable_relay))
+
+
+async def _public_stream(client, url):
+    for _ in range(safe_fetch.MAX_REDIRECTS + 1):
+        target = httpx.URL(url)
+        address = await run_in_threadpool(safe_fetch.check_url, str(target))
+        request = httpx.Request("GET", target.copy_with(host=address),
+                                headers={**relay.UPSTREAM_REQUEST_HEADERS,
+                                         "Host": target.netloc.decode("ascii")},
+                                extensions={"sni_hostname": target.raw_host.decode("ascii")})
+        upstream = await client.send(request, stream=True)
+        if upstream.status_code not in safe_fetch.REDIRECT_STATUSES:
+            return upstream
+        await upstream.aclose()
+        url = urljoin(url, upstream.headers["location"])
+    raise ValueError("Too many redirects")
+
+
+def _public_client():
+    return client_factory(timeout=_UPSTREAM_TIMEOUT, follow_redirects=False, trust_env=False,
+                          limits=httpx.Limits(max_keepalive_connections=0))
+
+
+@router.get("/radio/preview/{token}")
+async def play_preview(token: str):
+    url = preview_tokens.resolve(token)
+    if url is None:
+        raise HTTPException(404, "Unknown or expired preview.")
+    client = _public_client()
+    try:
+        upstream = await _public_stream(client, url)
+        kind = upstream.headers.get("content-type", "")
+        if upstream.status_code != 200 or not relay.stream_is_audio(kind):
+            await upstream.aclose()
+            raise ValueError("Invalid stream")
+    except (KeyError, ValueError, httpx.HTTPError, safe_fetch.FetchFailed) as exc:
+        await client.aclose()
+        raise HTTPException(502, "Could not connect to this stream.") from exc
+
+    interval = relay.metaint_of(upstream.headers)
+
+    async def audio():
+        parser = IcyParser(interval) if interval else None
+        try:
+            async for chunk in upstream.aiter_raw():
+                if parser is None:
+                    yield chunk
+                else:
+                    for event, data in parser.feed(chunk):
+                        if event == "audio":
+                            yield data
+        finally:
+            await upstream.aclose()
+            await client.aclose()
+
+    return StreamingResponse(audio(), media_type=kind, headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "X-Discair-Icy-Metaint": str(int(bool(interval)))})

@@ -38,7 +38,7 @@ def resolve_host(host: str) -> list[str]:
     return [info[4][0] for info in socket.getaddrinfo(host, None)]
 
 
-def check_url(url: str) -> None:
+def check_url(url: str) -> str:
     parts = urlsplit(url or "")
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise UnsafeURL("only public http(s) addresses are fetched")
@@ -56,6 +56,7 @@ def check_url(url: str) -> None:
             ip = ip.ipv4_mapped
         if not ip.is_global:
             raise UnsafeURL("the address points at a private or local network")
+    return addresses[0]
 
 
 def fetch(url: str, *, accept: tuple[str, ...], max_bytes: int, client: httpx.Client | None = None,
