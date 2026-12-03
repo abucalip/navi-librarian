@@ -1,8 +1,7 @@
 """The ``top_songs`` section of the artist page (contract section 14.3).
 
 ListenBrainz top recordings for the artist's MBID come first; Deezer top tracks answer when
-ListenBrainz has none or no MBID is known. One list never mixes the two scales. The fetched
-records are cached; the ``owned`` flag is computed on every read against the current index.
+ListenBrainz has none or no MBID is known. Missing Essentials can supplement these results.
 """
 
 from __future__ import annotations
@@ -16,6 +15,50 @@ from discovery.search.normalize import normalize_key
 from discovery.search.providers import DEEZER, LISTENBRAINZ, ProviderError
 
 TOP_SONGS_LIMIT = 10
+
+
+def with_missing_essentials(top: dict[str, Any], missing: dict[str, Any]) -> dict[str, Any]:
+    """Keep the top-song order and add verified missing recordings in provider order."""
+    if not missing["available"] or not missing["items"]:
+        return top
+
+    items = list(top["items"])
+    titles = {normalize_key(item["name"]): i for i, item in enumerate(items)}
+    recordings = {item["recording_mbid"]: i for i, item in enumerate(items) if item.get("recording_mbid")}
+    for track in missing["items"]:
+        title_key = normalize_key(track["title"])
+        recording = track["recording_mbid"]
+        matches = [i for i in (recordings.get(recording), titles.get(title_key)) if i is not None]
+        if any(items[i]["owned"] for i in matches):
+            continue
+        if matches:
+            position = matches[0]
+            existing = items[position]
+            items[position] = {
+                **existing,
+                "album": track["album"] or existing["album"],
+                "artist": track["artist"],
+                "download_eligible": track["download_eligible"],
+            }
+            continue
+
+        titles[title_key] = len(items)
+        if recording:
+            recordings[recording] = len(items)
+        items.append({
+            "rank": len(items) + 1,
+            "name": track["title"],
+            "album": track["album"],
+            "artist": track["artist"],
+            "listen_count": track["listen_count"],
+            "source": track["source"],
+            "recording_mbid": recording,
+            "owned": False,
+            "download_eligible": track["download_eligible"],
+        })
+    if top["reason"] == "source_disabled":
+        return {**missing, "section": "top_songs", "items": items}
+    return {**top, "available": True, "items": items}
 
 
 def _dedupe(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
