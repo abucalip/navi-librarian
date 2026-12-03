@@ -175,6 +175,8 @@ The owner reports the server and Android parts deployed and working (2026-11-13)
 - **Reconnect (same rule as Android, section 4):** after a drop, an error status, or 20 s without sound, retry after 2, 5, 10, 20 and 30 s; sound resets the count; after the fifth failure the state is "Station unreachable" with Retry. Nothing is tried after the owner pressed stop. While the Mac sleeps nothing is tried; on wake, one fresh round if a station was playing.
 - **Sleep timer (same rule as Android):** Off, 15, 30, 45, 60 or 90 minutes. On expiry a station stops and a library song pauses. Cancelled when playback stops.
 
+- **Explore auditioning (idea 9, implemented in ER-6):** macOS plays the short-lived Librarian preview URL through `LiveOutput` and shows a **PREVIEW** bar with **Add to My Stations** and **Stop Preview**. Auditions preserve the library queue and skip live title polling, Heard history, scrobbling, and Download. Starting a library song or an owned station ends the audition. A failed audition shows “Could not connect to this stream.”
+
 ### 5.5 States and words
 
 The Download button follows the Android rules in `model/Radio.kt` (`RadioDownload`). Owned wins over everything.
