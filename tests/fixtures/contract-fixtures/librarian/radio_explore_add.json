@@ -17,6 +17,7 @@
         "name": "Example FM",
         "proxied": false,
         "homepage_url": null,
+        "metadata_url": null,
         "logo_url": "/api/radio/stations/17/logo",
         "favourite": false,
         "tags": [

@@ -35,17 +35,32 @@ class ListenTracker:
         # listen). It may be told the same id again after a reconnect; the caller must be idempotent.
         self.on_logged = on_logged
         self._raw: str | None = None
+        self._source: str | None = "icy" if has_metadata else None
+        self._cover_url: str | None = None
         self._since = 0.0
         self._play_id: int | None = None
         self._logged_seconds = 0
         self._published_at = float("-inf")
         self._publish()
 
-    def set_title(self, raw: str | None) -> None:
+    def set_title(
+        self,
+        raw: str | None,
+        *,
+        source: str | None = None,
+        cover_url: str | None = None,
+    ) -> None:
         raw = (raw or "").strip()
+        if source is not None:
+            self._source = source
+            self.has_metadata = True
         if raw == (self._raw or ""):
+            if cover_url != self._cover_url:
+                self._cover_url = cover_url
+                self._publish()
             return
         self._finish()
+        self._cover_url = cover_url
         if raw and raw.casefold() != self.station_name.casefold():
             self._raw, self._since = raw, self.clock()
         self._publish()
@@ -97,6 +112,10 @@ class ListenTracker:
         if self.holder is None:
             return
         self.holder.publish(self.station_id, self, {
-            "has_metadata": self.has_metadata, "raw": self._raw, "play_id": self._play_id,
+            "has_metadata": self.has_metadata,
+            "raw": self._raw,
+            "play_id": self._play_id,
+            "source": self._source,
+            "cover_url": self._cover_url,
         })
         self._published_at = self.holder.clock()

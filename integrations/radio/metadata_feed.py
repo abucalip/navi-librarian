@@ -643,6 +643,17 @@ class MetadataFeedPoller:
                 return False
             return (self.clock() - state.last_active) <= self.active_window
 
+    def is_due(self, station_id: str, spec: FeedSpec) -> bool:
+        """True when ``station_id`` is active and ready for a network poll."""
+        now = self.clock()
+        with self._lock:
+            state = self._states.get(station_id)
+            if state is None or state.last_active <= 0.0 or (now - state.last_active) > self.active_window:
+                return False
+            if state.probe_failed and spec.kind == "icecast_shoutcast" and spec.source == "auto":
+                return False
+            return now >= state.next_poll_at
+
     def cached(self, station_id: str) -> LiveTrack | None:
         with self._lock:
             state = self._states.get(station_id)

@@ -22,23 +22,37 @@ def metaint_of(headers) -> int:
         return 0
 
 
-async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracker):
+async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracker, external_poll=None):
     """Yield the bytes for the client; report every title that passes to ``tracker``.
 
     A client that asked for metadata gets the stream untouched. One that did not gets the
     audio only, since it would play the metadata blocks as noise.
     """
     parser = IcyParser(metaint) if metaint else None
+    saw_icy_title = False
     try:
         async for chunk in upstream.aiter_raw():
             if parser is None:
+                if external_poll is not None:
+                    track = await external_poll()
+                    if track is not None:
+                        tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
                 tracker.tick()
                 yield chunk
                 continue
             events = parser.feed(chunk)
             for kind, data in events:
                 if kind == "meta":
-                    tracker.set_title(stream_title(data))
+                    title = stream_title(data)
+                    if title:
+                        saw_icy_title = True
+                        tracker.set_title(title, source="icy", cover_url=None)
+                    else:
+                        tracker.set_title(title)
+            if not saw_icy_title and external_poll is not None:
+                track = await external_poll()
+                if track is not None:
+                    tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
             tracker.tick()
             if client_wants_metadata:
                 yield chunk

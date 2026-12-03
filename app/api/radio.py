@@ -16,7 +16,7 @@ from acquisition import track_service
 from app.api.dependencies import get_librarian
 from discovery.search.query import artwork_url
 from integrations.musicbrainz.recording_album import lookup_recording_album
-from integrations.radio import explore, explore_station, safe_fetch
+from integrations.radio import explore, explore_station, metadata_feed, safe_fetch
 from integrations.radio.icy import IcyParser
 from integrations.radio import library_match, logos, relay, scrobble, stations
 from integrations.radio import now as radio_now
@@ -31,6 +31,7 @@ _STATION_WRITE_LOCK = threading.Lock()
 _UPSTREAM_TIMEOUT = httpx.Timeout(10.0, read=30.0)
 # Replaced in tests so the relay can be exercised without a network.
 client_factory = httpx.AsyncClient
+FEED_POLLER = metadata_feed.MetadataFeedPoller()
 
 
 def get_store(librarian=Depends(get_librarian)) -> RadioStore:
@@ -57,10 +58,14 @@ def radio_stations(librarian=Depends(get_librarian), store=Depends(get_store)):
 
 @router.put("/api/radio/stations/{station_id}")
 def radio_update_station(station_id: str, payload: dict, librarian=Depends(get_librarian), store=Depends(get_store)):
+    metadata_kwarg = {"metadata_url": payload.get("metadata_url")} if "metadata_url" in payload else {}
     with _STATION_WRITE_LOCK:
-        return _station_call(lambda: stations.update_station(
+        result = _station_call(lambda: stations.update_station(
             librarian.api_call, store, station_id, payload.get("name"), payload.get("stream_url"),
-            payload.get("homepage_url", "")))
+            payload.get("homepage_url", ""), **metadata_kwarg))
+    FEED_POLLER.clear(station_id)
+    radio_now.LIVE_COVERS.clear(station_id)
+    return result
 
 
 @router.delete("/api/radio/stations/{station_id}")
@@ -172,17 +177,44 @@ def _library_lookup(librarian, station_id: str):
     return lookup
 
 
+def _resolve_feed_spec(store, station_id: str, stream_url: str) -> metadata_feed.FeedSpec | None:
+    custom_url = store.get_metadata_url(station_id)
+    if custom_url:
+        try:
+            return metadata_feed.resolve_custom_metadata_url(custom_url)
+        except (safe_fetch.UnsafeURL, safe_fetch.FetchFailed):
+            return None
+    return metadata_feed.detect_from_stream_url(stream_url)
+
+
 def _now_for(librarian, store, station_id: str) -> dict:
     local = store.get_station(station_id)
+    snapshot = radio_now.NOW.live(station_id)
+    if snapshot is not None:
+        FEED_POLLER.touch(station_id)
     return radio_now.view(
-        radio_now.NOW.live(station_id), _library_lookup(librarian, station_id),
-        proxied=bool(local and local["enabled"]), unreachable=radio_now.NOW.unreachable(station_id))
+        snapshot, _library_lookup(librarian, station_id),
+        proxied=bool(local and local["enabled"]), unreachable=radio_now.NOW.unreachable(station_id),
+        station_id=station_id)
 
 
 @router.get("/api/radio/stations/{station_id}/now")
 def radio_station_now(station_id: str, librarian=Depends(get_librarian), store=Depends(get_store)):
     """The song a station is playing right now, from the relay's in-memory holder (no upstream call)."""
     return _now_for(librarian, store, station_id)
+
+
+@router.get("/api/radio/stations/{station_id}/now-cover")
+def radio_station_now_cover(station_id: str, v: str | None = None):
+    """Proxy the current live track's cover art through safe_fetch with a bounded in-memory LRU."""
+    try:
+        image = radio_now.LIVE_COVERS.get(station_id, v)
+    except (safe_fetch.UnsafeURL, safe_fetch.FetchFailed):
+        raise HTTPException(status_code=404, detail="No live track cover available.")
+    if image is None:
+        raise HTTPException(status_code=404, detail="No live track cover available.")
+    body, media_type = image
+    return Response(body, media_type=media_type, headers={"Cache-Control": LOGO_CACHE_CONTROL})
 
 
 @router.get("/api/radio/now")
@@ -317,10 +349,22 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
     tracker = ListenTracker(store, station["station_id"], station["name"],
                             holder=radio_now.NOW, has_metadata=bool(metaint),
                             on_logged=lambda play_id: _scrobble_in_background(store, play_id))
+    feed_spec = _resolve_feed_spec(store, station["station_id"], station["original_url"])
+
+    async def poll_external():
+        if feed_spec is None:
+            return None
+        FEED_POLLER.touch(station["station_id"])
+        if not FEED_POLLER.is_due(station["station_id"], feed_spec):
+            return FEED_POLLER.cached(station["station_id"])
+        return await run_in_threadpool(FEED_POLLER.poll_if_due, station["station_id"], feed_spec)
 
     async def body():
         try:
-            async for chunk in relay.relay_body(upstream, metaint, wants_metadata, tracker):
+            async for chunk in relay.relay_body(
+                upstream, metaint, wants_metadata, tracker,
+                external_poll=poll_external if feed_spec is not None else None,
+            ):
                 yield chunk
         finally:
             await upstream.aclose()
