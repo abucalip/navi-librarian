@@ -17,6 +17,7 @@ from discovery.search.artist_sections import ArtistNetwork
 from discovery.search.index import STATE_FRESH, IndexView, build_owned_data
 from discovery.search.limiter import SourceLimiter
 from discovery.search.network import artist_network
+from discovery.search.top_songs import with_missing_essentials
 from integrations.listenbrainz.artist_radio import top_recordings
 
 
@@ -290,9 +291,17 @@ class MissingEssentialsSectionTests(unittest.TestCase):
             def artist_tags(self, *a, **k):
                 return []
 
+        class StubListenBrainz:
+            def top_recordings(self, *args, **kwargs):
+                return [
+                    {"name": "Glory Box", "album": "Dummy", "listen_count": 900, "recording_mbid": mbid(1)},
+                    {"name": "Roads", "album": None, "listen_count": 800, "recording_mbid": mbid(2)},
+                ]
+
         store = Store()
         net = ArtistNetwork(
             musicbrainz=StubMB(),
+            listenbrainz=StubListenBrainz(),
             popularity=lambda mbids, can_cache: {},
             bio=lambda name: None,
             cache_read=store.read,
@@ -312,11 +321,28 @@ class MissingEssentialsSectionTests(unittest.TestCase):
             ("Roads", True),
             ("It Could Be Sweet", False),
         ])
+        top = sections["top_songs"]["items"]
+        self.assertEqual([(i["rank"], i["name"], i["owned"]) for i in top], [
+            (1, "Glory Box", True), (2, "Roads", False), (3, "It Could Be Sweet", False),
+        ])
+        self.assertEqual((top[1]["album"], top[1]["artist"], top[1]["download_eligible"]), ("Dummy", "Portishead", True))
+        self.assertFalse(top[2]["download_eligible"])
 
         streamed_page = artist_page(view, "portishead", "ar1", network=net, defer_network=True)
-        emitted = {sec["section"]: sec for sec in drain_deferred(streamed_page, view)}
+        events = list(drain_deferred(streamed_page, view))
+        emitted = {sec["section"]: sec for sec in events}
         self.assertIn("missing_essentials", emitted)
         self.assertEqual([i["title"] for i in emitted["missing_essentials"]["items"]], ["Roads", "It Could Be Sweet"])
+        self.assertEqual([sec["items"] for sec in events if sec["section"] == "top_songs"], [top])
+
+    def test_missing_essentials_can_supply_top_tracks_when_the_legacy_source_is_disabled(self):
+        legacy = {"section": "top_songs", "available": False, "reason": "source_disabled", "items": []}
+        items = select_missing_essentials([lb_row(2, "Roads")], owned_library(), artist_name="Portishead")
+        missing = {"section": "missing_essentials", "available": True, "complete": True, "reason": None, "items": items}
+        top = with_missing_essentials(legacy, missing)
+        self.assertTrue(top["available"] and top["complete"])
+        self.assertEqual([(i["name"], i["rank"]) for i in top["items"]], [("Roads", 1)])
+        self.assertEqual(with_missing_essentials(legacy, {**missing, "available": False}), legacy)
 
 
 if __name__ == "__main__":

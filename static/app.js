@@ -6623,7 +6623,7 @@ function buildListeningRoomTopSong(item, albums) {
     const open = buildLibraryLink('', album ? albumTarget(album) : namedAlbumTarget(item.artist, item.album), 'lr-artist-song-title');
     open.append(art, copy);
     row.append(open);
-    if (!item.owned) row.append(wrapInActionGroup(createTrackGetButton({
+    if (!item.owned && item.download_eligible !== false && item.artist) row.append(wrapInActionGroup(createTrackGetButton({
       artist: item.artist, album: item.album, title: item.name,
     }), 'Actions for ' + item.name));
   } else {
@@ -6649,7 +6649,7 @@ function buildTopSongRow(item) {
   }
   // A song the library lacks gets its own Get when the source named its album, which is where it is filed.
   row.append(item.owned ? buildOwnedCheck()
-    : item.album && item.artist
+    : item.download_eligible !== false && item.album && item.artist
       ? wrapInActionGroup(createTrackGetButton({artist: item.artist, album: item.album, title: item.name}), 'Actions for ' + item.name)
     : document.createElement('span'));
   return row;
@@ -6658,7 +6658,7 @@ function buildTopSongRow(item) {
 function paintTopSongs(ctx) {
   const items = ctx.topSongs || [];
   const build = isListeningRoom() ? item => buildListeningRoomTopSong(item, ctx.ownedAlbums) : buildTopSongRow;
-  fillRows($('artistTopSongs'), items.map(song => ({...song, artist: ctx.name})), build,
+  fillRows($('artistTopSongs'), items.map(song => ({...song, artist: song.artist || ctx.name})), build,
     ctx.showAllSongs ? Infinity : TOP_SONGS_SHOWN);
   const allButton = $('artistTopSongsAll');
   allButton.hidden = ctx.showAllSongs || items.length <= TOP_SONGS_SHOWN;

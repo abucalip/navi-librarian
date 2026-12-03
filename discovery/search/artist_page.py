@@ -17,6 +17,7 @@ from discovery.search.artist_sections import ArtistNetwork, iter_network_section
 from discovery.search.artist_facts import ActiveYearsReader, active_years
 from discovery.search.index import IndexView
 from discovery.search.query import find_artist, owned_albums
+from discovery.search.top_songs import with_missing_essentials
 
 SECTION_ORDER = (
     "artist", "owned_albums", "bio", "tags", "top_songs",
@@ -166,6 +167,9 @@ def _attach(page: ArtistPage, view: IndexView, network_part: Any) -> ArtistPage:
     """Add the network sections now, or keep the generator for the stream to drain."""
     if isinstance(network_part, dict):
         page.sections.update(network_part)
+        page.sections["top_songs"] = with_missing_essentials(
+            page.sections["top_songs"], page.sections["missing_essentials"],
+        )
         return _finish(page, view)
     page.deferred = network_part
     return page
@@ -180,8 +184,14 @@ def _build(page: ArtistPage, view: IndexView, parts: tuple[dict[str, dict[str, A
 def drain_deferred(page: ArtistPage, view: IndexView) -> Iterator[dict[str, Any]]:
     """Yield the deferred network sections as they finish, then complete the page (``partial``)."""
     for section in page.deferred or ():
-        page.sections[section["section"]] = section
-        yield section
+        name = section["section"]
+        page.sections[name] = section
+        if name != "top_songs":
+            yield section
+        if name in ("top_songs", "missing_essentials") and {"top_songs", "missing_essentials"} <= page.sections.keys():
+            top = with_missing_essentials(page.sections["top_songs"], page.sections["missing_essentials"])
+            page.sections["top_songs"] = top
+            yield top
     page.deferred = None
     _finish(page, view)
 
