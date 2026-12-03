@@ -85,7 +85,7 @@ class ViewTests(unittest.TestCase):
         lookup.assert_called_once_with("Pink Floyd - Time", "Pink Floyd", "Time")
         self.assertEqual(result, {"state": "ok", "raw_title": "Pink Floyd - Time", "artist": "Pink Floyd",
                                   "title": "Time", "play_id": 9, "in_library": True,
-                                  "cover_url": "/api/owned/artwork/al-1"})
+                                  "cover_url": "/api/owned/artwork/al-1", "metadata_source": None})
 
     def test_song_with_no_library_answer_is_not_in_library_and_has_no_cover(self):
         result = view(self.snapshot("Pink Floyd - Time"), lambda raw, a, t: None)

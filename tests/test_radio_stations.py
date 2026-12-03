@@ -246,7 +246,7 @@ class StationListFieldTests(unittest.TestCase):
         self.assertEqual(row, {
             "id": "1", "name": "Zeta Radio", "proxied": False,
             "stream_url": "http://zeta.example/live", "playable_url": "http://zeta.example/live",
-            "homepage_url": None, "logo_url": "/api/radio/stations/1/logo",
+            "homepage_url": None, "metadata_url": None, "logo_url": "/api/radio/stations/1/logo",
             "favourite": False, "tags": [], "last_played_at": None,
         })
 
