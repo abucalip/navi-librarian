@@ -1,0 +1,395 @@
+"""Focused unit tests for integrations.radio.metadata_feed (RM-1)."""
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from integrations.radio import metadata_feed, safe_fetch
+
+
+class _FakeClock:
+    def __init__(self, now: float = 1000.0):
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def _public_dns(monkeypatch):
+    def fake_resolve(host: str) -> list[str]:
+        if host in ("127.0.0.1", "localhost"):
+            return ["127.0.0.1"]
+        if host == "169.254.169.254":
+            return ["169.254.169.254"]
+        if host == "10.0.0.5":
+            return ["10.0.0.5"]
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(safe_fetch, "resolve_host", fake_resolve)
+
+
+def test_detect_from_stream_url_broadcasters():
+    fip = metadata_feed.detect_from_stream_url("https://icecast.radiofrance.fr/fip-midfi.mp3")
+    assert fip == metadata_feed.FeedSpec(
+        kind="radio_france",
+        url="https://api.radiofrance.fr/livemeta/live/7/webrf_fip_player",
+        source="auto",
+        channel="7",
+    )
+
+    fip_rock = metadata_feed.detect_from_stream_url("https://stream.radiofrance.fr/fiprock/fiprock_hifi.m3u8")
+    assert fip_rock is not None
+    assert fip_rock.kind == "radio_france"
+    assert fip_rock.channel == "64"
+
+    rp_main = metadata_feed.detect_from_stream_url("https://stream.radioparadise.com/aac-320")
+    assert rp_main is not None
+    assert rp_main.kind == "radio_paradise"
+    assert rp_main.url == "https://api.radioparadise.com/api/now_playing?chan=0"
+
+    rp_mellow = metadata_feed.detect_from_stream_url("https://stream.radioparadise.com/mellow-flacm")
+    assert rp_mellow is not None
+    assert rp_mellow.url == "https://api.radioparadise.com/api/now_playing?chan=1"
+
+    kexp = metadata_feed.detect_from_stream_url("https://kexp-mp3-128.streamguys1.com/kexp128.mp3")
+    assert kexp is not None
+    assert kexp.kind == "kexp"
+    assert kexp.url == "https://api.kexp.org/v2/plays/?limit=1"
+
+    soma = metadata_feed.detect_from_stream_url("https://ice1.somafm.com/groovesalad-128-mp3")
+    assert soma is not None
+    assert soma.kind == "somafm"
+    assert soma.url == "https://somafm.com/songs/groovesalad.json"
+
+    nts1 = metadata_feed.detect_from_stream_url("https://stream-relay-geo.ntslive.net/stream")
+    nts2 = metadata_feed.detect_from_stream_url("https://stream-relay-geo.ntslive.net/stream2")
+    assert nts1 is not None and nts1.kind == "nts" and nts1.channel == "0"
+    assert nts2 is not None and nts2.kind == "nts" and nts2.channel == "1"
+
+    generic = metadata_feed.detect_from_stream_url("https://radio.example.org:8000/live.mp3")
+    assert generic == metadata_feed.FeedSpec(
+        kind="icecast_shoutcast",
+        url="https://radio.example.org:8000/status-json.xsl",
+        source="auto",
+        channel="/live.mp3",
+        fallback_urls=("https://radio.example.org:8000/stats?json=1",),
+    )
+
+    assert metadata_feed.detect_from_stream_url("ftp://radio.example.org/stream") is None
+
+
+def test_resolve_custom_metadata_url_and_ssrf_refusal():
+    rf = metadata_feed.resolve_custom_metadata_url("https://www.radiofrance.fr/fip/radio-monde")
+    assert rf == metadata_feed.FeedSpec(
+        kind="radio_france",
+        url="https://api.radiofrance.fr/livemeta/live/69/webrf_fip_player",
+        source="custom",
+        channel="69",
+    )
+
+    ice = metadata_feed.resolve_custom_metadata_url("https://radio.example.org/status-json.xsl")
+    assert ice.kind == "icecast_shoutcast"
+    assert ice.source == "custom"
+
+    rss = metadata_feed.resolve_custom_metadata_url("https://radio.example.org/now.xml")
+    assert rss.kind == "rss_atom"
+    assert rss.source == "custom"
+
+    with pytest.raises(safe_fetch.UnsafeURL):
+        metadata_feed.resolve_custom_metadata_url("http://127.0.0.1/status-json.xsl")
+    with pytest.raises(safe_fetch.UnsafeURL):
+        metadata_feed.resolve_custom_metadata_url("http://10.0.0.5/feed.xml")
+    with pytest.raises(safe_fetch.UnsafeURL):
+        metadata_feed.resolve_custom_metadata_url("http://user:pass@radio.example.org/feed.xml")
+
+
+def test_parsers_for_all_broadcasters():
+    wall = _FakeClock(1700000000.0)
+    rf_payload = json.dumps({
+        "now": {
+            "firstLine": {"title": "Teardrop"},
+            "secondLine": {"title": "Massive Attack"},
+            "startTime": 1699999900,
+            "endTime": 1700000035,
+            "cover": "12345678-1234-1234-1234-1234567890ab",
+        }
+    }).encode()
+    rf_track = metadata_feed.parse_radio_france(rf_payload, wall_clock=wall)
+    assert rf_track == metadata_feed.LiveTrack(
+        artist="Massive Attack",
+        title="Teardrop",
+        cover_url="https://www.radiofrance.fr/s3/cruiser-production/12345678-1234-1234-1234-1234567890ab",
+        next_refresh_seconds=35.0,
+        source="auto",
+    )
+    assert rf_track.raw_title == "Massive Attack - Teardrop"
+
+    rp_payload = json.dumps({
+        "artist": "Radiohead",
+        "title": "Reckoner",
+        "album": "In Rainbows",
+        "time": 42,
+        "cover": "https://img.radioparadise.com/covers/l/1234.jpg",
+    }).encode()
+    assert metadata_feed.parse_radio_paradise(rp_payload) == metadata_feed.LiveTrack(
+        artist="Radiohead",
+        title="Reckoner",
+        album="In Rainbows",
+        cover_url="https://img.radioparadise.com/covers/l/1234.jpg",
+        next_refresh_seconds=42.0,
+        source="auto",
+    )
+
+    kexp_track = json.dumps({
+        "results": [{
+            "play_type": "trackplay",
+            "artist": "Khruangbin",
+            "song": "Time (You and I)",
+            "album": "Mordechai",
+            "image_uri": "https://kexp.org/cover.jpg",
+        }]
+    }).encode()
+    assert metadata_feed.parse_kexp(kexp_track) == metadata_feed.LiveTrack(
+        artist="Khruangbin",
+        title="Time (You and I)",
+        album="Mordechai",
+        cover_url="https://kexp.org/cover.jpg",
+        source="auto",
+    )
+    kexp_airbreak = json.dumps({"results": [{"play_type": "airbreak"}]}).encode()
+    assert metadata_feed.parse_kexp(kexp_airbreak) is None
+
+    soma_payload = json.dumps({
+        "songs": [{"artist": "Boards of Canada", "title": "Roygbiv", "album": "Music Has the Right to Children"}]
+    }).encode()
+    assert metadata_feed.parse_somafm(soma_payload) == metadata_feed.LiveTrack(
+        artist="Boards of Canada",
+        title="Roygbiv",
+        album="Music Has the Right to Children",
+        cover_url=None,
+        source="auto",
+    )
+
+    nts_payload = json.dumps({
+        "results": [
+            {"now": {"broadcast_title": "Floating Points - Morning Show", "media": {"picture_large": "https://nts.live/1.jpg"}}},
+            {"now": {"broadcast_title": "Channel 2 Live", "embeds": {"details": {"media": {"picture_large": "https://nts.live/2.jpg"}}}}},
+        ]
+    }).encode()
+    assert metadata_feed.parse_nts(nts_payload, channel="0") == metadata_feed.LiveTrack(
+        artist="Floating Points",
+        title="Morning Show",
+        cover_url="https://nts.live/1.jpg",
+        source="auto",
+    )
+    assert metadata_feed.parse_nts(nts_payload, channel="1") == metadata_feed.LiveTrack(
+        artist=None,
+        title="Channel 2 Live",
+        cover_url="https://nts.live/2.jpg",
+        source="auto",
+    )
+
+    icecast_payload = json.dumps({
+        "icestats": {
+            "source": [
+                {"listenurl": "http://radio.example.org:8000/other.mp3", "title": "Other - Song"},
+                {"listenurl": "http://radio.example.org:8000/live.mp3", "title": "Portishead - Roads"},
+            ]
+        }
+    }).encode()
+    assert metadata_feed.parse_icecast_shoutcast(icecast_payload, mount="/live.mp3") == metadata_feed.LiveTrack(
+        artist="Portishead",
+        title="Roads",
+        cover_url=None,
+        source="auto",
+    )
+
+    shoutcast_payload = json.dumps({"songtitle": "Air - La Femme d'Argent"}).encode()
+    assert metadata_feed.parse_icecast_shoutcast(shoutcast_payload) == metadata_feed.LiveTrack(
+        artist="Air",
+        title="La Femme d'Argent",
+        cover_url=None,
+        source="auto",
+    )
+
+
+def test_parse_rss_and_atom_and_reject_unsafe_xml():
+    rss = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+      <channel>
+        <item>
+          <title>Bonobo - Kerala</title>
+          <media:thumbnail url="https://cdn.example.org/kerala.jpg" />
+        </item>
+      </channel>
+    </rss>"""
+    assert metadata_feed.parse_rss_atom(rss) == metadata_feed.LiveTrack(
+        artist="Bonobo",
+        title="Kerala",
+        cover_url="https://cdn.example.org/kerala.jpg",
+        source="custom",
+    )
+
+    atom = b"""<?xml version="1.0" encoding="UTF-8"?>
+    <feed xmlns="http://www.w3.org/2005/Atom" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+      <entry>
+        <title>Four Tet - Lush</title>
+        <itunes:image href="https://cdn.example.org/lush.jpg" />
+      </entry>
+    </feed>"""
+    assert metadata_feed.parse_rss_atom(atom) == metadata_feed.LiveTrack(
+        artist="Four Tet",
+        title="Lush",
+        cover_url="https://cdn.example.org/lush.jpg",
+        source="custom",
+    )
+
+    xxe = b"""<?xml version="1.0"?>
+    <!DOCTYPE foo [ <!ENTITY xxe SYSTEM "file:///etc/passwd"> ]>
+    <rss><channel><item><title>&xxe;</title></item></channel></rss>"""
+    with pytest.raises(ValueError, match="DOCTYPE or ENTITY"):
+        metadata_feed.parse_rss_atom(xxe)
+
+
+def test_fetch_feed_checks_redirects_and_size_cap():
+    def redirect_to_private(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "radio.example.org":
+            return httpx.Response(302, headers={"Location": "http://169.254.169.254/latest/meta-data/"})
+        return httpx.Response(200, content=b"{}")
+
+    with httpx.Client(transport=httpx.MockTransport(redirect_to_private)) as client:
+        with pytest.raises(safe_fetch.UnsafeURL):
+            metadata_feed.fetch_feed("https://radio.example.org/feed.json", client=client)
+
+    oversized = b"x" * (safe_fetch.PAGE_MAX_BYTES + 1)
+
+    def too_big(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=oversized)
+
+    with httpx.Client(transport=httpx.MockTransport(too_big)) as client:
+        with pytest.raises(safe_fetch.FetchFailed, match="too large"):
+            metadata_feed.fetch_feed("https://radio.example.org/feed.json", client=client)
+
+
+def test_poller_active_only_smart_intervals_304_and_backoff():
+    mono = _FakeClock(100.0)
+    wall = _FakeClock(1700000000.0)
+    calls: list[dict[str, str]] = []
+    mode = {"step": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(dict(request.headers))
+        step = mode["step"]
+        if step == 0:
+            body = json.dumps({
+                "artist": "Daft Punk",
+                "title": "Voyager",
+                "time": 25,
+            }).encode()
+            return httpx.Response(200, content=body, headers={"ETag": '"v1"'})
+        if step == 1:
+            assert request.headers.get("if-none-match") == '"v1"'
+            return httpx.Response(304, headers={"ETag": '"v1"'})
+        return httpx.Response(503)
+
+    spec = metadata_feed.FeedSpec(
+        kind="radio_paradise",
+        url="https://api.radioparadise.com/api/now_playing?chan=0",
+        source="auto",
+    )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, wall_clock=wall, client=client)
+
+        # Idle station: never fetched
+        assert poller.poll_if_due("st-1", spec) is None
+        assert len(calls) == 0
+
+        # Active station: fetched immediately, next poll at time(25) + 2 = 27s
+        poller.touch("st-1")
+        track = poller.poll_if_due("st-1", spec)
+        assert track is not None and track.title == "Voyager"
+        assert len(calls) == 1
+
+        # Before 27s: no new fetch
+        mono.advance(20.0)
+        poller.touch("st-1")
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 1
+
+        # At 27s: conditional 304 preserves cached track and schedules +20s
+        mono.advance(7.0)
+        mode["step"] = 1
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 2
+
+        # Errors apply exponential backoff: 30s -> 60s
+        mono.advance(20.0)
+        poller.touch("st-1")
+        mode["step"] = 2
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 3
+
+        mono.advance(29.0)
+        poller.touch("st-1")
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 3
+
+        mono.advance(1.0)
+        poller.touch("st-1")
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 4
+
+        # After 30s inactivity: stops polling even when backoff expires
+        mono.advance(65.0)
+        assert poller.is_active("st-1") is False
+        assert poller.poll_if_due("st-1", spec) == track
+        assert len(calls) == 4
+
+
+def test_poller_generic_icecast_fallback_and_single_probe():
+    mono = _FakeClock(100.0)
+    urls_hit: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls_hit.append(str(request.url))
+        if str(request.url).endswith("/stats?json=1"):
+            return httpx.Response(200, content=json.dumps({"songtitle": "Moby - Porcelain"}).encode())
+        return httpx.Response(404)
+
+    spec = metadata_feed.detect_from_stream_url("https://radio.example.org/live")
+    assert spec is not None
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-ice")
+        track = poller.poll_if_due("st-ice", spec)
+        assert track is not None and track.artist == "Moby" and track.title == "Porcelain"
+        assert urls_hit == [
+            "https://radio.example.org/status-json.xsl",
+            "https://radio.example.org/stats?json=1",
+        ]
+
+    # When both endpoints fail, generic Icecast/SHOUTcast is probed only once per session.
+    fail_hits: list[str] = []
+
+    def always_404(request: httpx.Request) -> httpx.Response:
+        fail_hits.append(str(request.url))
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(always_404)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-none")
+        assert poller.poll_if_due("st-none", spec) is None
+        assert len(fail_hits) == 2
+
+        mono.advance(120.0)
+        poller.touch("st-none")
+        assert poller.poll_if_due("st-none", spec) is None
+        assert len(fail_hits) == 2
