@@ -265,7 +265,9 @@ def radio_get_play(play_id: int, librarian=Depends(get_librarian), store=Depends
         album, year = found["album"], found["year"]
         store.set_album(play_id, album, year)
     try:
-        result = track_service.request_track(librarian, play["artist"], album, play["title"], None, year, None)
+        result = track_service.request_track(
+            librarian.acquisition_runtime, play["artist"], album, play["title"], None, year, None,
+        )
     except Exception:
         raise HTTPException(status_code=502, detail="Could not search slskd for this song.")
     if result.get("ok") and result.get("status") != "no_matches":

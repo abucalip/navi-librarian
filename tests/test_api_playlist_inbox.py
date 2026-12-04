@@ -27,7 +27,7 @@ from intelligence.store.playlist_editions import (
     CopyIntent, ManagedCopy, PlaylistSnapshot, publish_edition, record_copy_intent, save_managed_copy,
 )
 from integrations.navidrome.playlists import PlaylistClient
-from test_acquisition_track import FakeLibrarian as AcquisitionLibrarian, peer
+from test_acquisition_track import FakeAcquisitionRuntime, peer
 from test_playlist_sync import CONFIG, Navidrome
 
 NOW = 1_800_000_000
@@ -44,6 +44,7 @@ class FakeLibrarian:
         self.DATA_DIR = Path(directory)
         self.DISCOVERY_DB = self.DATA_DIR / "navidrome_discovery.sqlite3"
         self.settings = {}
+        self.acquisition_runtime = None
 
     def _discovery_settings_read(self):
         return dict(self.settings)
@@ -264,11 +265,8 @@ def download(inbox, monkeypatch):
     monkeypatch.setattr(playlist_download, "PlaylistClient", remote.client)
     monkeypatch.setattr(inbox.librarian, "_navidrome_config", lambda: CONFIG, raising=False)
     root = inbox.librarian.DATA_DIR
-    acquisition = AcquisitionLibrarian(root)
-    for name in dir(acquisition):
-        if name.startswith(("_discovery_", "_slskd_", "_DISCOVERY_")) and not hasattr(inbox.librarian, name):
-            monkeypatch.setattr(inbox.librarian, name, getattr(acquisition, name), raising=False)
-    monkeypatch.setattr(inbox.librarian, "MUSIC_DIR", acquisition.MUSIC_DIR, raising=False)
+    acquisition = FakeAcquisitionRuntime(root)
+    monkeypatch.setattr(inbox.librarian, "acquisition_runtime", acquisition)
     monitor = {}
     service = playlist_download.track_service
     monkeypatch.setattr(service, "_spawn", lambda _, ctx, candidate, settings: monitor.update(
@@ -407,7 +405,7 @@ def test_download_falls_back_from_conflicting_mapper_and_keeps_polling_key(inbox
 def test_download_will_not_reopen_a_colliding_dismissed_job(download):
     sign_in(download.client)
     job_album = track_job_album("Album", "Name!")
-    download.acquisition._discovery_save_acquisition_job("Artist", job_album, "dismissed", {
+    download.acquisition.save_job("Artist", job_album, "dismissed", {
         "kind": "track", "album_name": "Album", "track_title": "Name!",
     })
     reply = download.client.post(f"{download.root}/5/download").json()
@@ -459,9 +457,9 @@ def test_download_import_and_reconcile_disposable_fixture(inbox, download, monke
     (folder / "Missing.flac").write_bytes(b"abc")
     monkeypatch.setattr(download.service, "notify_imported", lambda *_: None)
     assert download.service.import_completed_track(
-        inbox.librarian, download.monitor["ctx"], download.monitor["candidate"], folder,
+        download.acquisition, download.monitor["ctx"], download.monitor["candidate"], folder,
     ) == "imported"
-    assert (download.acquisition.MUSIC_DIR / "Artist" / "Album" / "Missing.flac").read_bytes() == b"abc"
+    assert (download.acquisition.music_dir / "Artist" / "Album" / "Missing.flac").read_bytes() == b"abc"
     download.remote.songs.append({"id": "new", "title": "Missing", "artist": "Artist", "album": "Album"})
     download.remote.scan.update(lastScan="after-import", count=3)
     PlaylistReconciler(inbox.store).run_once(client)

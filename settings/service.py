@@ -14,6 +14,32 @@ RECOMMENDATION_DIVERSITY_KEY = "recommendation_diversity"
 DEFAULT_RECOMMENDATION_DIVERSITY = 0
 
 
+def build_default_settings(environ, music_dir):
+    """Build startup defaults from the environment and initial music root."""
+    return {
+        "navidrome_url": environ.get("NAVIDROME_URL", "").strip().rstrip("/"),
+        "navidrome_user": environ.get("NAVIDROME_USER", ""),
+        "navidrome_password": environ.get("NAVIDROME_PASSWORD", ""),
+        "listenbrainz_username": environ.get("LISTENBRAINZ_USERNAME", "").strip(),
+        "music_library_path": str(music_dir),
+        "slskd_url": environ.get("SLSKD_URL", "").strip().rstrip("/"),
+        "quality_priority": [
+            "mp3_320",
+            "mp3_193_319",
+            "mp3_192",
+            "flac_cd",
+            "flac_16_44",
+            "flac_hires",
+        ],
+        "recommendation_diversity": 0,
+        "slskd_downloads_path": str(Path(
+            environ.get("SLSKD_DOWNLOADS_DIR")
+            or environ.get("SLSKD_DOWNLOADS_MOUNT")
+            or str(music_dir.parent.parent / "downloads" / "slskd" / "complete")
+        ).expanduser()),
+    }
+
+
 def validate_recommendation_diversity(value):
     """Return a validated 0–100 integer preference; booleans are not integers here."""
     if type(value) is not int or not 0 <= value <= 100:

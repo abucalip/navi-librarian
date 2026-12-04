@@ -6,6 +6,7 @@ from pathlib import Path
 
 from settings.service import (
     automatic_refill_enabled_value,
+    build_default_settings,
     engine2_lens_lists_enabled_value,
     get_automatic_refill_settings,
     set_automatic_refill_settings,
@@ -24,6 +25,26 @@ from settings.service import (
 
 
 class ServiceSettingsTests(unittest.TestCase):
+    def test_build_default_settings_keeps_download_precedence_and_startup_paths(self):
+        music = Path("/library/media/music")
+        env = {
+            "NAVIDROME_URL": " https://navidrome.local/ ",
+            "SLSKD_URL": " http://slskd.local/ ",
+            "SLSKD_DOWNLOADS_MOUNT": "/mounted/complete",
+            "SLSKD_DOWNLOADS_DIR": "/configured/complete",
+        }
+        defaults = build_default_settings(env, music)
+        self.assertEqual(defaults["navidrome_url"], "https://navidrome.local")
+        self.assertEqual(defaults["slskd_url"], "http://slskd.local")
+        self.assertEqual(defaults["music_library_path"], str(music))
+        self.assertEqual(defaults["slskd_downloads_path"], "/configured/complete")
+        del env["SLSKD_DOWNLOADS_DIR"]
+        self.assertEqual(build_default_settings(env, music)["slskd_downloads_path"], "/mounted/complete")
+        self.assertEqual(build_default_settings({}, music)["slskd_downloads_path"],
+                         "/library/downloads/slskd/complete")
+        defaults["quality_priority"].clear()
+        self.assertEqual(build_default_settings(env, music)["quality_priority"][0], "mp3_320")
+
     def setUp(self):
         self.state = {
             "navidrome_url": "http://navidrome:4533",

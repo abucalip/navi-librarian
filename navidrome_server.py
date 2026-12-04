@@ -2,7 +2,6 @@ import json
 import os
 import random
 import shutil
-import sqlite3
 import time
 from discovery import store as discovery_store
 from integrations.slskd import transfers as _slskd_transfers_module
@@ -17,27 +16,15 @@ from metadata_cache import MetadataCache
 from settings.service import (
     listenbrainz_username as _service_listenbrainz_username,
     navidrome_config as _service_navidrome_config,
-    slskd_config as _service_slskd_config,
 )
 from acquisition import lifecycle as _acquisition_lifecycle
-from acquisition.candidate_start import candidate_start_state as _module_candidate_start_state
-from acquisition import orchestration as acquisition_orchestration
-from acquisition.progress_snapshots import ProgressSnapshots as _ProgressSnapshots
 from acquisition.request_coordinator import acquire_album_request as _acquire_album_request
-from acquisition import state as _acquisition_state
 from acquisition import status_service as _acquisition_status
-from acquisition.source_switch import switch_to_next_source_locked as _switch_to_next_source_locked
 from acquisition.recovery import reconcile_interrupted_import as _reconcile_interrupted_import
-from acquisition.cleanup import clean_acquisition_source as _clean_acquisition_source
 from discovery import refresh as discovery_refresh, refresh_guard
 from recommendation import listening_profile
-from acquisition.import_files import import_matched_album_files as _acquisition_import_matched_album_files
-from acquisition.completion import (
-    filename_key as _acquisition_filename_key,
-    inspect_completed_album,
-    match_completed_album_files as _acquisition_match_completed_album_files,
-    safe_folder_name as _acquisition_safe_folder_name,
-)
+from acquisition.completion import match_completed_album_files, safe_folder_name
+from acquisition.runtime import AcquisitionRuntime
 from pathlib import Path
 from settings.data_directory import resolve_data_dir
 
@@ -319,28 +306,7 @@ _DEEP_DIVE_REFRESH_LOCK = __import__("threading").Lock()
 _NEW_RELEASES_REFRESH_LOCK = __import__("threading").Lock()
 
 
-_DISCOVERY_SETTINGS_DEFAULTS = {
-    "navidrome_url": os.environ.get("NAVIDROME_URL", "").strip().rstrip("/"),
-    "navidrome_user": os.environ.get("NAVIDROME_USER", ""),
-    "navidrome_password": os.environ.get("NAVIDROME_PASSWORD", ""),
-    "listenbrainz_username": os.environ.get("LISTENBRAINZ_USERNAME", "").strip(),
-    "music_library_path": str(MUSIC_DIR),
-    "slskd_url": os.environ.get("SLSKD_URL", "").strip().rstrip("/"),
-    "quality_priority": [
-        "mp3_320",
-        "mp3_193_319",
-        "mp3_192",
-        "flac_cd",
-        "flac_16_44",
-        "flac_hires",
-    ],
-    "recommendation_diversity": 0,
-    "slskd_downloads_path": str(Path(
-        os.environ.get("SLSKD_DOWNLOADS_DIR")
-        or os.environ.get("SLSKD_DOWNLOADS_MOUNT")
-        or str(MUSIC_DIR.parent.parent / "downloads" / "slskd" / "complete")
-    ).expanduser()),
-}
+_DISCOVERY_SETTINGS_DEFAULTS = _service_settings.build_default_settings(os.environ, MUSIC_DIR)
 
 
 _settings_persistence = SettingsPersistence(
@@ -385,133 +351,29 @@ _listenbrainz_client.set_token_source(
 )
 
 
-def _slskd_config():
-    """Compatibility adapter for validated slskd configuration."""
-    return _service_slskd_config(_discovery_settings_read)
-
-
-def _slskd_quality_tier(file_record, filename, priority):
-    """Compatibility wrapper for slskd audio-quality classification."""
-    from integrations.slskd.quality import quality_tier
-
-    return quality_tier(file_record, filename, priority)
-
-def _slskd_track_identity(filename):
-    """Compatibility wrapper for slskd track identity normalization."""
-    from integrations.slskd.search import track_identity
-
-    return track_identity(filename, _music_key)
-
-def _slskd_album_path_match(album, text):
-    """Compatibility wrapper for slskd album-path matching."""
-    from integrations.slskd.search import album_path_match
-
-    return album_path_match(album, text)
-
-def _slskd_path_match_diagnostics(payload, artist, album, limit=10):
-    """Compatibility wrapper for bounded slskd path diagnostics."""
-    from integrations.slskd.search import path_match_diagnostics
-
-    return path_match_diagnostics(
-        payload, artist, album, limit,
-        music_key=_music_key,
-        album_path_match=_slskd_album_path_match,
-    )
-
-def _slskd_extract_candidates(payload, artist, album, priority, expected_track_count=None):
-    """Compatibility wrapper for slskd candidate grouping and ranking."""
-    from integrations.slskd.search import extract_candidates
-
-    return extract_candidates(
-        payload, artist, album, priority, expected_track_count,
-        music_key=_music_key,
-        album_path_match=_slskd_album_path_match,
-        quality_tier=_slskd_quality_tier,
-        track_identity=_slskd_track_identity,
-    )
-
-def _slskd_download_transfer_files(base_url, headers, username):
-    """Compatibility adapter for slskd transfer listing and normalization."""
-    from integrations.slskd.transfers import download_transfer_files
-
-    return download_transfer_files(base_url, headers, username, http_client=httpx)
-
-
-def _slskd_candidate_start_state(base_url, headers, candidate, timeout=8):
-    """Compatibility adapter for independently tested candidate-start validation."""
-    return _module_candidate_start_state(
-        base_url, headers, candidate, timeout,
-        download_transfer_files=_slskd_download_transfer_files,
-        http_client=httpx,
-        http_error_types=(httpx.HTTPError,),
-        monotonic=time.monotonic,
-        sleep=time.sleep,
-    )
-
-def _discovery_safe_folder_name(value):
-    """Compatibility wrapper; implementation lives in acquisition.completion."""
-    return _acquisition_safe_folder_name(value)
-
-
+acquisition_runtime = AcquisitionRuntime(
+    db_path=lambda: DISCOVERY_DB, music_dir=lambda: MUSIC_DIR,
+    settings_read=lambda: _discovery_settings_read(), settings_defaults=_DISCOVERY_SETTINGS_DEFAULTS,
+)
+_slskd_config = acquisition_runtime.slskd_config
+_discovery_list_acquisition_jobs = acquisition_runtime.list_jobs
 _DISCOVERY_IMPORT_LOCK = __import__("threading").Lock()
-# Serializes dismissal against the final import transition. Held only while
-# committing the local import/dismiss state, never during the download.
-_DISCOVERY_IMPORT_TRANSITION_LOCK = __import__("threading").RLock()
 _DISCOVERY_IMPORT_ACTIVE = set()
-_DISCOVERY_ACQUIRE_ACTIVE = set()
-
-
-def _discovery_save_acquisition_job(artist, album, status, details=None,
-                                    candidate=None, settings=None):
-    """Compatibility adapter for the directly importable acquisition state store."""
-    return _acquisition_state.save_job(
-        artist, album, status, details, candidate=candidate, settings=settings,
-        services={
-            "init": _discovery_init,
-            "db_path": DISCOVERY_DB,
-            "music_key": _music_key,
-            "clock": time.time,
-        },
-    )
-
-
-def _discovery_update_acquisition_status(artist, album, status, details=None):
-    return _acquisition_state.update_status(artist, album, status, details, services={
-        "transition_lock": _DISCOVERY_IMPORT_TRANSITION_LOCK,
-        "is_dismissed": _discovery_is_dismissed,
-        "save_job": _discovery_save_acquisition_job,
-        "music_key": _music_key,
-        "feedback_rows": _discovery_feedback_rows,
-        "save_feedback": _discovery_save_feedback,
-        "clock": time.time,
-    })
-
-
-def _discovery_list_acquisition_jobs():
-    """Compatibility adapter for the directly importable acquisition state store."""
-    return _acquisition_state.list_jobs(services={
-        "init": _discovery_init,
-        "db_path": DISCOVERY_DB,
-    })
-
-
-# Per-process snapshots used to calculate an instantaneous speed from byte deltas.
-_DISCOVERY_PROGRESS_SNAPSHOTS = _ProgressSnapshots()
 
 
 def _discovery_live_download_progress(job):
     return _acquisition_status.live_download_progress(job, services={
-        "slskd_config": _slskd_config,
-        "download_transfer_files": _slskd_download_transfer_files,
+        "slskd_config": acquisition_runtime.slskd_config,
+        "download_transfer_files": acquisition_runtime.download_transfer_files,
         "monotonic": time.monotonic,
         "music_key": _music_key,
-        "progress_snapshots": _DISCOVERY_PROGRESS_SNAPSHOTS,
+        "progress_snapshots": acquisition_runtime.progress_snapshots,
     })
 
 
 def discovery_get_acquisition_status():
     return _acquisition_status.get_acquisition_status(services={
-        "list_jobs": _discovery_list_acquisition_jobs,
+        "list_jobs": acquisition_runtime.list_jobs,
         "import_lock": _DISCOVERY_IMPORT_LOCK,
         "active": _DISCOVERY_IMPORT_ACTIVE,
         "watcher_entry": _discovery_import_watcher_entry,
@@ -526,54 +388,13 @@ def _discovery_import_watcher_entry(artist, album, candidate, settings, identity
         # Failures before the watch loop's own exception handler (for example,
         # invalid configuration during watcher initialization) must not leave a
         # stale "downloading" job behind.
-        _discovery_update_acquisition_status(artist, album, "monitor_error", {
+        acquisition_runtime.update_status(artist, album, "monitor_error", {
             "error": type(exc).__name__,
             "message": "Acquisition watcher stopped unexpectedly.",
         })
     finally:
         with _DISCOVERY_IMPORT_LOCK:
             _DISCOVERY_IMPORT_ACTIVE.discard(identity)
-
-
-def _discovery_match_completed_album_files(folder, candidate):
-    """Compatibility wrapper for strict completion-file matching."""
-    return _acquisition_match_completed_album_files(folder, candidate)
-
-
-def _discovery_inspect_completed_album(download_root, candidate):
-    """Return strict folder-match evidence and diagnostics for a completed transfer."""
-    return inspect_completed_album(
-        download_root,
-        candidate,
-        safe_folder_name=_discovery_safe_folder_name,
-        filename_key=_acquisition_filename_key,
-        match_files=_discovery_match_completed_album_files,
-    )
-
-
-def _discovery_locate_completed_album(download_root, candidate):
-    """Return a uniquely verified folder; never relax track or folder identity checks."""
-    return _discovery_inspect_completed_album(download_root, candidate)["path"]
-
-def _discovery_import_matched_album_files(source, destination, candidate, expected_music_root=None, expected_device=None):
-    """Compatibility wrapper; filesystem import implementation lives in acquisition.import_files."""
-    return _acquisition_import_matched_album_files(
-        source,
-        destination,
-        candidate,
-        expected_music_root=expected_music_root,
-        expected_device=expected_device,
-        match_files=_discovery_match_completed_album_files,
-    )
-
-
-def _discovery_is_dismissed(artist, album):
-    return any(
-        job["artist_key"] == _music_key(artist)
-        and job["album_key"] == _music_key(album)
-        and job["status"] == "dismissed"
-        for job in _discovery_list_acquisition_jobs()
-    )
 
 
 def discovery_dismiss_acquisition(artist, album):
@@ -583,102 +404,13 @@ def discovery_dismiss_acquisition(artist, album):
         "init": _discovery_init,
         "db_path": DISCOVERY_DB,
         "music_key": _music_key,
-        "transition_lock": _DISCOVERY_IMPORT_TRANSITION_LOCK,
-        "slskd_config": _slskd_config,
+        "transition_lock": acquisition_runtime.transition_lock,
+        "slskd_config": acquisition_runtime.slskd_config,
         "settings_defaults": _DISCOVERY_SETTINGS_DEFAULTS,
-        "cancel_and_clean_source": _discovery_cancel_and_clean_source,
+        "cancel_and_clean_source": acquisition_runtime.cancel_and_clean_source,
         "clock": time.time,
     })
 
-
-def _discovery_skip_requested(artist, album):
-    for job in _discovery_list_acquisition_jobs():
-        if job["artist_key"] == _music_key(artist) and job["album_key"] == _music_key(album):
-            return bool((job.get("details") or {}).get("skip_requested"))
-    return False
-
-
-def discovery_skip_acquisition_source(artist, album):
-    """Compatibility adapter for the importable acquisition lifecycle service."""
-    return json.dumps(acquisition_orchestration.request_skip_acquisition_source(
-        artist, album,
-        initialize=_discovery_init,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
-        connect=lambda: sqlite3.connect(DISCOVERY_DB, timeout=10),
-        music_key=_music_key,
-        lifecycle=_acquisition_lifecycle,
-        now=time.time,
-        json_module=json,
-    ), ensure_ascii=False)
-
-def _discovery_cancel_and_clean_source(download_root, candidate, base_url, headers, *, retained=None):
-    """Compatibility adapter for the directly testable cleanup implementation."""
-    return _clean_acquisition_source(
-        download_root,
-        candidate,
-        base_url,
-        headers,
-        safe_folder_name=_discovery_safe_folder_name,
-        download_transfer_files=_slskd_download_transfer_files,
-        http_client=httpx, retained=retained,
-    )
-
-def _discovery_switch_to_next_source(artist, album, candidate, settings, download_root, headers, reason):
-    """Compatibility adapter for dismissal-serialized fallback switching."""
-    return acquisition_orchestration.switch_source_unless_dismissed(
-        artist, album,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
-        is_dismissed=_discovery_is_dismissed,
-        switch_source=lambda: _discovery_switch_to_next_source_locked(
-            artist, album, candidate, settings, download_root, headers, reason
-        ),
-    )
-
-
-def _discovery_switch_to_next_source_locked(artist, album, candidate, settings, download_root, headers, reason):
-    """Compatibility adapter for directly tested source-switch orchestration."""
-    return _switch_to_next_source_locked(
-        artist,
-        album,
-        candidate,
-        settings,
-        download_root,
-        headers,
-        reason,
-        get_slskd_config=_slskd_config,
-        lifecycle=_acquisition_lifecycle,
-        cleanup_source=_discovery_cancel_and_clean_source,
-        update_status=_discovery_update_acquisition_status,
-        http_client=httpx,
-        candidate_start_state=_slskd_candidate_start_state,
-        save_job=_discovery_save_acquisition_job,
-        list_jobs=_discovery_list_acquisition_jobs,
-        music_key=_music_key,
-    )
-
-def _discovery_import_completed_source(artist, album, source, music_root, candidate):
-    """Import a verified source only if dismissal has not won the race."""
-    return acquisition_orchestration.import_source_unless_dismissed(
-        artist,
-        album,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
-        is_dismissed=_discovery_is_dismissed,
-        import_source=lambda: _discovery_import_completed_source_locked(
-            artist, album, source, music_root, candidate
-        ),
-    )
-
-
-def _discovery_import_completed_source_locked(artist, album, source, music_root, candidate):
-    """Compatibility adapter for directly testable import-completion orchestration."""
-    from acquisition.import_service import import_completed_source_locked
-    return import_completed_source_locked(
-        artist, album, source, music_root, candidate,
-        safe_folder_name=_discovery_safe_folder_name,
-        update_status=_discovery_update_acquisition_status,
-        import_matched_album_files=_discovery_import_matched_album_files,
-        now=time.time,
-    )
 
 def _discovery_reconcile_interrupted_import(artist, album, candidate):
     """Compatibility adapter for directly tested interrupted-import recovery."""
@@ -686,14 +418,14 @@ def _discovery_reconcile_interrupted_import(artist, album, candidate):
         artist,
         album,
         candidate,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
-        is_dismissed=_discovery_is_dismissed,
+        transition_lock=acquisition_runtime.transition_lock,
+        is_dismissed=acquisition_runtime.is_dismissed,
         music_key=_music_key,
-        list_acquisition_jobs=_discovery_list_acquisition_jobs,
+        list_acquisition_jobs=acquisition_runtime.list_jobs,
         music_dir=MUSIC_DIR,
-        safe_folder_name=_discovery_safe_folder_name,
-        match_completed_album_files=_discovery_match_completed_album_files,
-        update_status=_discovery_update_acquisition_status,
+        safe_folder_name=safe_folder_name,
+        match_completed_album_files=match_completed_album_files,
+        update_status=acquisition_runtime.update_status,
         json_module=json,
         now=time.time,
         move_file=shutil.move,
@@ -707,21 +439,21 @@ def _discovery_watch_and_import_album(artist, album, candidate, settings):
         services={
             "music_dir": MUSIC_DIR,
             "reconcile_interrupted_import": _discovery_reconcile_interrupted_import,
-            "slskd_config": _slskd_config,
+            "slskd_config": acquisition_runtime.slskd_config,
             "settings_defaults": _DISCOVERY_SETTINGS_DEFAULTS,
-            "is_dismissed": _discovery_is_dismissed,
-            "skip_requested": _discovery_skip_requested,
-            "switch_to_next_source": _discovery_switch_to_next_source,
-            "locate_completed_album": _discovery_locate_completed_album,
-            "import_completed_source": _discovery_import_completed_source,
-            "download_transfer_files": _slskd_download_transfer_files,
+            "is_dismissed": acquisition_runtime.is_dismissed,
+            "skip_requested": acquisition_runtime.skip_requested,
+            "switch_to_next_source": acquisition_runtime.switch_source,
+            "locate_completed_album": acquisition_runtime.locate_completed_album,
+            "import_completed_source": acquisition_runtime.import_completed_source,
+            "download_transfer_files": acquisition_runtime.download_transfer_files,
             "queue_files": lambda base_url, headers, username, files: (
                 _slskd_transfers_module.queue_download_files(
                     base_url, headers, username, files, http_client=httpx
                 )
             ),
-            "update_status": _discovery_update_acquisition_status,
-            "inspect_completed_album": _discovery_inspect_completed_album,
+            "update_status": acquisition_runtime.update_status,
+            "inspect_completed_album": acquisition_runtime.inspect_completed_album,
         },
     )
 
@@ -732,37 +464,15 @@ def _discovery_start_import_watcher(artist, album, candidate, settings, request_
         artist, album, candidate, settings, request_metadata,
         services={
             "music_key": _music_key,
-            "transition_lock": _DISCOVERY_IMPORT_TRANSITION_LOCK,
+            "transition_lock": acquisition_runtime.transition_lock,
             "import_lock": _DISCOVERY_IMPORT_LOCK,
             "active": _DISCOVERY_IMPORT_ACTIVE,
-            "is_dismissed": _discovery_is_dismissed,
-            "save_job": _discovery_save_acquisition_job,
-            "update_status": _discovery_update_acquisition_status,
+            "is_dismissed": acquisition_runtime.is_dismissed,
+            "save_job": acquisition_runtime.save_job,
+            "update_status": acquisition_runtime.update_status,
             "watcher_entry": _discovery_import_watcher_entry,
         },
     )
-
-
-def _discovery_queue_candidate_unless_dismissed(
-    artist, album, base_url, headers, username, selected_files
-):
-    """Compatibility adapter for the directly tested queue/dismissal guard."""
-    def queue_source():
-        return _slskd_transfers_module.queue_download_files(
-            base_url, headers, username, selected_files, http_client=httpx
-        )
-
-    return acquisition_orchestration.queue_candidate_unless_dismissed(
-        artist, album,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
-        is_dismissed=_discovery_is_dismissed,
-        queue_source=queue_source,
-    )
-
-
-def _slskd_queue_failure_action(exc):
-    """Classify queue errors without risking duplicate downloads."""
-    return _acquisition_lifecycle.queue_failure_action(exc)
 
 
 def _discovery_acquire_album_impl(
@@ -782,29 +492,16 @@ def _discovery_acquire_album_impl(
             "monotonic": time.monotonic,
             "sleep": time.sleep,
             "new_search_id": lambda: str(uuid.uuid4()),
-            "slskd_config": _slskd_config,
+            "slskd_config": acquisition_runtime.slskd_config,
             "settings_defaults": _DISCOVERY_SETTINGS_DEFAULTS,
-            "extract_candidates": _slskd_extract_candidates,
-            "path_match_diagnostics": _slskd_path_match_diagnostics,
-            "queue_candidate_unless_dismissed": _discovery_queue_candidate_unless_dismissed,
-            "queue_failure_action": _slskd_queue_failure_action,
-            "candidate_start_state": _slskd_candidate_start_state,
-            "cancel_and_clean_source": _discovery_cancel_and_clean_source,
+            "extract_candidates": acquisition_runtime.extract_candidates,
+            "path_match_diagnostics": acquisition_runtime.path_match_diagnostics,
+            "queue_candidate_unless_dismissed": acquisition_runtime.queue_candidate_unless_dismissed,
+            "queue_failure_action": _acquisition_lifecycle.queue_failure_action,
+            "candidate_start_state": acquisition_runtime.candidate_start_state,
+            "cancel_and_clean_source": acquisition_runtime.cancel_and_clean_source,
             "start_import_watcher": _discovery_start_import_watcher,
-            "update_status": _discovery_update_acquisition_status,
-        },
-    )
-
-
-def _discovery_reactivate_dismissed_acquisition(artist, album, metadata=None):
-    """Compatibility adapter for the conditional dismissed-job retry transition."""
-    return _acquisition_state.reactivate_dismissed_job(
-        artist, album, metadata,
-        services={
-            "init": _discovery_init,
-            "db_path": DISCOVERY_DB,
-            "music_key": _music_key,
-            "clock": time.time,
+            "update_status": acquisition_runtime.update_status,
         },
     )
 
@@ -819,13 +516,13 @@ def discovery_acquire_album(
     return _acquire_album_request(
         artist, album, metadata_json, auto_queue,
         music_key=_music_key,
-        transition_lock=_DISCOVERY_IMPORT_TRANSITION_LOCK,
+        transition_lock=acquisition_runtime.transition_lock,
         watcher_lock=_DISCOVERY_IMPORT_LOCK,
         active_watchers=_DISCOVERY_IMPORT_ACTIVE,
-        active_requests=_DISCOVERY_ACQUIRE_ACTIVE,
-        list_jobs=_discovery_list_acquisition_jobs,
-        is_dismissed=_discovery_is_dismissed,
-        reactivate=_discovery_reactivate_dismissed_acquisition,
+        active_requests=acquisition_runtime.active_requests,
+        list_jobs=acquisition_runtime.list_jobs,
+        is_dismissed=acquisition_runtime.is_dismissed,
+        reactivate=acquisition_runtime.reactivate_dismissed,
         start_watcher=_discovery_start_import_watcher,
         lifecycle=_acquisition_lifecycle,
         json_module=json,
@@ -845,7 +542,7 @@ def discovery_queue_slskd_candidate(
     return queue_reviewed_candidate(
         username, files_json, artist, album, folder, quality_summary_json,
         services={
-            "slskd_config": _slskd_config,
+            "slskd_config": acquisition_runtime.slskd_config,
             "http_client": httpx,
             "start_import_watcher": _discovery_start_import_watcher,
         },
@@ -857,7 +554,7 @@ def discovery_get_list(list_name: str = "personal", count: int = 30) -> str:
     from discovery.list_payload import get_discovery_list
     return get_discovery_list(
         list_name, count, read_list=_discovery_read_list, feedback_rows=_discovery_feedback_rows,
-        library_snapshot=_discovery_library_snapshot, acquisition_jobs=_discovery_list_acquisition_jobs,
+        library_snapshot=_discovery_library_snapshot, acquisition_jobs=acquisition_runtime.list_jobs,
         music_key=_music_key, is_album_candidate=_discovery_is_album_candidate,
         on_stale=lambda cached: discovery_refresh.revalidate_on_read(
             "personal", cached, lambda _name: _discovery_refresh_personal(20, origin="read"), _discovery_settings_read),
