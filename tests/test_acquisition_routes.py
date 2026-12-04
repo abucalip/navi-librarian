@@ -14,7 +14,7 @@ from app.api.dependencies import get_librarian
 
 class AcquisitionRoutesTests(unittest.TestCase):
     def setUp(self):
-        self.service = SimpleNamespace()
+        self.service = SimpleNamespace(acquisition_runtime=SimpleNamespace())
 
     def test_router_preserves_acquisition_endpoint_paths_and_methods(self):
         actual = {
@@ -103,7 +103,7 @@ class AcquisitionRoutesTests(unittest.TestCase):
                 "artist": " Artist ", "album": " Album ", "title": " Song ",
                 "track_number": 3, "year": 1999, "metadata": {"lens": "now"},
             }, self.service), {"ok": True})
-        call.assert_called_once_with(self.service, "Artist", "Album", "Song", 3, 1999, {"lens": "now"})
+        call.assert_called_once_with(self.service.acquisition_runtime, "Artist", "Album", "Song", 3, 1999, {"lens": "now"})
 
     def test_acquire_track_validates_before_calling_the_service(self):
         bad = ({"artist": "A", "album": "B"}, {"artist": "A", "title": "T"}, {"album": "B", "title": "T"},
@@ -131,7 +131,8 @@ class AcquisitionRoutesTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 400)
 
     def test_skip_maps_domain_conflict(self):
-        with patch.object(self.service, "discovery_skip_acquisition_source", create=True, return_value='{"ok": false, "error": "No alternate source"}'):
+        with patch.object(self.service.acquisition_runtime, "request_skip", create=True,
+                          return_value={"ok": False, "error": "No alternate source"}):
             with self.assertRaises(HTTPException) as raised:
                 acquisitions.skip_acquisition_source({"artist": "Artist", "album": "Album"}, self.service)
         self.assertEqual(raised.exception.status_code, 409)

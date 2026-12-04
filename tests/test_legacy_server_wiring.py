@@ -20,8 +20,8 @@ class _Stop(BaseException):
 
 class LegacyServerWiringTests(unittest.TestCase):
     def test_inspect_completed_album_uses_completion_filename_key(self):
-        with patch.object(navidrome_server, "inspect_completed_album", return_value={"path": None}) as call:
-            navidrome_server._discovery_inspect_completed_album("/downloads", {"files": []})
+        with patch.object(completion, "inspect_completed_album", return_value={"path": None}) as call:
+            navidrome_server.acquisition_runtime.inspect_completed_album("/downloads", {"files": []})
         self.assertIs(call.call_args.kwargs["filename_key"], completion.filename_key)
 
     def test_refresh_all_thread_runs_discovery_refresh_all(self):
@@ -95,13 +95,13 @@ class AcquisitionSearchWiringTests(unittest.TestCase):
         })
         expected = Mock(wraps=slskd_search.expected_track_count)
         extract = Mock(side_effect=_Stop)
-        with patch.object(navidrome_server, "_slskd_config",
+        with patch.object(navidrome_server.acquisition_runtime, "slskd_config",
                           return_value=("http://slskd.local", "key", {})), \
-                patch.object(navidrome_server, "_discovery_update_acquisition_status") as status, \
-                patch.object(navidrome_server, "_discovery_save_acquisition_job") as save, \
+                patch.object(navidrome_server.acquisition_runtime, "update_status") as status, \
+                patch.object(navidrome_server.acquisition_runtime, "save_job") as save, \
                 patch("integrations.slskd.search_polling.collect_search_responses", collect), \
                 patch.object(slskd_search, "expected_track_count", expected), \
-                patch.object(navidrome_server, "_slskd_extract_candidates", extract), \
+                patch.object(navidrome_server.acquisition_runtime, "extract_candidates", extract), \
                 self.assertRaises(_Stop):
             navidrome_server._discovery_acquire_album_impl(
                 "Artist", "Album", __import__("json").dumps(metadata),

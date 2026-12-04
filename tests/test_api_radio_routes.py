@@ -30,6 +30,7 @@ class FakeLibrarian:
     def __init__(self, data_dir):
         self.DATA_DIR = Path(data_dir)
         self.api_call = mock.Mock()
+        self.acquisition_runtime = mock.Mock()
 
 
 class Chunks(httpx.AsyncByteStream):

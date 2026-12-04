@@ -21,7 +21,7 @@ router = APIRouter()
 def acquisition_status(librarian=Depends(get_librarian)):
     try:
         return track_service.augment_status(
-            librarian, parse_result(librarian.discovery_get_acquisition_status()))
+            librarian.acquisition_runtime, parse_result(librarian.discovery_get_acquisition_status()))
     except Exception:
         raise HTTPException(status_code=502, detail="Could not retrieve acquisition status.")
 
@@ -33,9 +33,7 @@ def skip_acquisition_source(payload: dict, librarian=Depends(get_librarian)):
     if not artist or not album:
         raise HTTPException(status_code=400, detail="artist and album are required")
     try:
-        result = parse_result(librarian.discovery_skip_acquisition_source(
-            artist=artist, album=album,
-        ))
+        result = librarian.acquisition_runtime.request_skip(artist, album)
         if isinstance(result, dict) and not result.get("ok"):
             raise HTTPException(status_code=409, detail=result.get("error", "Could not skip source."))
         return result
@@ -53,7 +51,7 @@ def dismiss_acquisition(payload: dict, librarian=Depends(get_librarian)):
         raise HTTPException(status_code=400, detail="artist and album are required")
     try:
         # A song removes only its own download; anything else takes the album path.
-        result = track_service.dismiss_track(librarian, artist, album)
+        result = track_service.dismiss_track(librarian.acquisition_runtime, artist, album)
         if result is None:
             result = parse_result(librarian.discovery_dismiss_acquisition(artist=artist, album=album))
         if isinstance(result, dict) and not result.get("ok"):
@@ -73,7 +71,7 @@ def acquisition_status_stream(librarian=Depends(get_librarian)):
         while True:
             try:
                 payload = track_service.augment_status(
-                    librarian, parse_result(librarian.discovery_get_acquisition_status()))
+                    librarian.acquisition_runtime, parse_result(librarian.discovery_get_acquisition_status()))
                 yield "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
             except Exception:
                 yield "event: error\ndata: {}\n\n"
@@ -144,6 +142,6 @@ def acquire_track(payload: dict, librarian=Depends(get_librarian)):
         raise HTTPException(status_code=400, detail="metadata must be an object")
     try:
         return track_service.request_track(
-            librarian, artist, album, title, number, payload.get("year"), metadata)
+            librarian.acquisition_runtime, artist, album, title, number, payload.get("year"), metadata)
     except Exception:
         raise HTTPException(status_code=502, detail="Could not search slskd for this song.")

@@ -29,7 +29,7 @@ Detailed extraction plan to shrink `navidrome_server.py` into a thin compatibili
 | **S3** | `recommend_new_music` diagnostics, response builder, & pipeline | 385 | ~185–330 | `discovery/recommendation_payload.py`, `discovery/recommendation_diagnostics.py`, `discovery/personal_pipeline.py` | No | Done |
 | **S1** | Album acquisition search & queue loop (`_discovery_acquire_album_impl`) | 279 | ~250 | `acquisition/album_acquire.py` | **Yes** | Done |
 | **S6** | Acquisition status, live progress, dismissal, & manual queue | 244 | ~195 | `acquisition/state.py`, `acquisition/status_service.py`, `acquisition/dismiss_service.py`, `acquisition/candidate_queue.py` | **Yes** | Done |
-| **S7** | Compatibility wrapper retirement & settings defaults | ~175 | ~60–150 | `acquisition/track_service.py`, `app/api/acquisitions.py`, `settings/service.py` | **Yes** (partial) | 7th |
+| **S7** | Compatibility wrapper retirement & settings defaults | ~175 | ~60–150 | `acquisition/runtime.py`, `acquisition/track_service.py`, `settings/service.py` | **Yes** (partial) | Done |
 
 **Projected line count progression:**
 - Baseline: **2,068 lines**

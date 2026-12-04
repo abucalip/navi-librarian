@@ -96,7 +96,7 @@ def _download(librarian, track, config, source):
     year = None
     if not song_id and not has_album:
         try:
-            existing = track_service.inbox_download_job(librarian, source)
+            existing = track_service.inbox_download_job(librarian.acquisition_runtime, source)
         except sqlite3.Error as error:
             raise InboxDownloadError(503, "acquisition_unavailable", "Could not read acquisition state.") from error
         if existing and (_label(existing["artist"]), _label(existing["title"])) == (
@@ -113,7 +113,7 @@ def _download(librarian, track, config, source):
 
     try:
         result = track_service.request_track(
-            librarian, track.artist, track.album, track.title, year=year,
+            librarian.acquisition_runtime, track.artist, track.album, track.title, year=year,
             inbox_source=source, recording_mbid=track.recording_mbid,
         )
     except (httpx.HTTPError, OSError, sqlite3.Error, ValueError) as error:

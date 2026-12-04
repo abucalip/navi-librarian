@@ -1,6 +1,5 @@
 """Single-song Get: search choice, destination, safe import, watcher, dismissal and status."""
 import os
-import re
 import tempfile
 import threading
 import unittest
@@ -13,12 +12,9 @@ from acquisition.track_destination import DestinationError, plan_destination
 from acquisition.track_import import import_track_file
 from integrations.slskd.quality import quality_tier
 from integrations.slskd.search import album_path_match
+from recommendation.music_key import music_key
 
 PRIORITY = ["mp3_320", "mp3_193_319", "mp3_192", "flac_cd", "flac_16_44", "flac_hires"]
-
-
-def music_key(value):
-    return re.sub(r"[^a-z0-9]", "", str(value or "").casefold())
 
 
 class FakeClock:
@@ -35,40 +31,36 @@ class FakeClock:
         self.now += seconds
 
 
-class FakeLibrarian:
-    """The helpers track_service reads from the server, with an in-memory acquisition table."""
+class FakeAcquisitionRuntime:
+    """Acquisition runtime backed by an in-memory job table."""
 
     def __init__(self, root):
         self.root = Path(root)
-        self.MUSIC_DIR = self.root / "music"
+        self.music_dir = self.root / "music"
         self.downloads = self.root / "downloads"
-        self.MUSIC_DIR.mkdir()
+        self.music_dir.mkdir()
         self.downloads.mkdir()
         self.jobs = {}
-        self._DISCOVERY_IMPORT_TRANSITION_LOCK = threading.RLock()
-        self._DISCOVERY_ACQUIRE_ACTIVE = set()
-        self._DISCOVERY_SETTINGS_DEFAULTS = {"quality_priority": PRIORITY, "slskd_downloads_path": str(self.downloads)}
-        self._DISCOVERY_PROGRESS_SNAPSHOTS = type("S", (), {"estimate": lambda *a: None})()
-        self._music_key = music_key
-        self._slskd_album_path_match = album_path_match
-        self._slskd_quality_tier = quality_tier
-        self._discovery_safe_folder_name = completion.safe_folder_name
+        self.transition_lock = threading.RLock()
+        self.active_requests = set()
+        self.settings_defaults = {"quality_priority": PRIORITY, "slskd_downloads_path": str(self.downloads)}
+        self.progress_snapshots = type("S", (), {"estimate": lambda *a: None})()
         self.queued, self.cleaned, self.transfers = [], [], []
         self.queue_error = None
         self.start_state = True
         self.clean_result = True
 
-    def _slskd_config(self):
+    def slskd_config(self):
         return "http://slskd", "key", {"quality_priority": PRIORITY, "slskd_downloads_path": str(self.downloads),
                                        "slskd_api_key": "secret"}
 
     def _identity(self, artist, album):
         return music_key(artist), music_key(album)
 
-    def _discovery_list_acquisition_jobs(self):
+    def list_jobs(self):
         return [dict(job) for job in self.jobs.values()]
 
-    def _discovery_save_acquisition_job(self, artist, album, status, details=None, candidate=None, settings=None):
+    def save_job(self, artist, album, status, details=None, candidate=None, settings=None):
         key = self._identity(artist, album)
         previous = self.jobs.get(key, {})
         self.jobs[key] = {
@@ -78,43 +70,37 @@ class FakeLibrarian:
             "settings": settings if settings else previous.get("settings", {}),
         }
 
-    def _discovery_is_dismissed(self, artist, album):
+    def is_dismissed(self, artist, album):
         return self.jobs.get(self._identity(artist, album), {}).get("status") == "dismissed"
 
-    def _discovery_update_acquisition_status(self, artist, album, status, details=None):
-        if status != "dismissed" and self._discovery_is_dismissed(artist, album):
+    def update_status(self, artist, album, status, details=None):
+        if status != "dismissed" and self.is_dismissed(artist, album):
             return False
-        self._discovery_save_acquisition_job(artist, album, status, details)
+        self.save_job(artist, album, status, details)
         return True
 
-    def _discovery_reactivate_dismissed_acquisition(self, artist, album, metadata=None):
+    def reactivate_dismissed(self, artist, album, metadata=None):
         key = self._identity(artist, album)
         self.jobs[key].update(status="retry_requested", candidate={}, details={"metadata": metadata or {}})
         return True
 
-    def _discovery_queue_candidate_unless_dismissed(self, artist, album, base_url, headers, username, files):
+    def queue_candidate_unless_dismissed(self, artist, album, base_url, headers, username, files):
         if self.queue_error:
             raise self.queue_error
         self.queued.append((username, files))
         return object()
 
-    def _slskd_queue_failure_action(self, exc):
-        return {400: "retry_source", 401: "fatal"}.get(getattr(getattr(exc, "response", None), "status_code", None), "uncertain")
-
-    def _slskd_candidate_start_state(self, base_url, headers, candidate, timeout=8):
+    def candidate_start_state(self, base_url, headers, candidate, timeout=8):
         return self.start_state
 
-    def _discovery_cancel_and_clean_source(self, download_root, candidate, base_url, headers):
+    def cancel_and_clean_source(self, download_root, candidate, base_url, headers):
         self.cleaned.append(candidate)
         return self.clean_result
 
-    def _slskd_download_transfer_files(self, base_url, headers, username):
+    def download_transfer_files(self, base_url, headers, username):
         return list(self.transfers)
 
-    def _discovery_match_completed_album_files(self, folder, candidate):
-        return completion.match_completed_album_files(folder, candidate)
-
-    def _discovery_inspect_completed_album(self, download_root, candidate):
+    def inspect_completed_album(self, download_root, candidate):
         return completion.inspect_completed_album(
             download_root, candidate, safe_folder_name=completion.safe_folder_name,
             filename_key=completion.filename_key, match_files=completion.match_completed_album_files)
@@ -323,7 +309,7 @@ class TrackServiceTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.lib = FakeLibrarian(Path(self.temp.name).resolve())
+        self.lib = FakeAcquisitionRuntime(Path(self.temp.name).resolve())
         spawn = patch.object(track_service, "_spawn", return_value=True)
         self.spawn = spawn.start()
         self.addCleanup(spawn.stop)
@@ -366,7 +352,7 @@ class TrackServiceTests(unittest.TestCase):
         import httpx
 
         calls = []
-        original = self.lib._discovery_queue_candidate_unless_dismissed
+        original = self.lib.queue_candidate_unless_dismissed
 
         def queue(artist, album, base, headers, username, files):
             calls.append(username)
@@ -375,7 +361,7 @@ class TrackServiceTests(unittest.TestCase):
                                             response=httpx.Response(400))
             return original(artist, album, base, headers, username, files)
 
-        self.lib._discovery_queue_candidate_unless_dismissed = queue
+        self.lib.queue_candidate_unless_dismissed = queue
         with self.search(peer("first", ("Pink Floyd/Time 320kbps.mp3", 9), speed=9),
                          peer("second", ("Pink Floyd/Time 320kbps.mp3", 9), speed=1)):
             result = self.request()
@@ -384,7 +370,7 @@ class TrackServiceTests(unittest.TestCase):
 
     def test_a_source_that_does_not_start_is_cleaned_before_the_next(self):
         states = iter([False, True])
-        self.lib._slskd_candidate_start_state = lambda *a, **k: next(states)
+        self.lib.candidate_start_state = lambda *a, **k: next(states)
         with self.search(peer("first", ("Pink Floyd/Time 320kbps.mp3", 9), speed=9),
                          peer("second", ("Pink Floyd/Time 320kbps.mp3", 9), speed=1)):
             result = self.request()
@@ -406,19 +392,19 @@ class TrackServiceTests(unittest.TestCase):
         self.assertEqual(self.lib.cleaned[-1]["username"], "first")
 
     def test_an_active_or_imported_song_is_not_requested_again(self):
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.job_album, "imported", {"kind": "track"})
+        self.lib.save_job("Pink Floyd", self.job_album, "imported", {"kind": "track"})
         with self.search(peer("u", ("Pink Floyd/Time 320kbps.mp3", 9))) as search:
             self.assertEqual(self.request()["status"], "imported")
         search.assert_not_called()
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.job_album, "no_matches", {"kind": "track"})
-        self.lib._DISCOVERY_ACQUIRE_ACTIVE.add(self.lib._identity("Pink Floyd", self.job_album))
+        self.lib.save_job("Pink Floyd", self.job_album, "no_matches", {"kind": "track"})
+        self.lib.active_requests.add(self.lib._identity("Pink Floyd", self.job_album))
         with self.search() as search:
             self.assertEqual(self.request()["status"], "already_in_progress")
         search.assert_not_called()
 
     def test_a_downloading_song_without_a_watcher_is_resumed_not_requeued(self):
         candidate = {"username": "u", "folder": "f", "track_file": {"filename": "f/Time.mp3", "size": 9}}
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.job_album, "downloading", {"kind": "track"}, candidate=candidate)
+        self.lib.save_job("Pink Floyd", self.job_album, "downloading", {"kind": "track"}, candidate=candidate)
         with self.search() as search:
             self.assertEqual(self.request()["status"], "recovery_started")
         search.assert_not_called()
@@ -426,14 +412,14 @@ class TrackServiceTests(unittest.TestCase):
         self.spawn.assert_called_once()
 
     def test_a_dismissed_song_can_be_requested_again(self):
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.job_album, "dismissed", {"kind": "track"})
+        self.lib.save_job("Pink Floyd", self.job_album, "dismissed", {"kind": "track"})
         with self.search(peer("u", ("Pink Floyd/Time 320kbps.mp3", 9))):
             self.assertEqual(self.request()["status"], "queued")
 
     def test_missing_slskd_settings_are_reported(self):
         def broken():
             raise ValueError("Set the slskd URL and API key.")
-        self.lib._slskd_config = broken
+        self.lib.slskd_config = broken
         result = self.request()
         self.assertEqual((result["ok"], result["status"]), (False, "settings_required"))
         self.assertEqual(self.job()["status"], "settings_required")
@@ -446,7 +432,7 @@ class WatchTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.lib = FakeLibrarian(Path(self.temp.name).resolve())
+        self.lib = FakeAcquisitionRuntime(Path(self.temp.name).resolve())
         self.clock = FakeClock()
         self.ctx = {"artist": "Pink Floyd", "job_album": track_service.track_job_album("Dark Side", "Time"),
                     "album": "Dark Side", "title": "Time", "track_number": 4, "year": 1973}
@@ -455,7 +441,7 @@ class WatchTests(unittest.TestCase):
         self.folder = self.lib.downloads / "Release"
         self.folder.mkdir()
         (self.folder / "04 Time.flac").write_bytes(b"audio")
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.ctx["job_album"], "downloading", {"kind": "track"},
+        self.lib.save_job("Pink Floyd", self.ctx["job_album"], "downloading", {"kind": "track"},
                                                  candidate=self.candidate)
         self.settings = {"slskd_downloads_path": str(self.lib.downloads)}
 
@@ -473,7 +459,7 @@ class WatchTests(unittest.TestCase):
         self.lib.transfers = [self.done_record()]
         self.watch()
         self.assertEqual(self.job()["status"], "imported")
-        self.assertEqual((self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side" / "04 Time.flac").read_bytes(), b"audio")
+        self.assertEqual((self.lib.music_dir / "Pink Floyd" / "Dark Side" / "04 Time.flac").read_bytes(), b"audio")
         self.assertEqual(self.job()["details"]["kind"], "track")
 
     def test_restart_after_copy_finishes_without_downloading_again(self):
@@ -517,17 +503,17 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((self.folder / "04 Time.flac").read_bytes(), b"audio")
 
     def test_the_song_joins_a_year_suffixed_album_folder(self):
-        existing = self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side (1973)"
+        existing = self.lib.music_dir / "Pink Floyd" / "Dark Side (1973)"
         existing.mkdir(parents=True)
         (existing / "01 Speak.flac").write_bytes(b"keep")
         self.lib.transfers = [self.done_record()]
         self.watch()
         self.assertTrue((existing / "04 Time.flac").exists())
         self.assertTrue((existing / "01 Speak.flac").exists())
-        self.assertFalse((self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side").exists())
+        self.assertFalse((self.lib.music_dir / "Pink Floyd" / "Dark Side").exists())
 
     def test_an_existing_file_in_the_album_is_reported_not_replaced(self):
-        album = self.lib.MUSIC_DIR / "Pink Floyd" / "Dark Side"
+        album = self.lib.music_dir / "Pink Floyd" / "Dark Side"
         album.mkdir(parents=True)
         (album / "04 Time.flac").write_bytes(b"original")
         self.lib.transfers = [self.done_record()]
@@ -538,17 +524,17 @@ class WatchTests(unittest.TestCase):
 
     def test_a_dismissed_song_is_never_imported(self):
         self.lib.transfers = [self.done_record()]
-        self.lib._discovery_save_acquisition_job("Pink Floyd", self.ctx["job_album"], "dismissed", {"kind": "track"})
+        self.lib.save_job("Pink Floyd", self.ctx["job_album"], "dismissed", {"kind": "track"})
         self.watch()
-        self.assertFalse((self.lib.MUSIC_DIR / "Pink Floyd").exists())
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
         self.assertTrue((self.folder / "04 Time.flac").exists())
         self.assertEqual(self.job()["status"], "dismissed")
 
     def test_dismissal_wins_over_a_completed_import_check(self):
         self.lib.transfers = [self.done_record()]
-        with patch.object(self.lib, "_discovery_is_dismissed", side_effect=[False, True]):
+        with patch.object(self.lib, "is_dismissed", side_effect=[False, True]):
             self.watch()
-        self.assertFalse((self.lib.MUSIC_DIR / "Pink Floyd").exists())
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
 
     def test_a_missing_downloaded_folder_waits_without_importing(self):
         (self.folder / "04 Time.flac").unlink()
@@ -557,14 +543,14 @@ class WatchTests(unittest.TestCase):
         with patch.object(track_service, "WATCH_SECONDS", 6):
             self.watch()
         self.assertEqual(self.job()["status"], "monitor_timeout")
-        self.assertFalse((self.lib.MUSIC_DIR / "Pink Floyd").exists())
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
 
     def test_a_wrong_size_on_disk_is_not_imported(self):
         (self.folder / "04 Time.flac").write_bytes(b"audio!")
         self.lib.transfers = [self.done_record()]
         with patch.object(track_service, "WATCH_SECONDS", 6):
             self.watch()
-        self.assertFalse((self.lib.MUSIC_DIR / "Pink Floyd").exists())
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
         self.assertEqual((self.folder / "04 Time.flac").read_bytes(), b"audio!")
 
     def test_a_failed_transfer_retries_then_reports_failure_after_the_grace(self):
@@ -581,7 +567,7 @@ class WatchTests(unittest.TestCase):
         candidate = {**self.candidate, "fallback_candidates": [fallback]}
         self.lib.transfers = [self.done_record(state="Completed, Errored", sent=0)]
         with patch.object(track_service.transfers, "queue_download_files") as queue, \
-                patch.object(self.lib, "_discovery_is_dismissed", side_effect=[False] * 80 + [True] * 1000):
+                patch.object(self.lib, "is_dismissed", side_effect=[False] * 80 + [True] * 1000):
             self.watch(candidate)
         queued_users = [call.args[2] for call in queue.call_args_list]
         self.assertIn("v", queued_users)
@@ -603,13 +589,13 @@ class DismissAndStatusTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.lib = FakeLibrarian(Path(self.temp.name).resolve())
+        self.lib = FakeAcquisitionRuntime(Path(self.temp.name).resolve())
         self.job_album = track_service.track_job_album("Dark Side", "Time")
         self.candidate = {"username": "u", "folder": "Release",
                           "track_file": {"filename": "Music\\Release\\04 Time.flac", "size": 5}}
 
     def save(self, status, candidate=None, kind="track"):
-        self.lib._discovery_save_acquisition_job(
+        self.lib.save_job(
             "Pink Floyd", self.job_album, status,
             {"kind": kind, "album_name": "Dark Side", "track_title": "Time"} if kind else {},
             candidate=self.candidate if candidate is None else candidate)

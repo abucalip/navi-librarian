@@ -45,13 +45,6 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 
 - Bounded six-hour cached personal reader and aggregate comparison CLI; sanitized comparison captured. Live overlap comparison remains open; LB-23 Discover API implemented, pending review ([plan](plans/LB.md#fresh-releases-1)).
 
-## 2n. Simplification candidates
-
-One line each: file, simplification, why deferred. Remove when done.
-
-- `navidrome_server.py`: acquisition adapters (`_slskd_track_identity`, `_slskd_path_match_diagnostics`, `_slskd_extract_candidates`, `_discovery_import_matched_album_files`, `_discovery_switch_to_next_source(_locked)`, `_discovery_import_completed_source(_locked)`) — safety-critical, patched in `tests/test_acquisition_safety.py`.
-- `navidrome_server.py`: `discovery_skip_acquisition_source` — 1 caller (`app/api/acquisitions.py`), binds acquisition lock/DB/lifecycle.
-
 ## 3. Recommendation engine — gated
 
 - `CF_MAX_PAGES` stays 4; `recommendation_selection_policy = family_coverage` is backend-only opt-in (PR #573, default `quota`, genre-tag lookups 120/135). Plan: [`engine2.md`](plans/engine2.md).

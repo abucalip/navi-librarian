@@ -98,14 +98,14 @@ class SlskdTransferListingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "queue failed"):
             queue_download_files("http://slskd", {}, "peer", [], http_client=QueueHTTP())
 
-    def test_legacy_queue_adapter_preserves_queue_contract(self):
-        from navidrome_server import _discovery_queue_candidate_unless_dismissed
+    def test_runtime_queue_adapter_preserves_queue_contract(self):
+        from navidrome_server import acquisition_runtime
         response = FakeResponse(payload={"queued": True})
-        with patch("navidrome_server.httpx.post", return_value=response) as post, patch(
-            "navidrome_server.acquisition_orchestration.queue_candidate_unless_dismissed",
+        with patch("acquisition.runtime.httpx.post", return_value=response) as post, patch(
+            "acquisition.runtime.orchestration.queue_candidate_unless_dismissed",
             side_effect=lambda artist, album, **kwargs: kwargs["queue_source"](),
         ):
-            result = _discovery_queue_candidate_unless_dismissed(
+            result = acquisition_runtime.queue_candidate_unless_dismissed(
                 "Artist", "Album", "http://slskd", {"X-API-KEY": "test"},
                 "peer", [{"filename": "01.flac"}],
             )
@@ -183,12 +183,12 @@ class SlskdTransferListingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "HTTP failure"):
             download_transfer_files("http://slskd", {}, "peer", http_client=FakeHTTP(response))
 
-    def test_legacy_server_adapter_preserves_fetch_contract(self):
-        from navidrome_server import _slskd_download_transfer_files
+    def test_runtime_adapter_preserves_fetch_contract(self):
+        from navidrome_server import acquisition_runtime
 
         response = FakeResponse(payload=[{"directory": "Album", "files": [{"filename": "01.flac"}]}])
-        with patch("navidrome_server.httpx.get", return_value=response) as get:
-            result = _slskd_download_transfer_files("http://slskd", {"X-API-KEY": "test"}, "peer")
+        with patch("acquisition.runtime.httpx.get", return_value=response) as get:
+            result = acquisition_runtime.download_transfer_files("http://slskd", {"X-API-KEY": "test"}, "peer")
         self.assertEqual(result, [{"filename": "01.flac", "_transfer_directory": "Album"}])
         get.assert_called_once_with(
             "http://slskd/api/v0/transfers/downloads/peer",

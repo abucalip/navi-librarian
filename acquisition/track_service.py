@@ -1,8 +1,7 @@
 """Get a single song: search, queue, watch, import and dismiss (D-016: outside the server).
 
-Each function takes the librarian object that ``app.api.dependencies.get_librarian`` returns and
-reads its helpers by attribute at call time, the adapter pattern ``discovery/lens_service.py``
-uses. A song is one row of the acquisition table whose "album" is a synthetic name
+Track and album jobs share the acquisition runtime's database and transition lock.
+A song is one row of the acquisition table whose "album" is a synthetic name
 (``track_job_album``) so every album job keeps its own identity; the row's details carry
 ``kind: "track"`` and the real album and title. Its candidate stores the file under
 ``track_file``, never ``files``, so the album watcher's restart recovery never claims it.
@@ -23,12 +22,17 @@ from unicodedata import normalize
 import httpx
 
 from acquisition import track_search
+from acquisition.completion import match_completed_album_files, safe_folder_name
+from acquisition.lifecycle import queue_failure_action
 from acquisition.import_hooks import notify_imported
 from acquisition.progress_accounting import observe_progress
 from acquisition.track_destination import DestinationError, plan_destination
 from acquisition.track_import import destination_filename, file_evidence, import_track_file, remove_published_source
 from integrations.slskd import transfers
+from integrations.slskd.quality import quality_tier
+from integrations.slskd.search import album_path_match
 from integrations.slskd.search_polling import collect_search_responses
+from recommendation.music_key import music_key
 
 KIND = "track"
 FAILED_TOKENS = transfers.FAILED_TOKENS
@@ -81,18 +85,18 @@ def _same_track(job, ctx):
             and all(label(saved[key]) == label(ctx[key]) for key in ("artist", "album", "title")))
 
 
-def inbox_download_job(librarian, source):
+def inbox_download_job(runtime, source):
     """Find a saved Inbox job that still owns the download or completed import."""
     return next((
-        _context(job) for job in librarian._discovery_list_acquisition_jobs()
+        _context(job) for job in runtime.list_jobs()
         if job["status"] in INBOX_BLOCKING and _is_track(job)
         and job["details"].get("inbox_source") == source
     ), None)
 
 
-def _find_job(librarian: Any, artist: str, job_album: str) -> dict[str, Any] | None:
-    identity = (librarian._music_key(artist), librarian._music_key(job_album))
-    return next((job for job in librarian._discovery_list_acquisition_jobs()
+def _find_job(runtime: Any, artist: str, job_album: str) -> dict[str, Any] | None:
+    identity = (music_key(artist), music_key(job_album))
+    return next((job for job in runtime.list_jobs()
                  if (job["artist_key"], job["album_key"]) == identity), None)
 
 
@@ -116,8 +120,8 @@ def _details(ctx: dict[str, Any], candidate: dict[str, Any] | None = None, **ext
     return details
 
 
-def _status(librarian: Any, ctx: dict[str, Any], status: str, candidate=None, **extra: Any) -> bool:
-    return librarian._discovery_update_acquisition_status(
+def _status(runtime: Any, ctx: dict[str, Any], status: str, candidate=None, **extra: Any) -> bool:
+    return runtime.update_status(
         ctx["artist"], ctx["job_album"], status, _details(ctx, candidate, **extra),
     )
 
@@ -142,7 +146,7 @@ def _candidate_record(found: dict[str, Any]) -> dict[str, Any]:
 # ---- request -------------------------------------------------------------------------------
 
 def request_track(
-    librarian: Any, artist: str, album: str, title: str,
+    runtime: Any, artist: str, album: str, title: str,
     track_number: int | None = None, year: Any = None, metadata: dict[str, Any] | None = None,
     *, inbox_source: str | None = None, recording_mbid: str | None = None,
 ) -> dict[str, Any]:
@@ -154,53 +158,53 @@ def request_track(
            "title": title, "track_number": track_number, "year": year,
            "inbox_source": inbox_source, "recording_mbid": recording_mbid}
     metadata = dict(metadata or {})
-    identity = (librarian._music_key(artist), librarian._music_key(ctx["job_album"]))
-    lock = librarian._DISCOVERY_IMPORT_TRANSITION_LOCK
+    identity = (music_key(artist), music_key(ctx["job_album"]))
+    lock = runtime.transition_lock
     reply = {"artist": artist, "album": ctx["job_album"]}
 
     with lock:
-        if inbox_source and (existing := _find_job(librarian, artist, ctx["job_album"])):
+        if inbox_source and (existing := _find_job(runtime, artist, ctx["job_album"])):
             if not _same_track(existing, ctx):
                 return {**reply, "ok": False, "status": "identity_conflict",
                         "message": "A different acquisition already uses this job key."}
             if existing["status"] in INBOX_BLOCKING - {"downloading", "importing", "imported"}:
                 return {**reply, "ok": False, "status": "already_in_progress",
                         "message": "Check the existing download before requesting another copy."}
-        if librarian._discovery_is_dismissed(artist, ctx["job_album"]) and not \
-                librarian._discovery_reactivate_dismissed_acquisition(artist, ctx["job_album"], metadata):
+        if runtime.is_dismissed(artist, ctx["job_album"]) and not \
+                runtime.reactivate_dismissed(artist, ctx["job_album"], metadata):
             return {**reply, "ok": False, "status": "dismissed", "message": (
                 "This song is still dismissed and could not be safely reopened. Refresh Acquisitions.")}
-        job = _find_job(librarian, artist, ctx["job_album"])
+        job = _find_job(runtime, artist, ctx["job_album"])
         status = (job or {}).get("status")
         if status in {"importing", "imported"}:
             return {**reply, "ok": False, "status": status,
                     "message": "This song is already being imported or is in the library."}
         with _ACTIVE_LOCK:
             watching = identity in _ACTIVE
-        if watching or status == "downloading" or identity in librarian._DISCOVERY_ACQUIRE_ACTIVE:
+        if watching or status == "downloading" or identity in runtime.active_requests:
             if status == "downloading" and not watching and (job["candidate"] or {}).get("track_file"):
-                _spawn(librarian, _context(job), job["candidate"], job["settings"])
+                _spawn(runtime, _context(job), job["candidate"], job["settings"])
                 return {**reply, "ok": True, "status": "recovery_started",
                         "message": "Resumed monitoring the saved download."}
             return {**reply, "ok": False, "status": "already_in_progress",
                     "message": "A request or download is already active for this song."}
-        librarian._DISCOVERY_ACQUIRE_ACTIVE.add(identity)
+        runtime.active_requests.add(identity)
     try:
-        return _search_and_queue(librarian, ctx, metadata, reply)
+        return _search_and_queue(runtime, ctx, metadata, reply)
     finally:
         with lock:
-            librarian._DISCOVERY_ACQUIRE_ACTIVE.discard(identity)
+            runtime.active_requests.discard(identity)
 
 
-def _search_and_queue(librarian: Any, ctx: dict[str, Any], metadata: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
+def _search_and_queue(runtime: Any, ctx: dict[str, Any], metadata: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
     artist, album, title, job_album = ctx["artist"], ctx["album"], ctx["title"], ctx["job_album"]
     try:
-        base_url, api_key, settings = librarian._slskd_config()
+        base_url, api_key, settings = runtime.slskd_config()
     except ValueError as exc:
-        _status(librarian, ctx, "settings_required", message=str(exc), metadata=metadata)
+        _status(runtime, ctx, "settings_required", message=str(exc), metadata=metadata)
         return {**reply, "ok": False, "status": "settings_required", "message": str(exc)}
     headers = {"X-API-KEY": api_key}
-    priority = settings.get("quality_priority", librarian._DISCOVERY_SETTINGS_DEFAULTS["quality_priority"])
+    priority = settings.get("quality_priority", runtime.settings_defaults["quality_priority"])
     try:
         from integrations.slskd.search import response_items
 
@@ -211,13 +215,13 @@ def _search_and_queue(librarian: Any, ctx: dict[str, Any], metadata: dict[str, A
         )
         found = track_search.extract_track_candidates(
             list(search["payload_by_peer"].values()), artist, album, title, priority,
-            music_key=librarian._music_key, album_path_match=librarian._slskd_album_path_match,
-            quality_tier=librarian._slskd_quality_tier,
+            music_key=music_key, album_path_match=album_path_match,
+            quality_tier=quality_tier,
         )
         if not found:
             message = ("No single file clearly matching this song was found. "
                        "You can try again later.")
-            _status(librarian, ctx, "no_matches", message=message, metadata=metadata,
+            _status(runtime, ctx, "no_matches", message=message, metadata=metadata,
                     search_queries_attempted=search["search_attempts"],
                     peer_responses_seen=len(search["payload_by_peer"]))
             return {**reply, "ok": True, "status": "no_matches", "message": message}
@@ -228,13 +232,13 @@ def _search_and_queue(librarian: Any, ctx: dict[str, Any], metadata: dict[str, A
             record["fallback_candidates"] = records[index + 1:index + 1 + MAX_FALLBACKS]
             file = [dict(record["track_file"])]
             try:
-                queued = librarian._discovery_queue_candidate_unless_dismissed(
+                queued = runtime.queue_candidate_unless_dismissed(
                     artist, job_album, base_url, headers, record["username"], file)
                 if queued is None:
                     return {**reply, "ok": False, "status": "dismissed",
                             "message": "This song was dismissed before a source could be queued."}
             except httpx.HTTPError as exc:
-                action = librarian._slskd_queue_failure_action(exc)
+                action = queue_failure_action(exc)
                 code = getattr(getattr(exc, "response", None), "status_code", None)
                 if action == "retry_source":
                     failures.append({"username": record["username"], "http_status": code})
@@ -242,9 +246,9 @@ def _search_and_queue(librarian: Any, ctx: dict[str, Any], metadata: dict[str, A
                 if action == "fatal":
                     message = (f"slskd rejected the queue request with HTTP {code}; "
                                "check the API key and its permissions.")
-                    _status(librarian, ctx, "slskd_error", message=message, metadata=metadata)
+                    _status(runtime, ctx, "slskd_error", message=message, metadata=metadata)
                     return {**reply, "ok": False, "status": "slskd_error", "message": message}
-                _start(librarian, ctx, record, settings, metadata)
+                _start(runtime, ctx, record, settings, metadata)
                 return {**reply, "ok": True, "status": "queued_unconfirmed", "message": (
                     "The queue request returned an HTTP error, so its outcome is uncertain. "
                     "Monitoring this source before trying another.")}
@@ -252,35 +256,35 @@ def _search_and_queue(librarian: Any, ctx: dict[str, Any], metadata: dict[str, A
                 failures.append({"username": record["username"], "error": "invalid"})
                 continue
 
-            started = librarian._slskd_candidate_start_state(
+            started = runtime.candidate_start_state(
                 base_url, headers, _as_album_candidate(record), timeout=8)
             if started is False:
                 download_root = Path(str(settings.get("slskd_downloads_path")
-                                         or librarian._DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"])).expanduser()
-                if not librarian._discovery_cancel_and_clean_source(
+                                         or runtime.settings_defaults["slskd_downloads_path"])).expanduser()
+                if not runtime.cancel_and_clean_source(
                         download_root, _as_album_candidate(record), base_url, headers):
                     message = ("The first source did not start, and cleanup could not be confirmed. "
                                "Check the acquisition status before retrying.")
-                    with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-                        if not librarian._discovery_is_dismissed(artist, job_album):
-                            librarian._discovery_save_acquisition_job(
+                    with runtime.transition_lock:
+                        if not runtime.is_dismissed(artist, job_album):
+                            runtime.save_job(
                                 artist, job_album, "source_switch_failed",
                                 _details(ctx, record, message=message, metadata=metadata),
                                 candidate=record, settings=_safe_settings(settings))
                     return {**reply, "ok": False, "status": "source_switch_failed", "message": message}
                 failures.append({"username": record["username"], "error": "download_did_not_start"})
                 continue
-            _start(librarian, ctx, record, settings, metadata)
+            _start(runtime, ctx, record, settings, metadata)
             return {**reply, "ok": True, "status": "queued" if started else "queued_unconfirmed",
                     "source_username": record["username"],
                     "message": "Download started. The song will be moved into the music library when it finishes."}
 
         message = "None of the matching sources started a download. Check slskd and try again."
-        _status(librarian, ctx, "queue_failed", message=message, attempts=failures, metadata=metadata)
+        _status(runtime, ctx, "queue_failed", message=message, attempts=failures, metadata=metadata)
         return {**reply, "ok": False, "status": "queue_failed", "message": message}
     except (httpx.HTTPError, ValueError, TypeError) as exc:
         message = f"slskd request failed: {type(exc).__name__}"
-        _status(librarian, ctx, "slskd_error", message=message, detail=str(exc)[:300], metadata=metadata)
+        _status(runtime, ctx, "slskd_error", message=message, detail=str(exc)[:300], metadata=metadata)
         return {**reply, "ok": False, "status": "slskd_error", "message": message}
 
 
@@ -290,40 +294,40 @@ def _safe_settings(settings: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in (settings or {}).items() if key not in {"slskd_api_key", "api_key"}}
 
 
-def _start(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any], metadata=None) -> bool:
+def _start(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any], metadata=None) -> bool:
     """Persist the queued download, then watch it. False when dismissed or already watched."""
-    identity = (librarian._music_key(ctx["artist"]), librarian._music_key(ctx["job_album"]))
-    with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-        if librarian._discovery_is_dismissed(ctx["artist"], ctx["job_album"]):
+    identity = (music_key(ctx["artist"]), music_key(ctx["job_album"]))
+    with runtime.transition_lock:
+        if runtime.is_dismissed(ctx["artist"], ctx["job_album"]):
             return False
         with _ACTIVE_LOCK:
             if identity in _ACTIVE:
                 return False
         extra = {"metadata": dict(metadata)} if isinstance(metadata, dict) else {}
-        librarian._discovery_save_acquisition_job(
+        runtime.save_job(
             ctx["artist"], ctx["job_album"], "downloading", _details(ctx, candidate, **extra),
             candidate=candidate, settings=_safe_settings(settings))
-    return _spawn(librarian, ctx, candidate, settings)
+    return _spawn(runtime, ctx, candidate, settings)
 
 
-def _spawn(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any]) -> bool:
-    identity = (librarian._music_key(ctx["artist"]), librarian._music_key(ctx["job_album"]))
+def _spawn(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any]) -> bool:
+    identity = (music_key(ctx["artist"]), music_key(ctx["job_album"]))
     with _ACTIVE_LOCK:
         if identity in _ACTIVE:
             return False
         _ACTIVE.add(identity)
 
     def monitor_error(exc, message):
-        with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-            job = _find_job(librarian, ctx["artist"], ctx["job_album"])
+        with runtime.transition_lock:
+            job = _find_job(runtime, ctx["artist"], ctx["job_album"])
             if job and job["status"] in {"imported", "importing"}:
                 return  # Preserve publication evidence for the next recovery pass.
-            _status(librarian, ctx, "monitor_error", candidate, error=type(exc).__name__, message=message)
+            _status(runtime, ctx, "monitor_error", candidate, error=type(exc).__name__, message=message)
 
     def run() -> None:
         try:
-            if not _recover_track(librarian, ctx, candidate, settings):
-                watch_track(librarian, ctx, candidate, settings)
+            if not _recover_track(runtime, ctx, candidate, settings):
+                watch_track(runtime, ctx, candidate, settings)
         except Exception as exc:
             monitor_error(exc, "Song watcher stopped unexpectedly.")
         finally:
@@ -362,14 +366,14 @@ def _transferred(record: dict[str, Any] | None) -> int:
     return 0
 
 
-def watch_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any], *,
+def watch_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any], *,
                 clock: Any = time, poll_seconds: float = 2) -> None:
     """Poll one queued song; import it when it is complete and verified on disk."""
-    base_url, api_key, _ = librarian._slskd_config()
+    base_url, api_key, _ = runtime.slskd_config()
     headers = {"X-API-KEY": api_key}
     artist, job_album = ctx["artist"], ctx["job_album"]
     download_root = Path(str(settings.get("slskd_downloads_path")
-                             or librarian._DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"])).expanduser().resolve()
+                             or runtime.settings_defaults["slskd_downloads_path"])).expanduser().resolve()
     file = candidate["track_file"]
     name, size = _basename(file["filename"]).casefold(), int(file["size"])
     deadline = clock.monotonic() + WATCH_SECONDS
@@ -378,9 +382,9 @@ def watch_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], 
 
     while clock.monotonic() < deadline:
         try:
-            if librarian._discovery_is_dismissed(artist, job_album):
+            if runtime.is_dismissed(artist, job_album):
                 return
-            tracked = librarian._slskd_download_transfer_files(base_url, headers, candidate["username"])
+            tracked = runtime.download_transfer_files(base_url, headers, candidate["username"])
             record = _best_record(tracked, name)
             state = transfers.state_tokens((record or {}).get("state"))
             current = _transferred(record)
@@ -400,10 +404,10 @@ def watch_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], 
                                                            [dict(file)], http_client=httpx)
                         except Exception:
                             pass  # counted as an attempt; the next poll re-evaluates
-                        _status(librarian, ctx, "downloading", candidate, track_retries=retries,
+                        _status(runtime, ctx, "downloading", candidate, track_retries=retries,
                                 message="Retrying the failed song from the same source.")
                 elif candidate.get("fallback_candidates"):
-                    candidate = _switch_source(librarian, ctx, candidate, settings, download_root, base_url, headers)
+                    candidate = _switch_source(runtime, ctx, candidate, settings, download_root, base_url, headers)
                     if candidate is None:
                         return
                     file = candidate["track_file"]
@@ -411,10 +415,10 @@ def watch_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], 
                     last_bytes, last_progress_at = 0, clock.monotonic()
                     retries, last_retry_at, failed_since = 0, None, None
                 elif now - failed_since >= FAILED_GRACE_SECONDS:
-                    _status(librarian, ctx, "download_failed", candidate, states=sorted(state))
+                    _status(runtime, ctx, "download_failed", candidate, states=sorted(state))
                     return
             elif not done and progress["stalled_for"] >= STALL_SECONDS and candidate.get("fallback_candidates"):
-                candidate = _switch_source(librarian, ctx, candidate, settings, download_root, base_url, headers)
+                candidate = _switch_source(runtime, ctx, candidate, settings, download_root, base_url, headers)
                 if candidate is None:
                     return
                 file = candidate["track_file"]
@@ -425,29 +429,29 @@ def watch_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], 
                 failed_since = None
 
             if done:
-                inspection = librarian._discovery_inspect_completed_album(download_root, _as_album_candidate(candidate))
+                inspection = runtime.inspect_completed_album(download_root, _as_album_candidate(candidate))
                 if inspection["path"] is None:
-                    _status(librarian, ctx, "download_complete_waiting_for_folder", candidate,
+                    _status(runtime, ctx, "download_complete_waiting_for_folder", candidate,
                             downloads_path=str(download_root), **inspection["diagnostics"])
                 else:
-                    result = import_completed_track(librarian, ctx, candidate, inspection["path"])
+                    result = import_completed_track(runtime, ctx, candidate, inspection["path"])
                     if result in {"dismissed", "failed", "imported"}:
                         return
         except Exception as exc:
-            _status(librarian, ctx, "monitor_error", candidate, error=type(exc).__name__,
+            _status(runtime, ctx, "monitor_error", candidate, error=type(exc).__name__,
                     error_message=str(exc)[:500])
         clock.sleep(poll_seconds)
-    _status(librarian, ctx, "monitor_timeout", candidate)
+    _status(runtime, ctx, "monitor_timeout", candidate)
 
 
-def _switch_source(librarian, ctx, candidate, settings, download_root, base_url, headers):
+def _switch_source(runtime, ctx, candidate, settings, download_root, base_url, headers):
     """Clean the failed source and queue the next one; None when the watcher should stop."""
-    with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-        if librarian._discovery_is_dismissed(ctx["artist"], ctx["job_album"]):
+    with runtime.transition_lock:
+        if runtime.is_dismissed(ctx["artist"], ctx["job_album"]):
             return None
-        if not librarian._discovery_cancel_and_clean_source(
+        if not runtime.cancel_and_clean_source(
                 download_root, _as_album_candidate(candidate), base_url, headers):
-            _status(librarian, ctx, "source_switch_failed", candidate, error=(
+            _status(runtime, ctx, "source_switch_failed", candidate, error=(
                 "The current source could not be safely cancelled and cleaned. No other source was queued."))
             return None
         fallbacks = list(candidate.get("fallback_candidates") or [])
@@ -459,43 +463,43 @@ def _switch_source(librarian, ctx, candidate, settings, download_root, base_url,
                                                [dict(nxt["track_file"])], http_client=httpx)
             except Exception:
                 continue
-            librarian._discovery_save_acquisition_job(
+            runtime.save_job(
                 ctx["artist"], ctx["job_album"], "downloading",
                 _details(ctx, nxt, message="Switched to the next source."),
                 candidate=nxt, settings=_safe_settings(settings))
             return nxt
-        _status(librarian, ctx, "queue_failed", candidate,
+        _status(runtime, ctx, "queue_failed", candidate,
                 message="No other source could be queued for this song.")
         return None
 
 
-def import_completed_track(librarian: Any, ctx: dict[str, Any], candidate: dict[str, Any], source_folder: Path) -> str:
+def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], source_folder: Path) -> str:
     """Import the verified file unless dismissal wins; returns dismissed, failed or imported."""
     artist, job_album = ctx["artist"], ctx["job_album"]
     file = candidate["track_file"]
-    with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-        if librarian._discovery_is_dismissed(artist, job_album):
+    with runtime.transition_lock:
+        if runtime.is_dismissed(artist, job_album):
             return "dismissed"
         try:
-            root = Path(librarian.MUSIC_DIR).expanduser().resolve(strict=True)
+            root = Path(runtime.music_dir).expanduser().resolve(strict=True)
             if not root.is_dir():
                 raise OSError("not a directory")
         except (OSError, RuntimeError, TypeError, ValueError):
-            _status(librarian, ctx, "library_mount_unavailable", candidate, source_folder=str(source_folder))
+            _status(runtime, ctx, "library_mount_unavailable", candidate, source_folder=str(source_folder))
             return "failed"
-        matched = librarian._discovery_match_completed_album_files(source_folder, _as_album_candidate(candidate))
+        matched = match_completed_album_files(source_folder, _as_album_candidate(candidate))
         if not matched or len(matched) != 1:
-            _status(librarian, ctx, "download_complete_move_failed", candidate,
+            _status(runtime, ctx, "download_complete_move_failed", candidate,
                     source_folder=str(source_folder), error="The downloaded file could not be verified by name and size.")
             return "failed"
         local = next(iter(matched.values()))
         try:
             album_dir = plan_destination(root, artist, ctx["album"],
-                                         safe_folder_name=librarian._discovery_safe_folder_name,
-                                         music_key=librarian._music_key)
+                                         safe_folder_name=safe_folder_name,
+                                         music_key=music_key)
             name = destination_filename(file["filename"])
         except OSError as exc:
-            _status(librarian, ctx, "download_complete_move_failed", candidate,
+            _status(runtime, ctx, "download_complete_move_failed", candidate,
                     source_folder=str(source_folder), error=str(exc))
             return "failed"
         journal = {"source_folder": str(source_folder), "source_file": str(local),
@@ -507,27 +511,27 @@ def import_completed_track(librarian: Any, ctx: dict[str, Any], candidate: dict[
                 raise FileExistsError(str(album_dir / name))
             identity, digest = file_evidence(local)
             journal.update(source_identity=identity, sha256=digest)
-            if not _status(librarian, ctx, "importing", candidate, **journal):
+            if not _status(runtime, ctx, "importing", candidate, **journal):
                 return "failed"
             import_track_file(local, album_dir, root, file["filename"], int(file["size"]),
                               expected_identity=identity, defer_cleanup=True)
         except FileExistsError:
-            _status(librarian, ctx, "destination_exists", candidate, source_folder=str(source_folder),
+            _status(runtime, ctx, "destination_exists", candidate, source_folder=str(source_folder),
                     destination=str(album_dir), error="A file with this name is already in the album folder.")
             return "failed"
         except OSError as exc:
-            _status(librarian, ctx, "download_complete_move_failed", candidate,
+            _status(runtime, ctx, "download_complete_move_failed", candidate,
                     source_folder=str(source_folder), destination=str(album_dir), error=str(exc))
             return "failed"
         except Exception as exc:
-            _status(librarian, ctx, "download_complete_move_failed", candidate,
+            _status(runtime, ctx, "download_complete_move_failed", candidate,
                     source_folder=str(source_folder), destination=str(album_dir),
                     error=f"Unexpected import error ({type(exc).__name__}): {exc}")
             return "failed"
-        return _finish_publication(librarian, ctx, candidate, journal)
+        return _finish_publication(runtime, ctx, candidate, journal)
 
 
-def _finish_publication(librarian, ctx, candidate, journal):
+def _finish_publication(runtime, ctx, candidate, journal):
     source = Path(journal["source_file"])
     try:
         remove_published_source(source, journal["source_identity"])
@@ -542,17 +546,17 @@ def _finish_publication(librarian, ctx, candidate, journal):
             pass
     first_publication = "imported_at" not in journal
     journal.setdefault("imported_at", time.time())
-    if not _status(librarian, ctx, "imported", candidate, **journal):
+    if not _status(runtime, ctx, "imported", candidate, **journal):
         return "failed"
     if first_publication:
         notify_imported(ctx["artist"], ctx["album"])
     return "imported"
 
 
-def _recover_track(librarian, ctx, candidate, settings):
+def _recover_track(runtime, ctx, candidate, settings):
     """Reconcile a published song or restart a verified, interrupted copy."""
-    with librarian._DISCOVERY_IMPORT_TRANSITION_LOCK:
-        job = _find_job(librarian, ctx["artist"], ctx["job_album"])
+    with runtime.transition_lock:
+        job = _find_job(runtime, ctx["artist"], ctx["job_album"])
         if not job:
             return False
         details = job["details"]
@@ -560,13 +564,13 @@ def _recover_track(librarian, ctx, candidate, settings):
                 job["status"] == "imported" and details.get("cleanup_pending")):
             return False
         try:
-            root = Path(librarian.MUSIC_DIR).expanduser().resolve(strict=True)
+            root = Path(runtime.music_dir).expanduser().resolve(strict=True)
             folder = plan_destination(root, ctx["artist"], ctx["album"],
-                                      safe_folder_name=librarian._discovery_safe_folder_name,
-                                      music_key=librarian._music_key)
+                                      safe_folder_name=safe_folder_name,
+                                      music_key=music_key)
             dest = folder / destination_filename(candidate["track_file"]["filename"])
             downloads = Path(settings.get("slskd_downloads_path") or
-                             librarian._DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"]).expanduser().resolve(strict=True)
+                             runtime.settings_defaults["slskd_downloads_path"]).expanduser().resolve(strict=True)
             source = Path(details["source_file"])
             if (root.stat().st_dev != details["music_root_device"] or str(dest) != details["destination"]
                     or downloads not in source.parent.parents or source.resolve() != source
@@ -580,20 +584,20 @@ def _recover_track(librarian, ctx, candidate, settings):
                 if job["status"] == "imported" or file_evidence(source) != (
                         journal["source_identity"], journal["sha256"]):
                     raise OSError("Could not verify the interrupted import")
-                import_completed_track(librarian, ctx, candidate, source.parent)
+                import_completed_track(runtime, ctx, candidate, source.parent)
                 return True
             if identity[0] != root.stat().st_dev or digest != journal["sha256"]:
                 raise OSError("Destination does not match the verified download")
             if job["status"] == "imported":
                 journal["imported_at"] = details["imported_at"]
-            _finish_publication(librarian, ctx, candidate, journal)
+            _finish_publication(runtime, ctx, candidate, journal)
         except (OSError, KeyError, RuntimeError, ValueError) as exc:
             if job["status"] == "imported":
-                librarian._discovery_update_acquisition_status(
+                runtime.update_status(
                     ctx["artist"], ctx["job_album"], "imported",
                     {**details, "cleanup_error": str(exc), "cleanup_retry_at": time.time() + 60})
             else:
-                _status(librarian, ctx, "download_complete_move_failed", candidate,
+                _status(runtime, ctx, "download_complete_move_failed", candidate,
                         source_folder=details.get("source_folder"), destination=details.get("destination"),
                         error=f"Interrupted song import requires review: {exc}")
         return True
@@ -601,24 +605,24 @@ def _recover_track(librarian, ctx, candidate, settings):
 
 # ---- dismiss, status ------------------------------------------------------------------------
 
-def dismiss_track(librarian: Any, artist: str, job_album: str) -> dict[str, Any] | None:
+def dismiss_track(runtime: Any, artist: str, job_album: str) -> dict[str, Any] | None:
     """Dismiss a song and remove only its own download; None when the row is not a song."""
     try:
-        lock = librarian._DISCOVERY_IMPORT_TRANSITION_LOCK
-        if not (probe := _find_job(librarian, artist, job_album)) or not _is_track(probe):
+        lock = runtime.transition_lock
+        if not (probe := _find_job(runtime, artist, job_album)) or not _is_track(probe):
             return None
     except Exception:
         return None  # not a song, or the rows cannot be read: the album path decides
     with lock:
-        job = _find_job(librarian, artist, job_album)
+        job = _find_job(runtime, artist, job_album)
         if job is None or not _is_track(job):
             return None
         if job["status"] == "dismissed":
             return {"ok": True, "status": "dismissed", "message": "Acquisition is already dismissed."}
         ctx, candidate = _context(job), job["candidate"] or {}
         if job["status"] == "imported" and job["details"].get("cleanup_pending"):
-            _recover_track(librarian, ctx, candidate, job["settings"])
-            job = _find_job(librarian, artist, job_album)
+            _recover_track(runtime, ctx, candidate, job["settings"])
+            job = _find_job(runtime, artist, job_album)
             if job["details"].get("cleanup_pending"):
                 return {"ok": False, "error": "Song imported; its downloaded copy still needs cleanup."}
         if job["status"] not in FILELESS:
@@ -627,10 +631,10 @@ def dismiss_track(librarian: Any, artist: str, job_album: str) -> dict[str, Any]
                     "The song may have a download file, but its source inventory is missing. "
                     "For safety, the card was not dismissed and no files were deleted.")}
             try:
-                base_url, api_key, current = librarian._slskd_config()
+                base_url, api_key, current = runtime.slskd_config()
                 root = (current.get("slskd_downloads_path") or job["settings"].get("slskd_downloads_path")
-                        or librarian._DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"])
-                cleaned = librarian._discovery_cancel_and_clean_source(
+                        or runtime.settings_defaults["slskd_downloads_path"])
+                cleaned = runtime.cancel_and_clean_source(
                     root, _as_album_candidate(candidate), base_url, {"X-API-KEY": api_key})
             except Exception:
                 cleaned = False
@@ -638,14 +642,14 @@ def dismiss_track(librarian: Any, artist: str, job_album: str) -> dict[str, Any]
                 return {"ok": False, "error": (
                     "Could not safely cancel this song and remove its download file. Nothing was "
                     "dismissed; check the download folder and acquisition settings.")}
-        librarian._discovery_update_acquisition_status(
+        runtime.update_status(
             artist, job_album, "dismissed",
             _details(ctx, candidate or None, dismissed_at=time.time(), cleanup_confirmed=True))
     return {"ok": True, "status": "dismissed",
             "message": "Song dismissed and its safely identified download file was removed."}
 
 
-def _live_progress(librarian: Any, job: dict[str, Any]) -> dict[str, Any] | None:
+def _live_progress(runtime: Any, job: dict[str, Any]) -> dict[str, Any] | None:
     candidate = job.get("candidate") or {}
     file = candidate.get("track_file")
     if not file or not candidate.get("username"):
@@ -653,8 +657,8 @@ def _live_progress(librarian: Any, job: dict[str, Any]) -> dict[str, Any] | None
     unavailable = {"available": False, "total_tracks": 1, "remaining_tracks": 1, "completed_tracks": 0,
                    "percent": None, "speed_bytes_per_second": None}
     try:
-        base_url, api_key, _ = librarian._slskd_config()
-        tracked = librarian._slskd_download_transfer_files(base_url, {"X-API-KEY": api_key}, candidate["username"])
+        base_url, api_key, _ = runtime.slskd_config()
+        tracked = runtime.download_transfer_files(base_url, {"X-API-KEY": api_key}, candidate["username"])
     except Exception:
         return unavailable
     expected, matched = transfers.match_expected_transfer_records([dict(file)], tracked)
@@ -663,7 +667,7 @@ def _live_progress(librarian: Any, job: dict[str, Any]) -> dict[str, Any] | None
     key = (job["artist_key"], job["album_key"])
     speed = None
     try:
-        speed = librarian._DISCOVERY_PROGRESS_SNAPSHOTS.estimate(
+        speed = runtime.progress_snapshots.estimate(
             key, summary["file_byte_snapshot"], time.monotonic(), transfers.estimate_transfer_speed)
     except Exception:
         pass
@@ -677,13 +681,13 @@ def _live_progress(librarian: Any, job: dict[str, Any]) -> dict[str, Any] | None
     }
 
 
-def augment_status(librarian: Any, payload: Any) -> Any:
+def augment_status(runtime: Any, payload: Any) -> Any:
     """Resume watchers for songs interrupted by a restart and add live progress to song cards.
 
     Never raises: the status payload is returned unchanged when nothing applies or on any error.
     """
     try:
-        songs = [job for job in librarian._discovery_list_acquisition_jobs()
+        songs = [job for job in runtime.list_jobs()
                  if _is_track(job) and (job["status"] in RESUMABLE | {"importing"}
                                         or (job["status"] == "imported" and job["details"].get("cleanup_pending")
                                             and job["details"].get("cleanup_retry_at", 0) <= time.time()))]
@@ -694,9 +698,9 @@ def augment_status(librarian: Any, payload: Any) -> Any:
         for job in songs:
             candidate = job["candidate"] or {}
             if candidate.get("track_file") and candidate.get("username"):
-                _spawn(librarian, _context(job), candidate, job["settings"])
+                _spawn(runtime, _context(job), candidate, job["settings"])
             entry = entries.get((job["artist"], job["album"]))
-            progress = _live_progress(librarian, job) if entry is not None and job["status"] in RESUMABLE - {"monitor_error"} else None
+            progress = _live_progress(runtime, job) if entry is not None and job["status"] in RESUMABLE - {"monitor_error"} else None
             if entry is not None and progress is not None:
                 entry["details"] = {**(entry.get("details") or {}), "live_progress": progress}
     except Exception:
