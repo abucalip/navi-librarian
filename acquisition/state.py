@@ -1,9 +1,7 @@
 """Dependency-injected persistence for acquisition job state.
 
 The legacy server supplies its existing schema initializer, database path,
-identity normalization, and clock. This module intentionally owns only the
-authoritative acquisition-row read/write mechanics; status transition locking
-and secondary feedback projections remain with the server adapters.
+identity normalization, clock, and shared transition lock.
 """
 from __future__ import annotations
 
@@ -73,6 +71,43 @@ def save_job(artist, album, status, details=None, *, candidate=None, settings=No
             ),
         )
         db.commit()
+
+
+def update_status(artist, album, status, details=None, *, services):
+    """Persist acquisition state and best-effort mirror it to For Me.
+
+    Return True only when the authoritative acquisition row was persisted.
+    Feedback metadata is a secondary projection and must not turn a successful
+    acquisition-state write into a reported persistence failure.
+    """
+    details = details or {}
+    try:
+        with services["transition_lock"]:
+            if status != "dismissed" and services["is_dismissed"](artist, album):
+                return False
+            services["save_job"](artist, album, status, details)
+
+            try:
+                music_key = services["music_key"]
+                identity = (music_key(artist), music_key(album))
+                row = next((
+                    item for item in services["feedback_rows"]()
+                    if item["scope"] == "album" and item["status"] == "for_me"
+                    and item["artist_key"] == identity[0] and item["album_key"] == identity[1]
+                ), None)
+                if row:
+                    metadata = row.get("metadata") or {}
+                    metadata["auto_acquisition"] = {
+                        "status": status, "updated_at": services["clock"](), **details
+                    }
+                    services["save_feedback"]("album", artist, album, "for_me", metadata)
+            except Exception:
+                # Feedback is a secondary view; the acquisition row is authoritative.
+                pass
+            return True
+    except Exception:
+        # Callers that are about to mutate files can now stop if persistence failed.
+        return False
 
 
 def list_jobs(*, services):
