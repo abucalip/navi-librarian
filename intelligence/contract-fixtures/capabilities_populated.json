@@ -34,7 +34,7 @@
     "generation": 1,
     "graph_coverage": "partial",
     "listenbrainz_connected": true,
-    "schema_version": 9,
+    "schema_version": 10,
     "sonic_available": false
   }
 }

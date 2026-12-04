@@ -23,6 +23,7 @@ ENTRY_NAMES = [
     "lens_lists",
     "local_mix_refresh",
     "playlist_reconcile",
+    "radio_mix_finalize",
 ]
 
 
