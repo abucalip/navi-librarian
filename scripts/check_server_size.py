@@ -8,7 +8,7 @@ from pathlib import Path
 
 # Keep the compatibility/orchestration entry point lean: new domain logic belongs
 # in a focused module with direct-import tests, not in navidrome_server.py.
-SERVER_LINE_LIMIT = 2650
+SERVER_LINE_LIMIT = 578
 TOP_LEVEL_FUNCTION_LINE_LIMIT = 280
 FUNCTION_EXCEPTIONS: dict[str, dict[str, object]] = {}
 

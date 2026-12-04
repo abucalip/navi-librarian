@@ -5,8 +5,8 @@ from scripts.check_server_size import FUNCTION_EXCEPTIONS, SERVER_LINE_LIMIT, ch
 
 
 class ServerSizeGuardTests(unittest.TestCase):
-    def test_server_ceiling_is_tightened_with_small_growth_buffer(self):
-        self.assertEqual(SERVER_LINE_LIMIT, 2650)
+    def test_server_ceiling_matches_the_post_refactor_line_count(self):
+        self.assertEqual(SERVER_LINE_LIMIT, 578)
 
     def test_accepts_source_at_line_and_function_limits(self):
         source = "def small():\n    return 1\n"

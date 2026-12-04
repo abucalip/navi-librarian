@@ -246,6 +246,6 @@ python scripts/check_lint_changed.py --base origin/main
 
 ---
 
-## Ratchet Tightening (Optional Follow-Up)
+## Ratchet Tightening
 
-After each phase merges to `main`, lower `SERVER_LINE_LIMIT` in `scripts/check_server_size.py` (and remove `FUNCTION_EXCEPTIONS["recommend_new_music"]` after Slice S3a) so `navidrome_server.py` cannot grow back.
+Completed after S7 merged. The total line limit is 578, the post-refactor size of `navidrome_server.py`. The temporary `recommend_new_music` exception was removed in S3a.
