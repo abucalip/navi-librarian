@@ -4,6 +4,7 @@ A scheduled refresh in the worker and a manual or read-triggered refresh in the 
 same list at once. The other process is played by a second store connection (a ``running`` row) or by a real
 subprocess. Every store is a temporary file; no provider, Navidrome or real recommendation run is made.
 """
+import json
 import subprocess
 import sys
 import tempfile
@@ -15,13 +16,39 @@ from types import SimpleNamespace
 from unittest import mock
 
 import navidrome_server as server
-from discovery import lens_service, refresh_guard
+from discovery import lens_service, refresh, refresh_guard
 from intelligence.jobs import enqueue, status
 from intelligence.store import ensure_store, open_store
 
 ROOT = Path(__file__).resolve().parents[1]
 JOB = refresh_guard.JOB
 BUSY_PERSONAL = {"ok": False, "status": "already_running", "list": "personal"}
+
+
+def test_manual_refresh_dispatch_validates_and_runs_personal_inline():
+    personal = mock.Mock(return_value=BUSY_PERSONAL)
+    other = mock.Mock()
+    thread = mock.Mock()
+
+    def request(list_name, count):
+        return json.loads(refresh.start_refresh_list(
+            list_name, count, refresh_personal_fn=personal, refresh_other_fn=other, thread_factory=thread,
+        ))
+
+    assert request("for_me", 10)["error"].startswith("list_name must be")
+    assert request("all", 21)["error"] == "count must be between 1 and 20"
+    personal.assert_not_called()
+    assert request("personal", 7) == BUSY_PERSONAL
+    personal.assert_called_once_with(7)
+    thread.assert_not_called()
+
+    assert request("new_releases", 7)["status"] == "started"
+    thread.assert_called_once_with(
+        target=other, args=("new_releases",), name="navidrome-refresh-new_releases", daemon=True,
+    )
+    thread.return_value.start.assert_called_once_with()
+    other.assert_not_called()
+
 
 # The other process: holds the "personal" refresh until the test creates the release file.
 HOLDER = """
