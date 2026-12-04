@@ -462,6 +462,66 @@ class WatchTests(unittest.TestCase):
         self.assertEqual((self.lib.music_dir / "Pink Floyd" / "Dark Side" / "04 Time.flac").read_bytes(), b"audio")
         self.assertEqual(self.job()["details"]["kind"], "track")
 
+    def test_a_flat_download_is_imported_without_removing_the_download_root(self):
+        source = self.lib.downloads / "04 Time.flac"
+        (self.folder / source.name).rename(source)
+        self.folder.rmdir()
+        self.lib.transfers = [self.done_record()]
+        self.watch()
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertFalse(source.exists())
+        self.assertTrue(self.lib.downloads.is_dir())
+
+    def test_a_waiting_song_resumes_in_a_custom_folder_after_slskd_clears_the_record(self):
+        self.folder.rename(self.lib.downloads / "custom")
+        self.lib.update_status(self.ctx["artist"], self.ctx["job_album"], "download_complete_waiting_for_folder")
+        with patch.object(self.lib, "download_transfer_files", side_effect=AssertionError("no record needed")):
+            self.watch()
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertEqual(Path(self.job()["details"]["destination"]).read_bytes(), b"audio")
+
+    def test_ambiguous_matches_in_custom_folders_are_preserved(self):
+        other = self.lib.downloads / "other"
+        self.folder.rename(other)
+        duplicate = self.lib.downloads / "04 Time.flac"
+        duplicate.write_bytes(b"other")
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "WATCH_SECONDS", 6):
+            self.watch()
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
+        self.assertEqual((other / duplicate.name).read_bytes(), b"audio")
+        self.assertEqual(duplicate.read_bytes(), b"other")
+
+    def test_a_symlink_outside_downloads_is_not_imported(self):
+        outside = self.lib.root / "outside"
+        self.folder.rename(outside)
+        self.folder.symlink_to(outside, target_is_directory=True)
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "WATCH_SECONDS", 6):
+            self.watch()
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
+        self.assertEqual((outside / "04 Time.flac").read_bytes(), b"audio")
+
+    def test_a_same_named_completed_transfer_from_another_folder_is_not_used(self):
+        self.lib.transfers = [{**self.done_record(), "filename": "Music/Other/04 Time.flac"}]
+        with patch.object(track_service, "WATCH_SECONDS", 6):
+            self.watch()
+        self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
+        self.assertEqual((self.folder / "04 Time.flac").read_bytes(), b"audio")
+
+    def test_flat_download_recovery_cleans_the_file_and_keeps_the_download_root(self):
+        source = self.lib.downloads / "04 Time.flac"
+        (self.folder / source.name).rename(source)
+        self.folder.rmdir()
+        self.lib.transfers = [self.done_record()]
+        with patch.object(track_service, "_finish_publication", return_value="imported"):
+            self.watch()
+        self.assertEqual(self.job()["status"], "importing")
+        self.assertTrue(track_service._recover_track(self.lib, self.ctx, self.candidate, self.settings))
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertFalse(source.exists())
+        self.assertTrue(self.lib.downloads.is_dir())
+
     def test_restart_after_copy_finishes_without_downloading_again(self):
         self.lib.transfers = [self.done_record()]
         with patch.object(track_service, "_finish_publication", return_value="imported"):
@@ -532,7 +592,7 @@ class WatchTests(unittest.TestCase):
 
     def test_dismissal_wins_over_a_completed_import_check(self):
         self.lib.transfers = [self.done_record()]
-        with patch.object(self.lib, "is_dismissed", side_effect=[False, True]):
+        with patch.object(self.lib, "is_dismissed", side_effect=[False, False, True]):
             self.watch()
         self.assertFalse((self.lib.music_dir / "Pink Floyd").exists())
 

@@ -458,6 +458,7 @@ def test_download_import_and_reconcile_disposable_fixture(inbox, download, monke
     monkeypatch.setattr(download.service, "notify_imported", lambda *_: None)
     assert download.service.import_completed_track(
         download.acquisition, download.monitor["ctx"], download.monitor["candidate"], folder,
+        download_root=download.acquisition.downloads,
     ) == "imported"
     assert (download.acquisition.music_dir / "Artist" / "Album" / "Missing.flac").read_bytes() == b"abc"
     download.remote.songs.append({"id": "new", "title": "Missing", "artist": "Artist", "album": "Album"})

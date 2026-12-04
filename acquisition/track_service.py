@@ -21,8 +21,8 @@ from unicodedata import normalize
 
 import httpx
 
-from acquisition import track_search
-from acquisition.completion import match_completed_album_files, safe_folder_name
+from acquisition import completion, track_search
+from acquisition.completion import filename_key, match_completed_album_files, safe_folder_name
 from acquisition.lifecycle import queue_failure_action
 from acquisition.import_hooks import notify_imported
 from acquisition.progress_accounting import observe_progress
@@ -344,10 +344,15 @@ def _spawn(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], setting
     return True
 
 
-def _best_record(tracked: list[dict[str, Any]], name: str) -> dict[str, Any] | None:
+def _best_record(tracked: list[dict[str, Any]], filename: str) -> dict[str, Any] | None:
     best = None
+    expected = filename_key(filename.replace("\\", "/"))
     for item in tracked:
-        if _basename(item.get("filename")).casefold() != name:
+        path = str(item.get("filename") or "").replace("\\", "/")
+        if "/" not in path and item.get("_transfer_directory"):
+            directory = str(item["_transfer_directory"]).replace("\\", "/").rstrip("/")
+            path = f"{directory}/{path}"
+        if filename_key(path) != expected:
             continue
         tokens = transfers.state_tokens(item.get("state"))
         rank = 0 if tokens & FAILED_TOKENS else 3 if tokens & DONE_TOKENS else 2
@@ -369,31 +374,37 @@ def _transferred(record: dict[str, Any] | None) -> int:
 def watch_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], settings: dict[str, Any], *,
                 clock: Any = time, poll_seconds: float = 2) -> None:
     """Poll one queued song; import it when it is complete and verified on disk."""
-    base_url, api_key, _ = runtime.slskd_config()
-    headers = {"X-API-KEY": api_key}
     artist, job_album = ctx["artist"], ctx["job_album"]
     download_root = Path(str(settings.get("slskd_downloads_path")
                              or runtime.settings_defaults["slskd_downloads_path"])).expanduser().resolve()
     file = candidate["track_file"]
-    name, size = _basename(file["filename"]).casefold(), int(file["size"])
+    job = _find_job(runtime, artist, job_album)
+    done = (job or {}).get("status") == "download_complete_waiting_for_folder"
+    if not done:
+        base_url, api_key, _ = runtime.slskd_config()
+        headers = {"X-API-KEY": api_key}
     deadline = clock.monotonic() + WATCH_SECONDS
     last_bytes, last_progress_at = 0, clock.monotonic()
     retries, last_retry_at, failed_since = 0, None, None
 
-    while clock.monotonic() < deadline:
+    while not done and clock.monotonic() < deadline:
         try:
             if runtime.is_dismissed(artist, job_album):
                 return
             tracked = runtime.download_transfer_files(base_url, headers, candidate["username"])
-            record = _best_record(tracked, name)
+            record = _best_record(tracked, file["filename"])
             state = transfers.state_tokens((record or {}).get("state"))
             current = _transferred(record)
             now = clock.monotonic()
             progress = observe_progress(current, last_bytes, last_progress_at, None, now)
             last_bytes, last_progress_at = progress["last_progress_bytes"], progress["last_progress_at"]
-            done = bool(record) and (bool(state & DONE_TOKENS and not state & FAILED_TOKENS) or current >= size)
+            size = int(file["size"])
+            done = bool(record) and not state & FAILED_TOKENS and (
+                bool(state & DONE_TOKENS) or 0 < size <= current)
+            if done:
+                break
 
-            if record and state & FAILED_TOKENS and not done:
+            if record and state & FAILED_TOKENS:
                 failed_since = failed_since or now
                 if retries < RETRY_LIMIT:
                     if last_retry_at is None or now - last_retry_at >= RETRY_INTERVAL_SECONDS:
@@ -411,36 +422,44 @@ def watch_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], se
                     if candidate is None:
                         return
                     file = candidate["track_file"]
-                    name, size = _basename(file["filename"]).casefold(), int(file["size"])
                     last_bytes, last_progress_at = 0, clock.monotonic()
                     retries, last_retry_at, failed_since = 0, None, None
                 elif now - failed_since >= FAILED_GRACE_SECONDS:
                     _status(runtime, ctx, "download_failed", candidate, states=sorted(state))
                     return
-            elif not done and progress["stalled_for"] >= STALL_SECONDS and candidate.get("fallback_candidates"):
+            elif progress["stalled_for"] >= STALL_SECONDS and candidate.get("fallback_candidates"):
                 candidate = _switch_source(runtime, ctx, candidate, settings, download_root, base_url, headers)
                 if candidate is None:
                     return
                 file = candidate["track_file"]
-                name, size = _basename(file["filename"]).casefold(), int(file["size"])
                 last_bytes, last_progress_at = 0, clock.monotonic()
                 retries, last_retry_at, failed_since = 0, None, None
             else:
                 failed_since = None
 
-            if done:
-                inspection = runtime.inspect_completed_album(download_root, _as_album_candidate(candidate))
-                if inspection["path"] is None:
-                    _status(runtime, ctx, "download_complete_waiting_for_folder", candidate,
-                            downloads_path=str(download_root), **inspection["diagnostics"])
-                else:
-                    result = import_completed_track(runtime, ctx, candidate, inspection["path"])
-                    if result in {"dismissed", "failed", "imported"}:
-                        return
         except Exception as exc:
             _status(runtime, ctx, "monitor_error", candidate, error=type(exc).__name__,
                     error_message=str(exc)[:500])
         clock.sleep(poll_seconds)
+
+    if done:
+        while clock.monotonic() < deadline:
+            if runtime.is_dismissed(artist, job_album):
+                return
+            try:
+                inspection = completion.inspect_completed_album(
+                    download_root, _as_album_candidate(candidate), safe_folder_name=safe_folder_name,
+                    filename_key=filename_key, match_files=match_completed_album_files, allow_track_layout=True)
+            except OSError as exc:
+                diagnostics = {"error": type(exc).__name__, "error_message": str(exc)[:500]}
+            else:
+                if inspection["path"] is not None:
+                    import_completed_track(runtime, ctx, candidate, inspection["path"], download_root=download_root)
+                    return
+                diagnostics = inspection["diagnostics"]
+            _status(runtime, ctx, "download_complete_waiting_for_folder", candidate,
+                    downloads_path=str(download_root), **diagnostics)
+            clock.sleep(poll_seconds)
     _status(runtime, ctx, "monitor_timeout", candidate)
 
 
@@ -473,7 +492,8 @@ def _switch_source(runtime, ctx, candidate, settings, download_root, base_url, h
         return None
 
 
-def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], source_folder: Path) -> str:
+def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any],
+                           source_folder: Path, *, download_root: Path) -> str:
     """Import the verified file unless dismissal wins; returns dismissed, failed or imported."""
     artist, job_album = ctx["artist"], ctx["job_album"]
     file = candidate["track_file"]
@@ -487,7 +507,9 @@ def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[st
         except (OSError, RuntimeError, TypeError, ValueError):
             _status(runtime, ctx, "library_mount_unavailable", candidate, source_folder=str(source_folder))
             return "failed"
-        matched = match_completed_album_files(source_folder, _as_album_candidate(candidate))
+        matched = None
+        if source_folder.is_relative_to(download_root) and source_folder.resolve(strict=True) == source_folder:
+            matched = match_completed_album_files(source_folder, _as_album_candidate(candidate))
         if not matched or len(matched) != 1:
             _status(runtime, ctx, "download_complete_move_failed", candidate,
                     source_folder=str(source_folder), error="The downloaded file could not be verified by name and size.")
@@ -528,10 +550,10 @@ def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[st
                     source_folder=str(source_folder), destination=str(album_dir),
                     error=f"Unexpected import error ({type(exc).__name__}): {exc}")
             return "failed"
-        return _finish_publication(runtime, ctx, candidate, journal)
+        return _finish_publication(runtime, ctx, candidate, journal, download_root)
 
 
-def _finish_publication(runtime, ctx, candidate, journal):
+def _finish_publication(runtime, ctx, candidate, journal, download_root):
     source = Path(journal["source_file"])
     try:
         remove_published_source(source, journal["source_identity"])
@@ -540,10 +562,11 @@ def _finish_publication(runtime, ctx, candidate, journal):
     else:
         journal.pop("cleanup_pending", None)
         journal.pop("cleanup_error", None)
-        try:
-            source.parent.rmdir()
-        except OSError:
-            pass
+        if source.parent != download_root:
+            try:
+                source.parent.rmdir()
+            except OSError:
+                pass
     first_publication = "imported_at" not in journal
     journal.setdefault("imported_at", time.time())
     if not _status(runtime, ctx, "imported", candidate, **journal):
@@ -573,7 +596,7 @@ def _recover_track(runtime, ctx, candidate, settings):
                              runtime.settings_defaults["slskd_downloads_path"]).expanduser().resolve(strict=True)
             source = Path(details["source_file"])
             if (root.stat().st_dev != details["music_root_device"] or str(dest) != details["destination"]
-                    or downloads not in source.parent.parents or source.resolve() != source
+                    or downloads not in source.parents or source.resolve() != source
                     or str(source.parent) != details["source_folder"]):
                 raise OSError("Saved import paths or mount identity changed")
             journal = {key: details[key] for key in (
@@ -584,13 +607,13 @@ def _recover_track(runtime, ctx, candidate, settings):
                 if job["status"] == "imported" or file_evidence(source) != (
                         journal["source_identity"], journal["sha256"]):
                     raise OSError("Could not verify the interrupted import")
-                import_completed_track(runtime, ctx, candidate, source.parent)
+                import_completed_track(runtime, ctx, candidate, source.parent, download_root=downloads)
                 return True
             if identity[0] != root.stat().st_dev or digest != journal["sha256"]:
                 raise OSError("Destination does not match the verified download")
             if job["status"] == "imported":
                 journal["imported_at"] = details["imported_at"]
-            _finish_publication(runtime, ctx, candidate, journal)
+            _finish_publication(runtime, ctx, candidate, journal, downloads)
         except (OSError, KeyError, RuntimeError, ValueError) as exc:
             if job["status"] == "imported":
                 runtime.update_status(
