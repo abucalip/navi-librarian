@@ -1618,130 +1618,22 @@ def discovery_queue_slskd_candidate(
         }, ensure_ascii=False)
 
 def discovery_get_list(list_name: str = "personal", count: int = 30) -> str:
-    """Read saved discovery results or the For Me list.
-
-    list_name is personal or for_me. Dismissed albums and artists are hidden
-    from personal results; For Me entries are marked acquired when found in
-    the current Navidrome album inventory.
-    """
-    if list_name not in {"personal", "for_me", "classics", "artist_deep_dive", "new_releases"}:
-        return json.dumps({
-            "error": "list_name must be personal, classics, artist_deep_dive, new_releases, or for_me."
-        })
-    if not 1 <= count <= 150:
-        return json.dumps({"error": "count must be between 1 and 150"})
-
-    feedback = _discovery_feedback_rows()
-    saved = {
-        (row["artist_key"], row["album_key"]): row
-        for row in feedback
-        if row["scope"] == "album" and row["status"] == "for_me"
-    }
-
-    if list_name == "for_me":
-        try:
-            snapshot = _discovery_library_snapshot()
-            owned = {
-                (_music_key(a.get("artist", "")), _music_key(a.get("album", "")))
-                for a in snapshot["albums"]
-            }
-            inventory_available = True
-        except Exception:
-            owned = set()
-            inventory_available = False
-
-        entries = []
-        for row in sorted(saved.values(), key=lambda item: item["updated_at"], reverse=True):
-            entries.append({
-                "artist": row["artist"],
-                "album": row["album"],
-                "saved_at": row["created_at"],
-                "updated_at": row["updated_at"],
-                "acquired": (
-                    (row["artist_key"], row["album_key"]) in owned
-                    if inventory_available else None
-                ),
-                "metadata": row["metadata"],
-            })
-        return json.dumps({
-            "list": "for_me",
-            "count": len(entries[:count]),
-            "total": len(entries),
-            "items": entries[:count],
-            "library_inventory_available": inventory_available,
-            "read_only_except_user_list": True,
-        }, ensure_ascii=False, indent=2)
-
-    from datetime import date
-    from discovery.list_payload import build_cached_discovery_list_response
-    try:
-        acquired = {
-            (job["artist_key"], job["album_key"])
-            for job in _discovery_list_acquisition_jobs()
-            if job["status"] == "imported"
-        }
-    except Exception:
-        acquired = set()
-    return build_cached_discovery_list_response(
-        list_name,
-        count,
-        _discovery_read_list,
-        feedback,
-        saved,
-        _music_key,
-        _discovery_is_album_candidate, _discovery_library_snapshot,
-        today=date.today().isoformat(),
-        acquired=acquired,
-        bridge=lambda shown, hidden: _bridge_deep_dives(shown, hidden),
+    """Read a stored discovery list or the For Me list."""
+    from discovery.list_payload import get_discovery_list
+    return get_discovery_list(
+        list_name, count, read_list=_discovery_read_list, feedback_rows=_discovery_feedback_rows,
+        library_snapshot=_discovery_library_snapshot, acquisition_jobs=_discovery_list_acquisition_jobs,
+        music_key=_music_key, is_album_candidate=_discovery_is_album_candidate,
         on_stale=lambda cached: discovery_refresh.revalidate_on_read(
             "personal", cached, lambda _name: _discovery_refresh_personal(20, origin="read"), _discovery_settings_read),
     )
 
 
-def _bridge_deep_dives(shown, hidden):
-    """Deep Dives albums of the genres a Personal, Classics or New releases list shows (read time)."""
-    from discovery.deep_dive_bridge import bridge_albums
-    stored = _discovery_read_list("artist_deep_dive")
-    payload = stored.get("payload") if isinstance(stored, dict) else None
-    return bridge_albums(None, shown, [], payload, _music_key, is_excluded=hidden)
-
-
 def discovery_refresh_list(list_name: str = "personal", count: int = 10) -> str:
-    """Refresh personal, classics, artist_deep_dive, new_releases, or all lists.
-
-    Personal uses the existing ListenBrainz recommendation engine. Other lists
-    use Last.fm and MusicBrainz data and refresh in a background thread.
-    """
-    import threading
-
-    if list_name not in {"personal", "classics", "artist_deep_dive", "new_releases", "all"}:
-        return json.dumps({
-            "ok": False,
-            "error": "list_name must be personal, classics, artist_deep_dive, new_releases, or all",
-        })
-    if not 1 <= count <= 20:
-        return json.dumps({"ok": False, "error": "count must be between 1 and 20"})
-
-    if list_name == "personal":
-        return json.dumps(_discovery_refresh_personal(count), ensure_ascii=False, indent=2)
-
-    if list_name == "all":
-        target, args = discovery_refresh.refresh_all, (_discovery_refresh_personal, _discovery_refresh_other)
-    else:
-        target, args = _discovery_refresh_other, (list_name,)
-    thread = threading.Thread(
-        target=target,
-        args=args,
-        name="navidrome-refresh-" + list_name,
-        daemon=True,
+    """Run a personal refresh or start a background discovery refresh."""
+    return discovery_refresh.start_refresh_list(
+        list_name, count, refresh_personal_fn=_discovery_refresh_personal, refresh_other_fn=_discovery_refresh_other,
     )
-    thread.start()
-    return json.dumps({
-        "ok": True,
-        "status": "started",
-        "list": list_name,
-        "message": "Refresh is running in the background. Read the list again to check when fresh results are available.",
-    }, ensure_ascii=False)
 
 
 def _discovery_scheduler_refresh_one(list_name):

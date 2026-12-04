@@ -1,7 +1,8 @@
 import json
 import unittest
+from unittest.mock import Mock
 
-from discovery.list_payload import build_cached_discovery_list_response
+from discovery.list_payload import build_cached_discovery_list_response, get_discovery_list
 
 
 def music_key(value):
@@ -13,6 +14,60 @@ def is_album_candidate(item):
 
 
 class DiscoveryListPayloadTests(unittest.TestCase):
+    def test_for_me_uses_bookmark_order_and_current_inventory(self):
+        older = {
+            "scope": "album", "status": "for_me", "artist_key": "a", "album_key": "older",
+            "artist": "A", "album": "Older", "created_at": 1, "updated_at": 2, "metadata": {},
+        }
+        recent = {**older, "album_key": "recent", "album": "Recent", "updated_at": 3}
+        snapshot = Mock(return_value={"albums": [{"artist": "a", "album": "recent"}]})
+        read_list, acquisition_jobs = Mock(), Mock()
+
+        def read(count):
+            return json.loads(get_discovery_list(
+                "for_me", count, read_list=read_list, feedback_rows=lambda: [older, recent],
+                library_snapshot=snapshot, acquisition_jobs=acquisition_jobs,
+                music_key=music_key, is_album_candidate=is_album_candidate,
+            ))
+
+        limited = read(1)
+        self.assertEqual((limited["count"], limited["total"]), (1, 2))
+        self.assertEqual(limited["items"], [{
+            "artist": "A", "album": "Recent", "saved_at": 1, "updated_at": 3,
+            "metadata": {}, "acquired": True,
+        }])
+        self.assertFalse(read(2)["items"][1]["acquired"])
+        snapshot.side_effect = RuntimeError("inventory unavailable")
+        unavailable = read(1)
+        self.assertFalse(unavailable["library_inventory_available"])
+        self.assertIsNone(unavailable["items"][0]["acquired"])
+        read_list.assert_not_called()
+        acquisition_jobs.assert_not_called()
+
+    def test_imported_jobs_filter_cached_items_and_stored_deep_dives(self):
+        anchor = {"artist": "A", "album": "Anchor", "genre_families": ["jazz"]}
+        imported = {**anchor, "album": "Imported"}
+        extra = {**anchor, "album": "Extra"}
+        rows = {
+            "classics": {"generated_at": 1, "payload": {"items": [imported, anchor]}},
+            "artist_deep_dive": {"payload": {"items": [imported, extra]}},
+        }
+        jobs = Mock(return_value=[{"status": "imported", "artist_key": "a", "album_key": "imported"}])
+        reader = Mock(side_effect=rows.__getitem__)
+
+        def read():
+            return json.loads(get_discovery_list(
+                "classics", 2, read_list=reader, feedback_rows=list,
+                library_snapshot=lambda: {"albums": []}, acquisition_jobs=jobs,
+                music_key=music_key, is_album_candidate=is_album_candidate,
+            ))
+
+        result = read()
+        self.assertEqual([item["album"] for item in result["items"]], ["Anchor", "Extra"])
+        self.assertEqual((result["count"], result["bridged_count"]), (1, 1))
+        jobs.side_effect = RuntimeError("acquisition store unavailable")
+        self.assertEqual([item["album"] for item in read()["items"]], ["Imported", "Anchor", "Extra"])
+
     def test_missing_cache_preserves_empty_list_response(self):
         result = json.loads(build_cached_discovery_list_response(
             "classics", 10, lambda _name: None, [], {}, music_key, is_album_candidate

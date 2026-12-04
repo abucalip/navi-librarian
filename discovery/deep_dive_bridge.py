@@ -1,7 +1,7 @@
 """Bridge from the other discovery lists to the stored Artist Deep Dives list.
 
-Pure: the caller supplies the built lens list and the stored Deep Dives payload; no I/O, no clock,
-no provider call. The genres a lens list represents (the genre families of its albums' tags and of
+The bridge uses the shown albums and stored Deep Dives payload, with an injected reader for
+cached discovery lists. The genres a lens list represents (the genre families of its albums' tags and of
 its seed tags) pick extra albums out of Deep Dives, so the list grows from lookups already made.
 The same bridge serves Personal, Classics and New releases, whose albums carry ``genres`` (or
 ``genre_families``) in place of the lens lists' ``tags``; their extras carry no ``lens``.
@@ -146,3 +146,15 @@ def bridge_albums(
         matching.sort(key=lambda item: -len(_tag_keys(item.get("genres") or []) & lens_tags))
         chosen.extend(matching[:max(0, min(per_family, total - len(chosen)))])
     return [_as_lens_album(item, lens) for item in chosen]
+
+
+def bridge_from_stored_deep_dives(
+    read_list: Callable[[str], dict[str, Any] | None],
+    shown: list[Mapping[str, Any]],
+    hidden: Callable[[Mapping[str, Any]], bool],
+    music_key: Callable[[Any], str],
+) -> list[dict[str, Any]]:
+    """Supply extras from the stored Deep Dives list using the current exclusions."""
+    stored = read_list("artist_deep_dive")
+    payload = stored.get("payload") if isinstance(stored, dict) else None
+    return bridge_albums(None, shown, [], payload, music_key, is_excluded=hidden)

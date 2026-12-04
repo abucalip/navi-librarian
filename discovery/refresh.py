@@ -274,6 +274,45 @@ def refresh_other(
         lock.release()
 
 
+def start_refresh_list(
+    list_name: str,
+    count: int,
+    *,
+    refresh_personal_fn: Callable[..., dict[str, Any]],
+    refresh_other_fn: Callable[[str], dict[str, Any]],
+    thread_factory: Callable[..., threading.Thread] | None = None,
+) -> str:
+    """Run a personal refresh inline or start a daemon for other requests."""
+    if list_name not in {"personal", "classics", "artist_deep_dive", "new_releases", "all"}:
+        return json.dumps({
+            "ok": False,
+            "error": "list_name must be personal, classics, artist_deep_dive, new_releases, or all",
+        })
+    if not 1 <= count <= 20:
+        return json.dumps({"ok": False, "error": "count must be between 1 and 20"})
+
+    if list_name == "personal":
+        return json.dumps(refresh_personal_fn(count), ensure_ascii=False, indent=2)
+
+    if list_name == "all":
+        target, args = refresh_all, (refresh_personal_fn, refresh_other_fn)
+    else:
+        target, args = refresh_other_fn, (list_name,)
+    thread = (thread_factory or threading.Thread)(
+        target=target,
+        args=args,
+        name="navidrome-refresh-" + list_name,
+        daemon=True,
+    )
+    thread.start()
+    return json.dumps({
+        "ok": True,
+        "status": "started",
+        "list": list_name,
+        "message": "Refresh is running in the background. Read the list again to check when fresh results are available.",
+    }, ensure_ascii=False)
+
+
 def refresh_all(
     refresh_personal_callback: Callable[[int], Any],
     refresh_other_callback: Callable[[str], Any],

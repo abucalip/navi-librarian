@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from datetime import date
 from typing import Any
 
+from discovery.deep_dive_bridge import bridge_from_stored_deep_dives
 from discovery.genre_block import blocked_item_predicate
 from discovery.lens_storage import serve_lens_list
 from discovery.pick_why import attach_why
@@ -26,6 +28,101 @@ def owned_predicate(
     return lambda item: (
         music_key(item.get("artist", "")), music_key(item.get("album", ""))
     ) in owned
+
+
+def get_discovery_list(
+    list_name: str,
+    count: int,
+    *,
+    read_list: Callable[[str], dict[str, Any] | None],
+    feedback_rows: Callable[[], list[dict[str, Any]]],
+    library_snapshot: Callable[[], Mapping[str, Any]],
+    acquisition_jobs: Callable[[], Iterable[Mapping[str, Any]]],
+    music_key: Callable[[Any], str],
+    is_album_candidate: Callable[[Any], bool],
+    on_stale: Callable[[Mapping[str, Any]], Any] | None = None,
+) -> str:
+    """Read a discovery list with its current feedback and ownership filters."""
+    if list_name not in {"personal", "for_me", "classics", "artist_deep_dive", "new_releases"}:
+        return json.dumps({
+            "error": "list_name must be personal, classics, artist_deep_dive, new_releases, or for_me."
+        })
+    if not 1 <= count <= 150:
+        return json.dumps({"error": "count must be between 1 and 150"})
+
+    feedback = feedback_rows()
+    saved = {
+        (row["artist_key"], row["album_key"]): row
+        for row in feedback
+        if row["scope"] == "album" and row["status"] == "for_me"
+    }
+
+    if list_name == "for_me":
+        return build_for_me_list_response(saved, count, library_snapshot=library_snapshot, music_key=music_key)
+
+    try:
+        acquired = {
+            (job["artist_key"], job["album_key"])
+            for job in acquisition_jobs()
+            if job["status"] == "imported"
+        }
+    except Exception:
+        acquired = set()
+    return build_cached_discovery_list_response(
+        list_name,
+        count,
+        read_list,
+        feedback,
+        saved,
+        music_key,
+        is_album_candidate, library_snapshot,
+        today=date.today().isoformat(),
+        acquired=acquired,
+        bridge=lambda shown, hidden: bridge_from_stored_deep_dives(read_list, shown, hidden, music_key),
+        on_stale=on_stale,
+    )
+
+
+def build_for_me_list_response(
+    saved: Mapping[tuple[str, str], dict[str, Any]],
+    count: int,
+    *,
+    library_snapshot: Callable[[], Mapping[str, Any]],
+    music_key: Callable[[Any], str],
+) -> str:
+    """Project bookmarks in update order with their current inventory status."""
+    try:
+        snapshot = library_snapshot()
+        owned = {
+            (music_key(a.get("artist", "")), music_key(a.get("album", "")))
+            for a in snapshot["albums"]
+        }
+        inventory_available = True
+    except Exception:
+        owned = set()
+        inventory_available = False
+
+    entries = []
+    for row in sorted(saved.values(), key=lambda item: item["updated_at"], reverse=True):
+        entries.append({
+            "artist": row["artist"],
+            "album": row["album"],
+            "saved_at": row["created_at"],
+            "updated_at": row["updated_at"],
+            "acquired": (
+                (row["artist_key"], row["album_key"]) in owned
+                if inventory_available else None
+            ),
+            "metadata": row["metadata"],
+        })
+    return json.dumps({
+        "list": "for_me",
+        "count": len(entries[:count]),
+        "total": len(entries),
+        "items": entries[:count],
+        "library_inventory_available": inventory_available,
+        "read_only_except_user_list": True,
+    }, ensure_ascii=False, indent=2)
 
 
 def build_cached_discovery_list_response(
