@@ -1,10 +1,12 @@
-"""Pure MusicBrainz release-group eligibility for New Releases discovery."""
+"""Build New Releases from MusicBrainz release groups and local library inventory."""
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping
 from datetime import date, timedelta
 from typing import Any
 
+from discovery import recommendations
 from integrations.provider_gate import musicbrainz_lane
 
 NEW_RELEASES_MAX_WAIT = 60.0  # the build queues for a slot; a refused one is reported as an error
@@ -205,10 +207,8 @@ def build_new_release_response(
 ) -> dict[str, Any]:
     """Sort selected candidates and shape the established New Releases payload.
 
-    This is deliberately a pure response boundary: discovery/provider calls,
-    date-window calculation, candidate eligibility, and error collection remain
-    in the server adapter. Explicit metadata inputs make the response contract
-    directly testable without clocks, network access, or a Navidrome server.
+    Explicit metadata inputs make the response contract testable without
+    clocks, network access, or a Navidrome server.
     """
     items_out = sorted(
         candidates.values(),
@@ -236,6 +236,79 @@ def build_new_release_response(
             "The initial refresh is bounded to the 120 library artists with the largest album counts.",
         ],
     }
+
+
+def build_new_releases_list(
+    snapshot,
+    *,
+    cache_get,
+    cache_set,
+    http_get,
+    music_key,
+    is_album_candidate,
+    today_fn=date.today,
+    now_fn=time.time,
+):
+    """Find recent full albums by library artists who own at least one full album."""
+    owned, qualified_artists = prepare_new_release_library_scope(
+        snapshot["artists"],
+        snapshot["albums"],
+        music_key=music_key,
+        is_various_artists=recommendations.is_various_artists,
+    )
+    cutoff_date, earliest_year, current_year = new_release_window(today_fn())
+    candidates = {}
+    errors = []
+    artist_batch = qualified_artists[:120]
+    headers = {"User-Agent": "Discair/1.0 (personal music discovery)"}
+
+    for artist_record in artist_batch:
+        artist = artist_record["name"].strip()
+        if recommendations.is_various_artists(artist):
+            continue
+        artist_key = music_key(artist)
+        cache_key, query = build_new_release_lookup(
+            artist,
+            artist_key=artist_key,
+            earliest_year=earliest_year,
+            current_year=current_year,
+        )
+        payload, lookup_error = fetch_artist_release_groups(
+            cache_key,
+            query,
+            cache_get=cache_get,
+            cache_set=cache_set,
+            http_get=http_get,
+            headers=headers,
+        )
+        if lookup_error is not None:
+            errors.append({"artist": artist, "error": lookup_error})
+            continue
+
+        artist_candidates = select_artist_release_candidates(
+            payload if isinstance(payload, list) else [],
+            artist=artist,
+            artist_record=artist_record,
+            owned=owned,
+            cutoff_date=cutoff_date,
+            current_year=current_year,
+            today=today_fn().isoformat(),
+            music_key=music_key,
+            is_album_candidate=is_album_candidate,
+            exact_artist_credit_matches=recommendations.exact_artist_credit_matches,
+            is_various_artists=recommendations.is_various_artists,
+        )
+        candidates = merge_release_candidates(candidates, artist_candidates)
+
+    return build_new_release_response(
+        candidates,
+        qualified_library_artists=len(qualified_artists),
+        artists_scanned=len(artist_batch),
+        lookup_errors=errors,
+        earliest_year=earliest_year,
+        cutoff_date=cutoff_date,
+        generated_at=now_fn(),
+    )
 
 
 def enrich_new_release_listeners(items, popularity_lookup, *, pause=None, limit=200):

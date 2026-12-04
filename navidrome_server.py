@@ -704,242 +704,36 @@ def _musicbrainz_critical_rating(mbid, include_year=False):
     )
 
 
-def _discovery_is_various_artists(value):
-    from discovery.recommendations import is_various_artists
-    return is_various_artists(value)
 def _build_new_releases_list():
-    """Find recent full albums by library artists who own at least one full album."""
-    snapshot = _discovery_library_snapshot()
-    from discovery.new_releases import prepare_new_release_library_scope
-    owned, qualified_artists = prepare_new_release_library_scope(
-        snapshot["artists"],
-        snapshot["albums"],
-        music_key=_music_key,
-        is_various_artists=_discovery_is_various_artists,
-    )
     from datetime import date
-    from discovery.new_releases import new_release_window
-    cutoff_date, earliest_year, current_year = new_release_window(date.today())
-    candidates = {}
-    errors = []
-    artist_batch = qualified_artists[:120]
-    headers = {"User-Agent": "Discair/1.0 (personal music discovery)"}
-
-    for artist_record in artist_batch:
-        artist = artist_record["name"].strip()
-        if _discovery_is_various_artists(artist):
-            continue
-        artist_key = _music_key(artist)
-        from discovery.new_releases import build_new_release_lookup
-        cache_key, query = build_new_release_lookup(
-            artist,
-            artist_key=artist_key,
-            earliest_year=earliest_year,
-            current_year=current_year,
-        )
-        from discovery.new_releases import fetch_artist_release_groups
-        payload, lookup_error = fetch_artist_release_groups(
-            cache_key,
-            query,
-            cache_get=_metadata_cache_get,
-            cache_set=_metadata_cache_set,
-            http_get=httpx.get,
-            headers=headers,
-        )
-        if lookup_error is not None:
-            errors.append({"artist": artist, "error": lookup_error})
-            continue
-
-        from discovery.new_releases import select_artist_release_candidates
-        from discovery.recommendations import exact_artist_credit_matches
-        artist_candidates = select_artist_release_candidates(
-            payload if isinstance(payload, list) else [],
-            artist=artist,
-            artist_record=artist_record,
-            owned=owned,
-            cutoff_date=cutoff_date,
-            current_year=current_year,
-            today=date.today().isoformat(),
-            music_key=_music_key,
-            is_album_candidate=_discovery_is_album_candidate,
-            exact_artist_credit_matches=exact_artist_credit_matches,
-            is_various_artists=_discovery_is_various_artists,
-        )
-        from discovery.new_releases import merge_release_candidates
-        candidates = merge_release_candidates(candidates, artist_candidates)
-
-    from discovery.new_releases import build_new_release_response
-    return build_new_release_response(
-        candidates,
-        qualified_library_artists=len(qualified_artists),
-        artists_scanned=len(artist_batch),
-        lookup_errors=errors,
-        earliest_year=earliest_year,
-        cutoff_date=cutoff_date,
-        generated_at=time.time(),
+    from discovery.new_releases import build_new_releases_list
+    return build_new_releases_list(
+        _discovery_library_snapshot(), cache_get=_metadata_cache_get, cache_set=_metadata_cache_set,
+        http_get=httpx.get, music_key=_music_key, is_album_candidate=_discovery_is_album_candidate,
+        today_fn=date.today, now_fn=time.time,
     )
 
 
 def _build_classics_list():
-    snapshot = _discovery_library_snapshot()
-    library_artists = snapshot["artists"]
-    owned = {
-        (_music_key(item["artist"]), _music_key(item["album"]))
-        for item in snapshot["albums"]
-    }
-    # Candidate collection policy is independently tested; provider/cache access
-    # and pacing remain supplied by this adapter.
-    from discovery.classics_candidates import collect_classic_candidates
-    from discovery.popularity import build_discovery_lookups
-    lookups = build_discovery_lookups(
-        cache_get=_metadata_cache_get,
-        cache_set=_metadata_cache_set, is_album_candidate=_discovery_is_album_candidate,
+    from discovery.classics_builder import build_classics_list
+    return build_classics_list(
+        _discovery_library_snapshot(), cache_get=_metadata_cache_get, cache_set=_metadata_cache_set,
+        music_key=_music_key, is_album_candidate=_discovery_is_album_candidate,
+        critical_rating_fn=_musicbrainz_critical_rating, feedback_rows_fn=_discovery_feedback_rows,
+        genre_families_fn=_deep_dive_genre_families, pause_fn=lambda: time.sleep(0.15),
+        uniform_fn=random.uniform, now_fn=time.time,
     )
-    candidates = collect_classic_candidates(
-        library_artists,
-        owned,
-        top_albums_lookup=lookups.top_albums,
-        music_key=_music_key,
-        is_album_candidate=_discovery_is_album_candidate,
-        pause=lambda: time.sleep(0.15),
-    )
-
-    # Keep provider/cache access in the adapter; isolate shortlist policy.
-    from discovery.classics_ratings import enrich_critical_ratings
-    enrich_critical_ratings(candidates.values(), _musicbrainz_critical_rating)
-
-    # Build a broad candidate pool before choosing the visible collection list.
-    # Popularity is only a weak tie-breaker; critical recognition and rotating
-    # exploration have much more influence than Last.fm listener totals.
-    from discovery.recommendations import score_classic_candidates
-    score_classic_candidates(candidates.values(), random.uniform)
-
-    ranked = sorted(candidates.values(), key=lambda item: item["exploration_score"], reverse=True)
-
-    # Keep provider/cache access in the adapter; isolate bounded genre policy.
-    from discovery.classics_genres import enrich_classic_genres
-    enrich_classic_genres(
-        ranked,
-        lookups.artist_genres,
-        _deep_dive_genre_families,
-    )
-    # A blocked genre leaves the pool before the list is chosen (it is also hidden at read time).
-    from discovery.genre_block import current_blocked_keys, drop_blocked_items
-    ranked = drop_blocked_items(ranked, current_blocked_keys(_discovery_feedback_rows, _music_key), _music_key)
-
-    # Re-sort after enriching the broader pool; add fresh jitter so a manual
-    # refresh can rotate recommendations even when upstream API caches are warm.
-    from discovery.recommendations import refresh_exploration_scores
-    refresh_exploration_scores(ranked, random.uniform)
-    ranked.sort(key=lambda item: item["exploration_score"], reverse=True)
-
-    from discovery.recommendations import diversify_classic_candidates
-    diversified = diversify_classic_candidates(ranked, limit=100, per_artist=2, per_family=8)
-    return {
-        "list": "classics",
-        "source": "Exploration-weighted candidates with MusicBrainz ratings and genre/artist diversity",
-        "generated_at": time.time(),
-        "library_artists_considered": len(library_artists),
-        "owned_albums_checked": len(owned),
-        "critical_ratings_available": sum(
-            1 for item in ranked if item["critical_recognition_available"]
-        ),
-        "items": diversified[:100],
-        "diversity_strategy": "Popularity is a weak signal; rotate the pool with genre caps and at most two albums per artist.",
-        "limitations": [
-            "Last.fm top-album lists are popularity signals, not definitive critical consensus.",
-            "MusicBrainz ratings are community-supplied and may be absent or based on few votes.",
-            "Ownership checks compare normalized artist and album names; aliases and editions may need review.",
-        ],
-    }
 
 
 def _build_artist_deep_dive_list():
-    snapshot = _discovery_library_snapshot()
-    artists = snapshot["artists"]
-    albums = snapshot["albums"]
-    owned_artists = {
-        _music_key(item["name"]): item
-        for item in artists
-    }
-    owned_albums = {
-        (_music_key(item["artist"]), _music_key(item["album"]))
-        for item in albums
-    }
-    anchors = [
-        item for item in artists
-        if item["album_count"] >= 3 and item["name"]
-    ]
-    candidates = {}
-
-    from discovery.deep_dive_candidates import (
-        collect_missing_album_candidates,
-        collect_similar_artist_candidates,
-        enrich_candidate_genres,
-        merge_resolved_pool_candidates,
+    from discovery.deep_dive_builder import build_artist_deep_dive_list
+    return build_artist_deep_dive_list(
+        _discovery_library_snapshot(), cache_get=_metadata_cache_get, cache_set=_metadata_cache_set,
+        read_list_fn=_discovery_read_list, music_key=_music_key, is_album_candidate=_discovery_is_album_candidate,
+        critical_rating_fn=_musicbrainz_critical_rating, feedback_rows_fn=_discovery_feedback_rows,
+        genre_families_fn=_deep_dive_genre_families, pause_fn=lambda: time.sleep(0.15),
+        uniform_fn=random.uniform, now_fn=time.time,
     )
-    from discovery.popularity import build_discovery_lookups
-    lookups = build_discovery_lookups(
-        cache_get=_metadata_cache_get,
-        cache_set=_metadata_cache_set, is_album_candidate=_discovery_is_album_candidate,
-    )
-    pause = lambda: time.sleep(0.15)
-    collect_missing_album_candidates(
-        anchors, owned_albums, candidates,
-        top_albums_lookup=lookups.top_albums, music_key=_music_key, pause=pause,
-    )
-    # Only albums by artists with 3+ owned albums are reused from the resolved
-    # personal pool, so this lane stays anchored in library depth.
-    personal_cache = _discovery_read_list("personal")
-    personal_payload = personal_cache.get("payload", {}) if personal_cache else {}
-    merge_resolved_pool_candidates(
-        personal_payload.get("debug_all_candidates", []),
-        {_music_key(item["name"]): item for item in anchors},
-        owned_albums, candidates, music_key=_music_key,
-    )
-    collect_similar_artist_candidates(
-        anchors, owned_artists, owned_albums, candidates,
-        similar_artists_lookup=lookups.similar_artists,
-        top_albums_lookup=lookups.top_albums, music_key=_music_key, pause=pause,
-    )
-    enrich_candidate_genres(
-        candidates.values(),
-        artist_genres=lookups.artist_genres,
-        genre_families=_deep_dive_genre_families,
-        music_key=_music_key,
-    )
-    from discovery.genre_block import current_blocked_keys, drop_blocked_items
-    from discovery.recommendations import rank_and_diversify_deep_dive_candidates
-    ranked, diversified = rank_and_diversify_deep_dive_candidates(
-        drop_blocked_items(candidates.values(), current_blocked_keys(_discovery_feedback_rows, _music_key), _music_key),
-        music_key=_music_key,
-        is_album_candidate=_discovery_is_album_candidate,
-        jitter=random.uniform,
-    )
-    # Resolve years only for a bounded top slice with MusicBrainz IDs. The
-    # release-group metadata is cached, so later refreshes reuse these lookups.
-    for item in ranked[:25]:
-        if item.get("year") or not item.get("mbid"):
-            continue
-        rating = _musicbrainz_critical_rating(item.get("mbid"), include_year=True)
-        if rating and rating.get("year"):
-            item["year"] = rating["year"]
-    return {
-        "list": "artist_deep_dive",
-        "source": "Library depth + similar-artist candidates, exploration rotation and genre diversity",
-        "generated_at": time.time(),
-        "artists_with_three_or_more_owned_albums": len(anchors),
-        "missing_albums_and_similar_artist_candidates": len(ranked),
-        "items": diversified[:150],
-        # Ranked candidates the diversity pass held back (artist, anchor and family caps). Deep Dives does
-        # not show them; the lens lists bridge from them (discovery/deep_dive_bridge.py), uncapped by artist.
-        "extra_items": [item for item in ranked if id(item) not in {id(shown) for shown in diversified[:150]}][:150],
-        "limitations": [
-            "Artist similarity is sourced from Last.fm and is not a guarantee of musical fit.",
-            "Popularity is deliberately down-weighted and candidates rotate across genres and artists.",
-            "Ownership checks compare normalized artist and album names; aliases and editions may need review.",
-        ],
-    }
 
 
 def _discovery_refresh_other(list_name):
