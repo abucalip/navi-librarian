@@ -50,7 +50,6 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 One line each: file, simplification, why deferred. Remove when done.
 
 - `navidrome_server.py`: acquisition adapters (`_slskd_track_identity`, `_slskd_path_match_diagnostics`, `_slskd_extract_candidates`, `_discovery_import_matched_album_files`, `_discovery_switch_to_next_source(_locked)`, `_discovery_import_completed_source(_locked)`) — safety-critical, patched in `tests/test_acquisition_safety.py`.
-- `navidrome_server.py`: `_discovery_is_various_artists` — plain forward to `discovery.recommendations.is_various_artists` (3 callers).
 - `navidrome_server.py`: `_bridge_deep_dives` — 1 caller, 6 lines (would move to `discovery/deep_dive_bridge.py`).
 - `navidrome_server.py`: `discovery_skip_acquisition_source` — 1 caller (`app/api/acquisitions.py`), binds acquisition lock/DB/lifecycle.
 
