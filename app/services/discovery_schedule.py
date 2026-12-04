@@ -27,6 +27,7 @@ from app import worker_schedule
 from app.api.insights import STORE_FILE
 from app.services import local_mix_refresh, playlist_inbox_refresh
 from app.services.playlist_reconcile import PlaylistReconciler
+from app.services.radio_mix_finalize import RadioMixFinalizer
 from discovery import lens_service
 from discovery import refresh as discovery_refresh
 from integrations.navidrome.playlists import PlaylistClient
@@ -82,10 +83,19 @@ def reconcile_playlists_once(librarian, reconciler):
     return reconciler.run_once(navidrome)
 
 
+def finalize_radio_mixes_once(librarian, finalizer):
+    try:
+        navidrome = PlaylistClient(librarian._navidrome_config())
+    except ValueError:
+        return None
+    return finalizer.run_once(librarian, navidrome)
+
+
 def entries(librarian):
     """The discovery scheduler's entries in execution order when due."""
     path = librarian.DATA_DIR / STORE_FILE
     reconciler = PlaylistReconciler(path, max_idle_seconds=CHECK_SECONDS)
+    finalizer = RadioMixFinalizer(path, max_idle_seconds=CHECK_SECONDS)
     return (
         worker_schedule.Entry("playlist_inbox_refresh", worker_schedule.interval(CHECK_SECONDS),
                               lambda: playlist_inbox_refresh.refresh_once(librarian, path)),
@@ -97,5 +107,8 @@ def entries(librarian):
                               lambda: local_mix_refresh.refresh_once(librarian, path)),
         worker_schedule.Entry("playlist_reconcile", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),
                               lambda: reconcile_playlists_once(librarian, reconciler),
+                              retry_seconds=worker_schedule.TICK_SECONDS),
+        worker_schedule.Entry("radio_mix_finalize", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),
+                              lambda: finalize_radio_mixes_once(librarian, finalizer),
                               retry_seconds=worker_schedule.TICK_SECONDS),
     )

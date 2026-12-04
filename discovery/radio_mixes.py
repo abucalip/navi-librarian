@@ -1,4 +1,4 @@
-"""Radio preview actions, separate from recurring managed Inbox feeds."""
+"""Radio preview actions, saved mixes, and deferred Navidrome playlist export."""
 
 from contextlib import closing, contextmanager
 from fcntl import LOCK_EX, LOCK_NB, flock
@@ -14,7 +14,15 @@ from integrations.navidrome.client import items
 from integrations.navidrome.playlists import PlaylistClient, PlaylistProviderError
 from intelligence.store import open_readonly, open_writer
 from intelligence.store.playlist_editions import PlaylistEdition, PlaylistSnapshot
-from intelligence.store.radio_mixes import create_preview, get_preview, record_save
+from intelligence.store.radio_mixes import (
+    create_preview,
+    get_preview,
+    list_auto_export_preview_ids,
+    list_pinned_previews,
+    pin_preview,
+    record_save,
+    unpin_preview,
+)
 
 
 class MixActionError(Exception):
@@ -28,6 +36,19 @@ def track_source(row):
         "position", "recording_mbid", "title", "artist", "album", "duration_ms",
         "conflicting_recording_mbids", "release_mbid",
     )})
+
+
+def mix_title(preview):
+    custom = preview.get("mix_title")
+    return custom if custom else preview["payload"]["title"]
+
+
+def mix_status(preview, owned_count, total_count):
+    if preview["saved"] and preview.get("playlist_id"):
+        return "exported"
+    if owned_count is not None and total_count > 0 and owned_count >= total_count:
+        return "ready"
+    return "collecting"
 
 
 def store_preview(path, navidrome, payload):
@@ -98,6 +119,57 @@ def preview_rows(librarian, preview, owned):
                           librarian._music_key, time())["tracks"]
 
 
+def summarize_preview(preview, owned):
+    payload = preview["payload"]
+    rows = matched_rows(payload, owned)
+    total_count = len(rows)
+    owned_count = sum(bool(row["song_id"]) for row in rows) if owned is not None else None
+    missing_count = (total_count - owned_count) if owned_count is not None else None
+    return {
+        "preview_id": preview["id"],
+        "kind": payload["kind"],
+        "title": mix_title(preview),
+        "seed": payload.get("seed"),
+        "created_at": preview["created_at"],
+        "pinned_at": preview["pinned_at"],
+        "pinned": bool(preview["pinned"]),
+        "auto_export": bool(preview["auto_export"]),
+        "saved": bool(preview["saved"]),
+        "playlist_id": preview["playlist_id"],
+        "status": mix_status(preview, owned_count, total_count),
+        "total_count": total_count,
+        "owned_count": owned_count,
+        "missing_count": missing_count,
+    }
+
+
+def list_saved_mixes(path, navidrome, owned):
+    with closing(open_readonly(path)) as db:
+        previews = list_pinned_previews(db, navidrome.target_key)
+    return [summarize_preview(preview, owned) for preview in previews]
+
+
+def pin_mix(path, navidrome, preview_id, *, title=None, auto_export=True, owned=None):
+    cleaned = title.strip() if isinstance(title, str) else None
+    cleaned = cleaned or None
+    if cleaned is not None and len(cleaned) > 120:
+        raise MixActionError(422, "Mix title must be 120 characters or fewer.")
+    with action_lock(path), closing(open_writer(path)) as db:
+        preview = pin_preview(db, preview_id, navidrome.target_key, time(),
+                              title=cleaned, auto_export=auto_export)
+    if preview is None:
+        raise MixActionError(404, "Mix preview not found. Generate a new preview.")
+    return summarize_preview(preview, owned)
+
+
+def unpin_mix(path, navidrome, preview_id):
+    with action_lock(path), closing(open_writer(path)) as db:
+        removed = unpin_preview(db, preview_id, navidrome.target_key)
+    if not removed:
+        raise MixActionError(404, "Saved mix not found.")
+    return {"deleted": True, "preview_id": preview_id}
+
+
 def download_preview_track(librarian, path, preview_id, position):
     navidrome = PlaylistClient(librarian._navidrome_config())
     preview = read_preview(path, navidrome, preview_id)
@@ -166,10 +238,11 @@ def save_preview(librarian, path, preview_id):
         comment = f"Discair saved mix · {preview_id}"
         if playlist.comment != comment and (playlist.name != staging or playlist.song_count):
             raise MixActionError(409, "The playlist was changed outside Discair. Generate a new preview.")
-        navidrome.make_private(playlist_id, name=preview["payload"]["title"], comment=comment)
+        target_name = mix_title(preview)
+        navidrome.make_private(playlist_id, name=target_name, comment=comment)
         playlist = navidrome.get(playlist_id)
         _verify(playlist, navidrome, preview_id, playlist_id)
-        if playlist.name != preview["payload"]["title"]:
+        if playlist.name != target_name:
             raise PlaylistProviderError("Navidrome did not confirm the playlist name.")
         if navidrome.scan_marker() != marker or librarian._navidrome_config() != config:
             raise MixActionError(409, "The library or connection changed. Retry this save.")
@@ -179,3 +252,28 @@ def save_preview(librarian, path, preview_id):
             raise PlaylistProviderError("Navidrome did not confirm every selected track.")
         record_save(db, preview_id, playlist_id=playlist_id, saved=True)
         return {"state": "saved", "playlist_id": playlist_id, "saved_count": len(songs)}
+
+
+def materialize_ready_mixes(librarian, path, navidrome, owned, *, scan_marker):
+    """Export pinned auto-export mixes once all tracks are confirmed owned.
+
+    Returns False if a transient error or scan change requires a retry pass.
+    """
+    if navidrome.scan_marker() != scan_marker:
+        return False
+    with closing(open_readonly(path)) as db:
+        pending_ids = list_auto_export_preview_ids(db, navidrome.target_key)
+    complete = True
+    for preview_id in pending_ids:
+        with closing(open_readonly(path)) as db:
+            preview = get_preview(db, preview_id, navidrome.target_key)
+        if preview is None or preview["saved"] or not preview["pinned"] or not preview["auto_export"]:
+            continue
+        rows = matched_rows(preview["payload"], owned)
+        if not rows or not all(row["song_id"] for row in rows):
+            continue
+        try:
+            save_preview(librarian, path, preview_id)
+        except (MixActionError, PlaylistProviderError):
+            complete = False
+    return complete

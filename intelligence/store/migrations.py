@@ -376,6 +376,13 @@ _V9 = (
     """,
 )
 
+_V10 = (
+    "ALTER TABLE radio_mix_previews ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE radio_mix_previews ADD COLUMN pinned_at REAL",
+    "ALTER TABLE radio_mix_previews ADD COLUMN mix_title TEXT",
+    "ALTER TABLE radio_mix_previews ADD COLUMN auto_export INTEGER NOT NULL DEFAULT 0",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -386,6 +393,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(7, "playlist editions and managed copies", _V7),
     Migration(8, "Navidrome playlist creation intents", _V8),
     Migration(9, "Explicit radio mix previews and saves", _V9),
+    Migration(10, "Saved radio mixes with deferred Navidrome export", _V10),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
