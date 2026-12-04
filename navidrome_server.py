@@ -519,49 +519,12 @@ _DISCOVERY_REFRESH_LOCK = __import__("threading").Lock()
 
 
 def _discovery_init():
-    with sqlite3.connect(DISCOVERY_DB, timeout=10) as db:
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS discovery_feedback (
-                scope TEXT NOT NULL,
-                artist_key TEXT NOT NULL,
-                album_key TEXT NOT NULL DEFAULT '',
-                artist TEXT NOT NULL,
-                album TEXT NOT NULL DEFAULT '',
-                status TEXT NOT NULL,
-                metadata_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY (scope, artist_key, album_key)
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS discovery_lists (
-                name TEXT PRIMARY KEY,
-                payload_json TEXT NOT NULL,
-                generated_at REAL NOT NULL
-            )
-        """)
-        db.execute("""
-            CREATE TABLE IF NOT EXISTS discovery_acquisitions (
-                artist_key TEXT NOT NULL,
-                album_key TEXT NOT NULL,
-                artist TEXT NOT NULL,
-                album TEXT NOT NULL,
-                status TEXT NOT NULL,
-                details_json TEXT NOT NULL DEFAULT '{}',
-                candidate_json TEXT NOT NULL DEFAULT '{}',
-                settings_json TEXT NOT NULL DEFAULT '{}',
-                created_at REAL NOT NULL,
-                updated_at REAL NOT NULL,
-                PRIMARY KEY (artist_key, album_key)
-            )
-        """)
-        db.commit()
+    discovery_store.init_discovery_db(DISCOVERY_DB)
 
 
 def _discovery_read_list(name):
     # Keep schema initialization here for existing callers; persistence mechanics
-    # are independently importable and tested in discovery_store.py.
+    # are independently importable and tested in discovery/store.py.
     _discovery_init()
     return discovery_store.read_list(DISCOVERY_DB, name)
 
@@ -572,45 +535,13 @@ def _discovery_write_list(name, payload):
 
 
 def _discovery_feedback_rows():
-    _discovery_init()
-    with sqlite3.connect(DISCOVERY_DB, timeout=10) as db:
-        rows = db.execute(
-            "SELECT scope, artist_key, album_key, artist, album, status, metadata_json, created_at, updated_at "
-            "FROM discovery_feedback"
-        ).fetchall()
-    return [
-        {
-            "scope": row[0], "artist_key": row[1], "album_key": row[2],
-            "artist": row[3], "album": row[4], "status": row[5],
-            "metadata": json.loads(row[6] or "{}"),
-            "created_at": row[7], "updated_at": row[8],
-        }
-        for row in rows
-    ]
+    return discovery_store.read_feedback_rows(DISCOVERY_DB)
 
 
 def _discovery_save_feedback(scope, artist, album, status, metadata=None):
-    now = time.time()
-    artist_key = _music_key(artist)
-    album_key = _music_key(album) if album else ""
-    if not artist_key:
-        raise ValueError("artist is required")
-    if scope == "album" and not album_key:
-        raise ValueError("album is required for album feedback")
-    with sqlite3.connect(DISCOVERY_DB, timeout=10) as db:
-        db.execute(
-            "INSERT INTO discovery_feedback "
-            "(scope, artist_key, album_key, artist, album, status, metadata_json, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(scope, artist_key, album_key) DO UPDATE SET "
-            "artist=excluded.artist, album=excluded.album, status=excluded.status, "
-            "metadata_json=excluded.metadata_json, updated_at=excluded.updated_at",
-            (
-                scope, artist_key, album_key, artist.strip(), (album or "").strip(),
-                status, json.dumps(metadata or {}, ensure_ascii=False), now, now,
-            ),
-        )
-        db.commit()
+    discovery_store.save_feedback(
+        DISCOVERY_DB, scope, artist, album, status, metadata, music_key=_music_key, now_fn=time.time,
+    )
 
 
 def _discovery_refresh_personal(count=20, origin="manual"):
@@ -633,50 +564,11 @@ def discovery_set_feedback(
     action: str,
     metadata_json: str = "{}",
 ) -> str:
-    """Bookmark an album in For Me (no search or download), dismiss it, dismiss its artist, or remove it from For Me.
-
-    action is save, dismiss, dismiss_artist, or remove_for_me. Dismissal is
-    persisted internally and excluded from future visible recommendations.
-    """
-    if action not in {"save", "dismiss", "dismiss_artist", "remove_for_me"}:
-        return json.dumps({
-            "ok": False,
-            "error": "action must be save, dismiss, dismiss_artist, or remove_for_me",
-        })
-    if not artist.strip() or not album.strip():
-        return json.dumps({"ok": False, "error": "artist and album are required"})
-    try:
-        metadata = json.loads(metadata_json or "{}")
-        if not isinstance(metadata, dict):
-            metadata = {}
-    except (ValueError, TypeError):
-        metadata = {}
-
-    try:
-        if action == "save":
-            _discovery_save_feedback("album", artist, album, "for_me", metadata)
-        elif action == "dismiss":
-            _discovery_save_feedback("album", artist, album, "not_for_me", metadata)
-        elif action == "dismiss_artist":
-            _discovery_save_feedback("album", artist, album, "not_for_me", metadata)
-            _discovery_save_feedback("artist", artist, "", "not_for_me_artist", {})
-        else:
-            _discovery_init()
-            with sqlite3.connect(DISCOVERY_DB, timeout=10) as db:
-                db.execute(
-                    "DELETE FROM discovery_feedback WHERE scope='album' AND artist_key=? AND album_key=? AND status='for_me'",
-                    (_music_key(artist), _music_key(album)),
-                )
-                db.commit()
-        return json.dumps({
-            "ok": True,
-            "action": action,
-            "artist": artist.strip(),
-            "album": album.strip(),
-        }, ensure_ascii=False)
-    except Exception as exc:
-        return json.dumps({"ok": False, "error": str(exc)})
-
+    """Persist discovery feedback and return the legacy JSON response."""
+    result = discovery_store.set_feedback(
+        DISCOVERY_DB, artist, album, action, metadata_json, music_key=_music_key, now_fn=time.time,
+    )
+    return json.dumps(result, ensure_ascii=not result["ok"])
 
 
 def _discovery_library_snapshot():

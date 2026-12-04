@@ -1,4 +1,4 @@
-"""SQLite persistence for cached discovery-list payloads.
+"""SQLite persistence for discovery lists and feedback.
 
 This module deliberately knows nothing about Navidrome, recommendation logic, or
 server initialization, so its storage behavior can be tested through normal imports.
@@ -9,8 +9,8 @@ import json
 import math
 import sqlite3
 import time
+from collections.abc import Callable, Mapping
 from os import PathLike
-from collections.abc import Mapping
 from typing import Any
 
 
@@ -24,6 +24,157 @@ def _ensure_schema(db: sqlite3.Connection) -> None:
         )
         """
     )
+
+
+def init_discovery_db(database_path: str | PathLike[str]) -> None:
+    """Initialize the shared feedback, list, and acquisition tables."""
+    with sqlite3.connect(database_path, timeout=10) as db:
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS discovery_feedback (
+                scope TEXT NOT NULL,
+                artist_key TEXT NOT NULL,
+                album_key TEXT NOT NULL DEFAULT '',
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                metadata_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (scope, artist_key, album_key)
+            )
+        """)
+        _ensure_schema(db)
+        db.execute("""
+            CREATE TABLE IF NOT EXISTS discovery_acquisitions (
+                artist_key TEXT NOT NULL,
+                album_key TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                status TEXT NOT NULL,
+                details_json TEXT NOT NULL DEFAULT '{}',
+                candidate_json TEXT NOT NULL DEFAULT '{}',
+                settings_json TEXT NOT NULL DEFAULT '{}',
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                PRIMARY KEY (artist_key, album_key)
+            )
+        """)
+        db.commit()
+
+
+def read_feedback_rows(database_path: str | PathLike[str]) -> list[dict[str, Any]]:
+    """Read discovery feedback with its stored metadata decoded."""
+    init_discovery_db(database_path)
+    with sqlite3.connect(database_path, timeout=10) as db:
+        rows = db.execute(
+            "SELECT scope, artist_key, album_key, artist, album, status, metadata_json, created_at, updated_at "
+            "FROM discovery_feedback"
+        ).fetchall()
+    return [
+        {
+            "scope": row[0], "artist_key": row[1], "album_key": row[2],
+            "artist": row[3], "album": row[4], "status": row[5],
+            "metadata": json.loads(row[6] or "{}"),
+            "created_at": row[7], "updated_at": row[8],
+        }
+        for row in rows
+    ]
+
+
+def save_feedback(
+    database_path: str | PathLike[str],
+    scope: str,
+    artist: str,
+    album: str,
+    status: str,
+    metadata: dict[str, Any] | None = None,
+    *,
+    music_key: Callable[[str], str],
+    now_fn: Callable[[], float] = time.time,
+) -> None:
+    """Upsert a row in an initialized store, preserving its creation time."""
+    now = now_fn()
+    artist_key = music_key(artist)
+    album_key = music_key(album) if album else ""
+    if not artist_key:
+        raise ValueError("artist is required")
+    if scope == "album" and not album_key:
+        raise ValueError("album is required for album feedback")
+    with sqlite3.connect(database_path, timeout=10) as db:
+        db.execute(
+            "INSERT INTO discovery_feedback "
+            "(scope, artist_key, album_key, artist, album, status, metadata_json, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(scope, artist_key, album_key) DO UPDATE SET "
+            "artist=excluded.artist, album=excluded.album, status=excluded.status, "
+            "metadata_json=excluded.metadata_json, updated_at=excluded.updated_at",
+            (
+                scope, artist_key, album_key, artist.strip(), (album or "").strip(),
+                status, json.dumps(metadata or {}, ensure_ascii=False), now, now,
+            ),
+        )
+        db.commit()
+
+
+def delete_for_me_feedback(
+    database_path: str | PathLike[str],
+    artist: str,
+    album: str,
+    *,
+    music_key: Callable[[str], str],
+) -> None:
+    """Remove a bookmark for one album."""
+    init_discovery_db(database_path)
+    with sqlite3.connect(database_path, timeout=10) as db:
+        db.execute(
+            "DELETE FROM discovery_feedback "
+            "WHERE scope='album' AND artist_key=? AND album_key=? AND status='for_me'",
+            (music_key(artist), music_key(album)),
+        )
+
+
+def set_feedback(
+    database_path: str | PathLike[str],
+    artist: str,
+    album: str,
+    action: str,
+    metadata_json: str = "{}",
+    *,
+    music_key: Callable[[str], str],
+    now_fn: Callable[[], float] = time.time,
+) -> dict[str, Any]:
+    """Apply a discovery feedback action and return the result for the caller."""
+    if action not in {"save", "dismiss", "dismiss_artist", "remove_for_me"}:
+        return {
+            "ok": False,
+            "error": "action must be save, dismiss, dismiss_artist, or remove_for_me",
+        }
+    if not artist.strip() or not album.strip():
+        return {"ok": False, "error": "artist and album are required"}
+    try:
+        metadata = json.loads(metadata_json or "{}")
+        if not isinstance(metadata, dict):
+            metadata = {}
+    except (ValueError, TypeError):
+        metadata = {}
+
+    try:
+        if action == "remove_for_me":
+            delete_for_me_feedback(database_path, artist, album, music_key=music_key)
+        else:
+            status = "for_me" if action == "save" else "not_for_me"
+            save_feedback(
+                database_path, "album", artist, album, status, metadata,
+                music_key=music_key, now_fn=now_fn,
+            )
+            if action == "dismiss_artist":
+                save_feedback(
+                    database_path, "artist", artist, "", "not_for_me_artist", {},
+                    music_key=music_key, now_fn=now_fn,
+                )
+        return {"ok": True, "action": action, "artist": artist.strip(), "album": album.strip()}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 
 
 def read_list(database_path: str | PathLike[str], name: str) -> dict[str, Any] | None:
