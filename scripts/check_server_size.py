@@ -10,13 +10,7 @@ from pathlib import Path
 # in a focused module with direct-import tests, not in navidrome_server.py.
 SERVER_LINE_LIMIT = 2650
 TOP_LEVEL_FUNCTION_LINE_LIMIT = 280
-FUNCTION_EXCEPTIONS = {
-    "recommend_new_music": {
-        "max_lines": 450,
-        "reason": "Remaining recommendation orchestration after provider, category, and scoring policy extractions.",
-        "follow_up": "Reassess only when a distinct, directly testable responsibility is identified; do not extract for size alone.",
-    },
-}
+FUNCTION_EXCEPTIONS: dict[str, dict[str, object]] = {}
 
 
 def top_level_function_sizes(source: str) -> list[tuple[str, int]]:

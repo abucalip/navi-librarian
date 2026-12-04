@@ -4,7 +4,6 @@ import random
 import shutil
 import sqlite3
 import time
-from discovery.pick_because import build_pick_context_lookup
 from discovery import store as discovery_store
 from integrations.slskd import transfers as _slskd_transfers_module
 from integrations.listenbrainz import client as _listenbrainz_client
@@ -92,9 +91,6 @@ def _listenbrainz_recent(days=30, page_limit=3):
     )
 
 
-def _artist_identity(candidate):
-    from discovery.recommendations import artist_identity
-    return artist_identity(candidate)
 def _music_key(value):
     from discovery.recommendations import music_key
     return music_key(value)
@@ -144,370 +140,46 @@ def recommend_new_music(
     recent listening context, and Navidrome album searches.
     Does not modify files or playlists.
     """
-    import os
-    import time
-    import httpx
-    from collections import Counter
-
     if _capture_path is None:
         _capture_path = os.environ.get("LIBRARIAN_RECOMMENDATION_CAPTURE_PATH")
 
     if not 1 <= count <= 20:
         return "count must be between 1 and 20."
 
-    from discovery.mmr import diversity_setting_to_penalty
-    from discovery.recommendations import (
-        apply_familiarity_exploration_bonus,
-        classify_recommendation_candidates,
-        classify_recommendation_category,
+    from discovery.candidate_gathering import RecommendationProviders, gather_recommendation_candidates
+    from discovery.personal_pipeline import run_personal_recommendation_pipeline
+    from recommendation.replay import prepare_provider_tape
+
+    providers = RecommendationProviders(
+        listenbrainz_recent=_listenbrainz_recent, listenbrainz_username=_listenbrainz_username,
+        music_key=_music_key, metadata_cache_get=_metadata_cache_get, metadata_cache_set=_metadata_cache_set,
+        is_album_candidate=_discovery_is_album_candidate, api_call=api_call, items=items,
+        http_get=httpx.get, http_client=httpx.Client, sleep=time.sleep, http_post=httpx.post,
+        feedback_rows=_discovery_feedback_rows, settings_read=_discovery_settings_read,
     )
     provider_tape = _provider_tape
-    if _gathered_override is not None:
-        gathered = _gathered_override
-    else:
-        from discovery.candidate_gathering import RecommendationProviders, gather_recommendation_candidates
-        providers = RecommendationProviders(
-            listenbrainz_recent=_listenbrainz_recent, listenbrainz_username=_listenbrainz_username,
-            music_key=_music_key, metadata_cache_get=_metadata_cache_get, metadata_cache_set=_metadata_cache_set,
-            is_album_candidate=_discovery_is_album_candidate, api_call=api_call, items=items,
-            http_get=httpx.get, http_client=httpx.Client, sleep=time.sleep, http_post=httpx.post,
-            feedback_rows=_discovery_feedback_rows, settings_read=_discovery_settings_read,
-        )
-        from recommendation.replay import prepare_provider_tape
+    gathered = _gathered_override
+    if gathered is None:
         provider_tape = prepare_provider_tape(provider_tape, _capture_path)
-        if provider_tape is not None:
-            providers = provider_tape.wrap(providers)
-        gathered = gather_recommendation_candidates(providers, shortlist_target=count, cold_start=_cold_start)
+        gather_providers = provider_tape.wrap(providers) if provider_tape is not None else providers
+        gathered = gather_recommendation_candidates(
+            gather_providers, shortlist_target=count, cold_start=_cold_start,
+        )
     if isinstance(gathered, str):
         return gathered
-    listens = gathered["listens"]
-    recent_artists = gathered["recent_artists"]
-    recent_artist_play_counts = gathered.get("recent_artist_play_counts", recent_artists)
-    albums = gathered["albums"]
-    failures = gathered["failures"]
-    library_albums = gathered["library_albums"]
-    library_by_title = gathered["library_by_title"]
-    genre_cache = gathered["genre_cache"]
-    recent_family_counts = gathered["recent_family_counts"]
-    recent_family_play_counts = gathered.get("recent_family_play_counts", recent_family_counts)
-    core_families = gathered["core_families"]
-    exploration_families = gathered["exploration_families"]
-    regional_candidates_added = gathered["regional_candidates_added"]
-    regional_results_seen = gathered["regional_results_seen"]
 
-    found = []
-    possible_matches = []
-    checked = 0
-    artist_recommendation_counts = Counter()
-
-    for candidate in albums.values():
-        recent_count = recent_artists.get(
-            _music_key(candidate["primary_artist"]), 0
-        )
-        candidate_tags = genre_cache.get(candidate.get("artist_mbid"), [])
-        apply_familiarity_exploration_bonus(
-            candidate, recent_count, candidate_tags, exploration_families
-        )
-
-    candidates_by_category = classify_recommendation_candidates(
-        albums, genre_cache, core_families, exploration_families,
-        recent_family_counts, music_key_fn=_music_key
-    )
-
-    from discovery.popularity import candidate_popularity_fields, run_personal_popularity_pass
-    popularity_available = True if _lastfm_available_override is None else bool(_lastfm_available_override)
-    popularity_checked, _lastfm_calls = run_personal_popularity_pass(
-        albums, recent_family_counts, metadata_cache_get=_metadata_cache_get,
-        metadata_cache_set=_metadata_cache_set, music_key=_music_key, http_post=httpx.post,
-        capture_path=_capture_path, gathered_override=_gathered_override,
+    result, popularity_calls, ranking_context = run_personal_recommendation_pipeline(
+        gathered, count, providers=providers, database_path=DISCOVERY_DB,
+        ranking_context_override=_ranking_context_override, record_diagnostics=_record_diagnostics,
+        refresh_origin=_refresh_origin, capture_path=_capture_path, gathered_override=_gathered_override,
         provider_tape=_provider_tape, popularity_fn=_lastfm_popularity_fn,
+        popularity_available_override=_lastfm_available_override,
     )
-
-    for group in candidates_by_category.values():
-        group.sort(
-            key=lambda album: album["discovery_score"],
-            reverse=True,
-        )
-
-    from discovery.allocation_contract import AllocationRequest
-    from discovery.allocation_inputs import build_allocation_inputs
-    from discovery.personal_allocator import allocate_personal_recommendations
-    from discovery.cooldown import prepare_ranking_inputs
-    from discovery.recommendation_payload import (
-        build_personal_recommendation_payload,
-    )
-    from discovery.discovery_mode import discovery_knobs
-    from discovery.selection_policy import selection_policy_report, selection_request_options
-
-    pick_context = build_pick_context_lookup(listens, genre_cache, _music_key)
-    # Empty style targets let measured MMR provide soft diversity.
-    diversity_style_targets = {}
-    selection_policy = _service_settings.recommendation_selection_policy_value(
-        _discovery_settings_read
-    )
-    targets, policy_options = selection_request_options(
-        selection_policy, count, discovery_knobs(_discovery_settings_read))
-
-    # Prepare immutable policy inputs; the adapter owns identity and ownership lookup.
-    candidate_by_id, allocation_candidates = build_allocation_inputs(
-        albums.values(), library_by_title=library_by_title, genre_cache=genre_cache,
-        music_key=_music_key, artist_identity=_artist_identity,
-    )
-    cooled_candidates, ranking_context = prepare_ranking_inputs(
-        allocation_candidates, candidate_by_id, DISCOVERY_DB, _ranking_context_override, now_fn=time.time,
-        diversity_setting_fn=lambda: _service_settings.recommendation_diversity_value(_discovery_settings_read),
-        feedback_fn=_discovery_feedback_rows,
-    )
-    allocation = allocate_personal_recommendations(AllocationRequest(
-        candidates=tuple(cooled_candidates),
-        count=count,
-        category_targets=targets,
-        diversity_style_targets=diversity_style_targets,
-        diversity_penalty=diversity_setting_to_penalty(ranking_context["diversity_setting"]),
-        family_cap=1,
-        max_checks=60,
-        **policy_options,
-    ))
-    selected_counts = Counter(allocation.category_counts)
-    selected_styles = Counter(
-        candidate_by_id[candidate_id].get("diversity_style", "other")
-        for candidate_id in allocation.selected_candidate_ids
-    )
-    selected_profile_families = Counter()
-    artist_recommendation_counts = Counter()
-    candidate_decisions = {
-        id(candidate_by_id[decision.candidate_id]): {
-            "status": decision.status,
-            "reason": decision.reason,
-        }
-        for decision in allocation.decisions
-    }
-    checked = allocation.checked_count
-    found = []
-    possible_matches = []
-
-    for candidate_id in allocation.selected_candidate_ids:
-        candidate = candidate_by_id[candidate_id]
-        result = build_personal_recommendation_payload(
-            candidate,
-            recent_artist_play_counts.get(_music_key(candidate["primary_artist"]), 0),
-        )
-        result.update(pick_context(candidate))
-        result["ownership_check"] = (
-            "No exact normalized album-title match found in the indexed "
-            "Navidrome inventory; alternate editions may still exist."
-        )
-        found.append(result)
-        artist_recommendation_counts[_artist_identity(candidate)] += 1
-        style = candidate.get("diversity_style", "other")
-        if style not in diversity_style_targets:
-            family = candidate.get("recent_profile_family")
-            if family:
-                selected_profile_families[family] += 1
-
-    for candidate_id in allocation.ownership_review_candidate_ids:
-        candidate = candidate_by_id[candidate_id]
-        result = build_personal_recommendation_payload(
-            candidate,
-            recent_artist_play_counts.get(_music_key(candidate["primary_artist"]), 0),
-        )
-        result.update(pick_context(candidate))
-        result["ownership_note"] = (
-            "A same-title album exists in Navidrome under a different "
-            "artist credit. Review before treating this as new."
-        )
-        possible_matches.append(result)
-
-    # Temporary diagnostics: inspect all resolved candidates before return.
-    candidate_debug = []
-    candidate_category_counts = Counter()
-    for candidate in albums.values():
-        tags = genre_cache.get(candidate.get("artist_mbid"), [])
-        category, families = classify_recommendation_category(
-            candidate, tags, core_families, exploration_families,
-            music_key_fn=_music_key,
-        )
-
-        title_key = _music_key(candidate["album"])
-        same_title = library_by_title.get(title_key, [])
-        exact_owned = any(
-            _music_key(match.get("artist", ""))
-            == _music_key(candidate["primary_artist"])
-            for match in same_title
-        )
-
-        candidate_category_counts[category] += 1
-
-        decision = candidate_decisions.get(id(candidate))
-        if decision is None:
-            if category == "unclassified":
-                decision = {
-                    "status": "not_considered",
-                    "reason": (
-                        "Candidates without genre metadata are not included "
-                        "in the three-category selection allocation."
-                    ),
-                }
-            elif (
-                category in targets
-                and selected_counts[category] >= targets[category]
-            ):
-                decision = {
-                    "status": "category_quota_filled",
-                    "reason": (
-                        f"The target of {targets[category]} recommendations "
-                        f"for the {category} category was already filled."
-                    ),
-                }
-            elif len(found) >= count:
-                decision = {
-                    "status": "not_considered",
-                    "reason": (
-                        "The requested number of recommendations was reached "
-                        "before this candidate was evaluated."
-                    ),
-                }
-            elif checked >= 60:
-                decision = {
-                    "status": "not_considered",
-                    "reason": (
-                        "The candidate search limit of 60 checks was reached "
-                        "before this candidate was evaluated."
-                    ),
-                }
-            else:
-                decision = {
-                    "status": "not_considered",
-                    "reason": (
-                        "The candidate was not reached by the selection loops."
-                    ),
-                }
-
-        candidate_debug.append({
-            "discovery_source": candidate.get("discovery_source", "listenbrainz"),
-            "artist": candidate["artist"],
-            "album": candidate["album"],
-            "diversity_style": candidate.get("diversity_style", "other"),
-            "score": candidate["score"],
-            "recent_artist_play_count": recent_artist_play_counts.get(
-                _music_key(candidate["primary_artist"]), 0
-            ),
-            "exploration_family_match": bool(families & exploration_families),
-            "discovery_score": round(
-                candidate.get("discovery_score", 0), 6
-            ),
-            "genre_tags": tags,
-            "genre_families": sorted(families),
-            "recent_profile_family": candidate.get("recent_profile_family"),
-            "recent_profile_families": candidate.get("recent_profile_families", []),
-            "recent_profile_bonus": round(
-                candidate.get("recent_profile_bonus", 1.0), 3
-            ),
-            **candidate_popularity_fields(candidate),
-            "assigned_category": category,
-            "allocation_category": candidate.get("discovery_category", "unclassified"),
-            "genre_metadata_available": bool(tags),
-            "exact_owned": exact_owned,
-            "same_title_library_matches": len(same_title),
-            "already_selected_artist": (
-                _artist_identity(candidate)
-                in artist_recommendation_counts
-            ),
-            "selection_decision": decision["status"],
-            "selection_reason": decision["reason"],
-        })
-
-    candidate_debug.sort(
-        key=lambda item: item["discovery_score"],
-        reverse=True,
-    )
-
-    pool_diagnostics = None
-    if _record_diagnostics:
-        from discovery.store import record_recommendation_diagnostics
-        source_by_candidate = {
-            (_music_key(candidate.get("artist", "")), _music_key(candidate.get("album", ""))):
-                candidate.get("discovery_sources", [])
-            for candidate in albums.values()
-        }
-        diagnostic_candidate_debug = [
-            {
-                **row,
-                "discovery_sources": source_by_candidate.get(
-                    (_music_key(row.get("artist", "")), _music_key(row.get("album", ""))),
-                    [],
-                ),
-            }
-            for row in candidate_debug
-        ]
-        pool_diagnostics = record_recommendation_diagnostics(
-            DISCOVERY_DB, gathered, albums.values(), found,
-            refresh_origin=_refresh_origin,
-            candidate_diagnostics=diagnostic_candidate_debug,
-        )
-
-    result = {
-        "source": "ListenBrainz + MusicBrainz + Navidrome",
-        "regional_candidates_added": regional_candidates_added,
-        "regional_search_results_seen": regional_results_seen,
-        "recent_history_days": 30,
-        "recent_listens_retrieved": len(listens),
-        "recent_genre_profile_listens_classified": sum(recent_family_play_counts.values()),
-        "recent_genre_family_counts": dict(
-            recent_family_play_counts.most_common()
-        ),
-        "selected_recent_genre_families": dict(selected_profile_families),
-        "popularity_provider_configured": popularity_available, "popularity_albums_checked": popularity_checked, "popularity_last_error": None,
-        "lastfm_api_configured": popularity_available, "lastfm_albums_checked": popularity_checked, "lastfm_last_error": None,
-        "recommendations": found,
-        "debug_candidate_category_counts": dict(candidate_category_counts),
-        "debug_all_candidates": candidate_debug,
-
-        **selection_policy_report(selection_policy, allocation.selected_candidate_ids, cooled_candidates),
-        "category_targets": targets, "allocator_checked_count": allocation.checked_count, "allocator_max_checks": 60,
-        "allocator_phase_diagnostics": dict(allocation.phase_diagnostics), "allocator_decision_counts": dict(Counter(decision.status for decision in allocation.decisions)),
-        "category_counts": dict(selected_counts),
-        "category_shortfalls": {
-            category: max(0, target - selected_counts.get(category, 0))
-            for category, target in targets.items()
-        },
-        "category_targets_met": all(
-            selected_counts.get(category, 0) >= target
-            for category, target in targets.items()
-        ),
-        "recommendations_returned": len(found),
-        "unclassified_recommendations": sum(
-            1 for recommendation in found
-            if recommendation.get("discovery_category") == "unclassified"
-        ),
-        "diversity_style_targets": diversity_style_targets,
-        "diversity_style_counts": {
-            style: selected_styles.get(style, 0)
-            for style in diversity_style_targets
-        },
-        "possible_library_matches": possible_matches,
-        "pool_diagnostics": pool_diagnostics,
-        "candidate_albums_resolved": len(albums),
-        "artists_genre_checked": len(genre_cache),
-        "library_albums_indexed": len(library_albums),
-        "metadata_lookup_errors": failures[:10], "provider_failure_count": len(failures), "provider_lookup_count": len(gathered["cf_recording_mbids"]),
-        "limitations": [
-            "Up to the first 100 ListenBrainz recording recommendations are resolved.",
-            "Genre tags are community-supplied and may be missing or incomplete.",
-            "Candidates without genre tags are classified as unclassified, not adventurous.",
-            "MusicBrainz genres are retrieved for up to 60 candidate artists plus up to 15 recently scrobbled artists.",
-            "ListenBrainz album listeners and playcounts are cached for 30 days and provide a capped popularity bonus; missing album data is ignored.",
-            "Recent genre balance uses a rolling 30-day scrobble profile and may be limited by available artist MBIDs and genre tags.",
-            "Ownership checks use normalized album titles and artist credits; "
-            "alternate editions or artist aliases may need manual review.",
-            "Recommendations are read-only and no files or playlists are changed."
-        ],
-    }
     encoded = json.dumps(result, ensure_ascii=False, indent=2)
     if _capture_path and _gathered_override is None and _provider_tape is None:
         from recommendation.replay import write_capture_safely
         write_capture_safely(
-            _capture_path, gathered, _lastfm_calls, provider_tape, encoded, count,
+            _capture_path, gathered, popularity_calls, provider_tape, encoded, count,
             ranking_context=ranking_context,
         )
     return encoded
