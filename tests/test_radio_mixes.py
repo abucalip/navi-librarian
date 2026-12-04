@@ -275,3 +275,94 @@ def test_preview_states_and_unknown_ownership(mix, client, monkeypatch):
     mix.view.value = replace(mix.view.value, state='unavailable', data=None)
     body = client.get(f'{URL}/{mix.id}').json()
     assert body['owned_count'] is None and all(t['match_state'] is None for t in body['tracks'])
+
+
+def test_pin_list_unpin_and_retention_beyond_50_unpinned(mix):
+    client = TestClient(main.app)
+    sign_in(client)
+    main.app.dependency_overrides[get_librarian] = lambda: mix.librarian
+    try:
+        pinned = client.post(f'{URL}/{mix.id}/pin', json={'title': 'Late Night Jazz', 'auto_export': True})
+        assert pinned.status_code == 200
+        body = pinned.json()
+        assert body['pinned'] is True
+        assert body['auto_export'] is True
+        assert body['title'] == 'Late Night Jazz'
+        assert body['status'] == 'collecting'
+        assert body['owned_count'] == 2
+        assert body['missing_count'] == 1
+
+        # Creating 55 unpinned previews must not evict the pinned saved mix.
+        for _ in range(55):
+            radio_mixes.store_preview(mix.path, mix.remote.client(), payload())
+
+        listed = client.get(URL)
+        assert listed.status_code == 200
+        items = listed.json()['items']
+        assert len(items) == 1
+        assert items[0]['preview_id'] == mix.id
+        assert items[0]['title'] == 'Late Night Jazz'
+        assert items[0]['status'] == 'collecting'
+
+        detail = client.get(f'{URL}/{mix.id}')
+        assert detail.status_code == 200
+        assert detail.json()['pinned'] is True
+        assert detail.json()['title'] == 'Late Night Jazz'
+        assert detail.json()['status'] == 'collecting'
+
+        removed = client.delete(f'{URL}/{mix.id}')
+        assert removed.status_code == 200
+        assert removed.json() == {'deleted': True, 'preview_id': mix.id}
+        assert client.get(URL).json()['items'] == []
+    finally:
+        main.app.dependency_overrides.clear()
+
+
+def test_deferred_materialization_exports_only_when_all_tracks_owned(mix):
+    from app.services.radio_mix_finalize import RadioMixFinalizer
+
+    radio_mixes.pin_mix(mix.path, mix.remote.client(), mix.id, title='Complete Mix', auto_export=True)
+    finalizer = RadioMixFinalizer(mix.path)
+
+    # Track 2 is still missing: finalizer must not create a Navidrome playlist yet.
+    assert finalizer.run_once(mix.librarian, mix.remote.client()) is None
+    assert not mix.remote.playlists
+
+    # Track 2 arrives and scan marker advances: finalizer exports automatically.
+    mix.remote.songs.append({'id': 'two', 'title': 'Two', 'artist': 'Band', 'album': 'Album',
+                             'duration': 180, 'musicBrainzId': SECOND})
+    mix.remote.scan['lastScan'] = 'scan-2'
+    assert finalizer.run_once(mix.librarian, mix.remote.client()) is None
+    assert len(mix.remote.playlists) == 1
+    playlist = mix.remote.playlists['playlist-1']
+    assert playlist['name'] == 'Complete Mix'
+    assert playlist['entry'] == [{'id': 'one'}, {'id': 'two'}, {'id': 'one'}]
+
+    owned = build_owned_data(generation=None, built_at=0, artists=(), albums=(), songs=mix.remote.songs)
+    saved_items = radio_mixes.list_saved_mixes(mix.path, mix.remote.client(), owned)
+    assert saved_items[0]['status'] == 'exported'
+    assert saved_items[0]['playlist_id'] == 'playlist-1'
+
+
+def test_auto_export_disabled_waits_for_manual_export_and_unpin_keeps_idempotence(mix):
+    from app.services.radio_mix_finalize import RadioMixFinalizer
+
+    mix.remote.songs.append({'id': 'two', 'title': 'Two', 'artist': 'Band', 'album': 'Album',
+                             'duration': 180, 'musicBrainzId': SECOND})
+    owned = build_owned_data(generation=None, built_at=0, artists=(), albums=(), songs=mix.remote.songs)
+    summary = radio_mixes.pin_mix(mix.path, mix.remote.client(), mix.id, title='Manual Export Mix',
+                                  auto_export=False, owned=owned)
+    assert summary['status'] == 'ready'
+
+    finalizer = RadioMixFinalizer(mix.path)
+    assert finalizer.run_once(mix.librarian, mix.remote.client()) is None
+    assert not mix.remote.playlists
+
+    exported = radio_mixes.save_preview(mix.librarian, mix.path, mix.id)
+    assert exported == {'state': 'saved', 'playlist_id': 'playlist-1', 'saved_count': 3}
+    assert mix.remote.playlists['playlist-1']['name'] == 'Manual Export Mix'
+
+    # Unpinning after export removes from saved mixes list while preserving save idempotence.
+    radio_mixes.unpin_mix(mix.path, mix.remote.client(), mix.id)
+    assert radio_mixes.list_saved_mixes(mix.path, mix.remote.client(), owned) == []
+    assert radio_mixes.save_preview(mix.librarian, mix.path, mix.id) == exported
