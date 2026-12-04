@@ -107,19 +107,22 @@ def inspect_completed_album(
     safe_folder_name: Callable[[Any], str],
     filename_key: Callable[[Any], str],
     match_files: Callable[[str | Path, dict[str, Any]], dict[str, Path] | None],
+    allow_track_layout: bool = False,
 ) -> dict[str, Any]:
     """Return the uniquely verified folder, or bounded actionable diagnostics.
 
     The tree is walked once. A folder is eligible only when the existing strict
     matcher confirms all expected files and its basename matches the advertised
-    slskd folder name. Diagnostics never relax those safety requirements.
+    slskd folder name. For a single track in a custom slskd layout, a unique
+    exact filename/size match can also identify the source.
     """
     root = Path(download_root).expanduser()
     expected_folder = safe_folder_name(candidate.get("folder"))
     expected_key = filename_key(expected_folder)
     expected_by_name: dict[str, tuple[str, int]] = {}
 
-    for item in candidate.get("files") or []:
+    expected_files = candidate.get("files") or []
+    for item in expected_files:
         raw_name = str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1]
         if not raw_name:
             continue
@@ -145,20 +148,35 @@ def inspect_completed_album(
         }
 
     matching_named: list[Path] = []
+    exact_track_matches: list[Path] = []
+    track_key = next(iter(expected_by_name), "") if allow_track_layout and len(expected_files) == 1 else ""
+    track_size = expected_by_name.get(track_key, ("", 0))[1]
     track_matches_other_names = False
     diagnostics: list[dict[str, Any]] = []
     named_folder_seen = False
 
-    for current, directories, _filenames in os.walk(root, followlinks=False):
+    for current, directories, filenames in os.walk(root, followlinks=False):
         directories[:] = [
             name for name in directories
             if not name.startswith(".") and not (Path(current) / name).is_symlink()
         ]
         folder = Path(current)
-        if folder.resolve() == root.resolve():
+        if folder == root and not track_key:
             continue
 
-        folder_name_matches = filename_key(folder.name) == expected_key
+        folder_name_matches = folder != root and filename_key(folder.name) == expected_key
+        if track_size > 0 and len(exact_track_matches) < 2:
+            for name in filenames:
+                if filename_key(name) != track_key:
+                    continue
+                path = folder / name
+                try:
+                    if not path.is_symlink() and path.is_file() and path.stat().st_size == track_size:
+                        exact_track_matches.append(folder)
+                except FileNotFoundError:
+                    continue
+                if len(exact_track_matches) == 2:
+                    break
         named_folder_seen = named_folder_seen or folder_name_matches
         try:
             matched = match_files(folder, candidate)
@@ -242,6 +260,10 @@ def inspect_completed_album(
         return {"path": matching_named[0], "diagnostics": {**summary, "folder_diagnostic": "matched"}}
     if len(matching_named) > 1:
         return {"path": None, "diagnostics": {**summary, "folder_diagnostic": "ambiguous_named_folder_matches"}}
+    if len(exact_track_matches) == 1:
+        return {"path": exact_track_matches[0], "diagnostics": {**summary, "folder_diagnostic": "matched_track"}}
+    if len(exact_track_matches) > 1:
+        return {"path": None, "diagnostics": {**summary, "folder_diagnostic": "ambiguous_track_matches"}}
     if track_matches_other_names:
         return {"path": None, "diagnostics": {**summary, "folder_diagnostic": "tracks_match_but_folder_name_differs"}}
     if named_folder_seen:
