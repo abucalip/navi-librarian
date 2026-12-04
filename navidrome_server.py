@@ -25,6 +25,7 @@ from acquisition import orchestration as acquisition_orchestration
 from acquisition.progress_snapshots import ProgressSnapshots as _ProgressSnapshots
 from acquisition.request_coordinator import acquire_album_request as _acquire_album_request
 from acquisition import state as _acquisition_state
+from acquisition import status_service as _acquisition_status
 from acquisition.source_switch import switch_to_next_source_locked as _switch_to_next_source_locked
 from acquisition.recovery import reconcile_interrupted_import as _reconcile_interrupted_import
 from acquisition.cleanup import clean_acquisition_source as _clean_acquisition_source
@@ -475,40 +476,15 @@ def _discovery_save_acquisition_job(artist, album, status, details=None,
 
 
 def _discovery_update_acquisition_status(artist, album, status, details=None):
-    """Persist acquisition state and best-effort mirror it to For Me.
-
-    Return True only when the authoritative acquisition row was persisted.
-    Feedback metadata is a secondary projection and must not turn a successful
-    acquisition-state write into a reported persistence failure.
-    """
-    details = details or {}
-    try:
-        with _DISCOVERY_IMPORT_TRANSITION_LOCK:
-            if status != "dismissed" and _discovery_is_dismissed(artist, album):
-                return False
-            _discovery_save_acquisition_job(artist, album, status, details)
-            persisted = True
-
-            try:
-                identity = (_music_key(artist), _music_key(album))
-                row = next((
-                    item for item in _discovery_feedback_rows()
-                    if item["scope"] == "album" and item["status"] == "for_me"
-                    and item["artist_key"] == identity[0] and item["album_key"] == identity[1]
-                ), None)
-                if row:
-                    metadata = row.get("metadata") or {}
-                    metadata["auto_acquisition"] = {
-                        "status": status, "updated_at": time.time(), **details
-                    }
-                    _discovery_save_feedback("album", artist, album, "for_me", metadata)
-            except Exception:
-                # Feedback is a secondary view; the acquisition row is authoritative.
-                pass
-            return persisted
-    except Exception:
-        # Callers that are about to mutate files can now stop if persistence failed.
-        return False
+    return _acquisition_state.update_status(artist, album, status, details, services={
+        "transition_lock": _DISCOVERY_IMPORT_TRANSITION_LOCK,
+        "is_dismissed": _discovery_is_dismissed,
+        "save_job": _discovery_save_acquisition_job,
+        "music_key": _music_key,
+        "feedback_rows": _discovery_feedback_rows,
+        "save_feedback": _discovery_save_feedback,
+        "clock": time.time,
+    })
 
 
 def _discovery_list_acquisition_jobs():
@@ -524,104 +500,23 @@ _DISCOVERY_PROGRESS_SNAPSHOTS = _ProgressSnapshots()
 
 
 def _discovery_live_download_progress(job):
-    """Return live slskd progress and a delta-based speed estimate."""
-    candidate = job.get("candidate") or {}
-    expected_files = candidate.get("files") or []
-    username = candidate.get("username")
-    if not expected_files or not username:
-        return None
-
-    try:
-        base_url, api_key, _ = _slskd_config()
-        tracked = _slskd_download_transfer_files(
-            base_url, {"X-API-KEY": api_key}, username
-        )
-    except Exception:
-        retained = sum(1 for item in expected_files if item.get("retained"))
-        return {
-            "available": False,
-            "total_tracks": len(expected_files),
-            "remaining_tracks": len(expected_files) - retained,
-            "completed_tracks": retained,
-            "percent": None,
-            "speed_bytes_per_second": None,
-        }
-
-    expected_by_name, tracked_by_name = (
-        _slskd_transfers_module.match_expected_transfer_records(expected_files, tracked)
-    )
-
-    progress = _slskd_transfers_module.summarize_transfer_progress(
-        expected_by_name, tracked_by_name
-    )
-    completed = progress["completed_tracks"]
-    total_bytes = progress["total_size_bytes"]
-    transferred_bytes = progress["transferred_size_bytes"]
-    file_byte_snapshot = progress["file_byte_snapshot"]
-
-    now = time.monotonic()
-    snapshot_key = (
-        str(job.get("artist_key") or _music_key(job.get("artist"))),
-        str(job.get("album_key") or _music_key(job.get("album"))),
-        str(username).casefold(),
-    )
-    speed = _DISCOVERY_PROGRESS_SNAPSHOTS.estimate(
-        snapshot_key,
-        file_byte_snapshot,
-        now,
-        _slskd_transfers_module.estimate_transfer_speed,
-    )
-
-    percent = round(min(100.0, max(0.0, transferred_bytes / total_bytes * 100.0)), 1) if total_bytes else None
-    total_tracks = len(expected_by_name)
-    return {
-        "available": True,
-        "total_tracks": total_tracks,
-        "completed_tracks": min(completed, total_tracks),
-        "remaining_tracks": max(0, total_tracks - completed),
-        "percent": percent,
-        "total_size_bytes": total_bytes if total_bytes else None,
-        "remaining_size_bytes": max(0, total_bytes - transferred_bytes) if total_bytes else None,
-        "speed_bytes_per_second": speed,
-    }
+    return _acquisition_status.live_download_progress(job, services={
+        "slskd_config": _slskd_config,
+        "download_transfer_files": _slskd_download_transfer_files,
+        "monotonic": time.monotonic,
+        "music_key": _music_key,
+        "progress_snapshots": _DISCOVERY_PROGRESS_SNAPSHOTS,
+    })
 
 
 def discovery_get_acquisition_status():
-    """Return persistent acquisition state plus best-effort live download progress."""
-    jobs = _discovery_list_acquisition_jobs()
-    for job in jobs:
-        if job["status"] == "dismissed":
-            continue
-        identity = (job["artist_key"], job["album_key"])
-        candidate, settings = job["candidate"], job["settings"]
-        if not _acquisition_lifecycle.should_resume_monitor(job["status"], candidate, False):
-            continue
-        with _DISCOVERY_IMPORT_LOCK:
-            if identity in _DISCOVERY_IMPORT_ACTIVE:
-                continue
-            _DISCOVERY_IMPORT_ACTIVE.add(identity)
-        import threading
-        threading.Thread(
-            target=_discovery_import_watcher_entry,
-            args=(job["artist"], job["album"], candidate, settings, identity),
-            name="navidrome-import-recovery",
-            daemon=True,
-        ).start()
-    acquisitions = []
-    for job in jobs:
-        if job["status"] == "dismissed":
-            continue
-        public_job = {
-            k: v for k, v in job.items()
-            if k not in {"candidate", "settings", "artist_key", "album_key"}
-        }
-        if job["status"] in {"downloading", "download_complete_waiting_for_folder"}:
-            progress = _discovery_live_download_progress(job)
-            if progress is not None:
-                public_job["details"] = dict(public_job.get("details") or {})
-                public_job["details"]["live_progress"] = progress
-        acquisitions.append(public_job)
-    return json.dumps({"ok": True, "acquisitions": acquisitions}, ensure_ascii=False, indent=2)
+    return _acquisition_status.get_acquisition_status(services={
+        "list_jobs": _discovery_list_acquisition_jobs,
+        "import_lock": _DISCOVERY_IMPORT_LOCK,
+        "active": _DISCOVERY_IMPORT_ACTIVE,
+        "watcher_entry": _discovery_import_watcher_entry,
+        "live_progress": _discovery_live_download_progress,
+    })
 
 
 def _discovery_import_watcher_entry(artist, album, candidate, settings, identity):
