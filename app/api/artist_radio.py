@@ -17,17 +17,19 @@ from discovery.search.network import LIMITER
 from discovery.search.normalize import normalize_key
 from integrations.listenbrainz.artist_radio import top_recordings
 from integrations.listenbrainz.client import request_headers
+from intelligence.knowledge.influences import read_lineage_records
 from settings.service import listenbrainz_username
 
 router = APIRouter()
 REQUEST_BUDGET = 12.0
+STORE_FILE = "intelligence.sqlite3"
 
 
 @router.get("/api/artist-radio")
 def artist_radio(
     response: Response,
     artist_mbid: UUID,
-    familiarity: Literal["familiar", "explore", "deep_cuts"] = "familiar",
+    familiarity: Literal["familiar", "explore", "deep_cuts", "lineage"] = "familiar",
     count: int = Query(default=40, ge=25, le=50),
     librarian=Depends(get_librarian),
 ):
@@ -51,9 +53,13 @@ def artist_radio(
     if not seed:
         return {**body, "state": "empty"}
     read = cache_reader(librarian)
-    key = f"similar:{artist_mbid}:{normalize_key(seed[0]['name'])}:deezer0:listenbrainz0"
-    records = read_cached(read, key, time.time(), positive_ttl=SIMILAR_TTL_SECONDS)
-    body["similar_state"] = "ready" if records is not None else "unavailable"
+    if familiarity == "lineage":
+        records = read_lineage_records(librarian.DATA_DIR / STORE_FILE, str(artist_mbid))
+        body["similar_state"] = "ready" if records else "unavailable"
+    else:
+        key = f"similar:{artist_mbid}:{normalize_key(seed[0]['name'])}:deezer0:listenbrainz0"
+        records = read_cached(read, key, time.time(), positive_ttl=SIMILAR_TTL_SECONDS)
+        body["similar_state"] = "ready" if records is not None else "unavailable"
     artists = radio_artists(view.data, str(artist_mbid), records or [])
     deadline = time.monotonic() + REQUEST_BUDGET
     rankings = {}

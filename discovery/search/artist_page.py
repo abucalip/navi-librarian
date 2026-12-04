@@ -14,7 +14,7 @@ from discovery.search.events import (
     source_capabilities,
 )
 from discovery.search.artist_sections import ArtistNetwork, iter_network_sections, network_sections
-from discovery.search.artist_facts import ActiveYearsReader, active_years
+from discovery.search.artist_facts import ActiveYearsReader, InfluencesReader, active_years
 from discovery.search.index import IndexView
 from discovery.search.query import find_artist, owned_albums
 from discovery.search.top_songs import with_missing_essentials
@@ -89,6 +89,7 @@ def artist_page(
     mbid: str | None = None,
     defer_network: bool = False,
     life_span: ActiveYearsReader | None = None,
+    influences: InfluencesReader | None = None,
 ) -> ArtistPage:
     """Build every section for one artist key, or report why the key cannot be served.
 
@@ -144,6 +145,8 @@ def artist_page(
             "items": albums,
         },
     }
+    if influences is not None:
+        sections["influences"] = _influences_section(influences, artist.get("mbid"))
     page = ArtistPage("ok", capabilities, sections)
     if network is not None:
         network_part = sections_for(
@@ -161,6 +164,39 @@ def _years(reader: ActiveYearsReader | None, mbid: str | None) -> dict[str, Any]
         return active_years(reader(mbid))
     except Exception:
         return None
+
+
+def _influences_section(reader: InfluencesReader, mbid: str | None) -> dict[str, Any]:
+    if not mbid:
+        return {
+            "section": "influences",
+            "available": True,
+            "complete": True,
+            "reason": None,
+            "influenced_by": [],
+            "influenced": [],
+        }
+    try:
+        data = reader(mbid)
+    except Exception:
+        data = None
+    if not data:
+        return {
+            "section": "influences",
+            "available": True,
+            "complete": True,
+            "reason": None,
+            "influenced_by": [],
+            "influenced": [],
+        }
+    return {
+        "section": "influences",
+        "available": True,
+        "complete": True,
+        "reason": None,
+        "influenced_by": list(data.get("influenced_by") or ()),
+        "influenced": list(data.get("influenced") or ()),
+    }
 
 
 def _attach(page: ArtistPage, view: IndexView, network_part: Any) -> ArtistPage:
@@ -218,6 +254,8 @@ def _finish(page: ArtistPage, view: IndexView) -> ArtistPage:
         if name not in page.sections:
             page.sections[name] = _unavailable(name, NOT_IN_BUILD)
     ordered = {name: page.sections[name] for name in SECTION_ORDER}
+    if "influences" in page.sections:
+        ordered["influences"] = page.sections["influences"]
     page.sections = ordered
     # Contract section 3.8: a section that ended early or failed makes the page partial.
     page.partial = not owned_type_available(view) or any(

@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 import app.api.paths_warm as routes
 from app.api.dependencies import get_librarian
+from intelligence.graph.paths import PATH_KINDS
 from intelligence.store import open_store
 from intelligence.store import repositories as repo
 
@@ -42,7 +43,7 @@ class PathsWarmRoutes(unittest.TestCase):
     def test_empty_body_uses_defaults(self):
         r = self.client.post("/api/knowledge/paths/warm")
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(len(r.json()["kinds"]), 5)
+        self.assertEqual(len(r.json()["kinds"]), len(PATH_KINDS))
 
     def test_bad_arguments_are_422(self):
         for body in ({"max_seconds": 0}, {"max_seconds": True}, {"kinds": []}, {"kinds": ["nope"]}):

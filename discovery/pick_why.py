@@ -215,6 +215,24 @@ def _discover_why(item: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"kind": "discover", "sentence": sentence, "chips": chips}
 
 
+def _influence_why(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    influenced_by = _clean_names(item.get("influenced_by"))
+    if influenced_by:
+        return {
+            "kind": "influence",
+            "sentence": f"Influenced by {_join_names(influenced_by)}",
+            "chips": _similar_artists_chips(influenced_by),
+        }
+    influenced = _clean_names(item.get("influenced"))
+    if influenced:
+        return {
+            "kind": "influence",
+            "sentence": f"Influenced {_join_names(influenced)}",
+            "chips": _similar_artists_chips(influenced),
+        }
+    return None
+
+
 def build_pick_why(item: Mapping[str, Any], *, list_name: str | None = None) -> dict[str, Any] | None:
     """Build the ``why`` dict for one discovery album, or None when no field applies."""
     if not isinstance(item, Mapping):
@@ -240,6 +258,22 @@ def build_pick_why(item: Mapping[str, Any], *, list_name: str | None = None) -> 
                 "sentence": f"Shares genres with {_join_names(names)}",
                 "chips": _similar_artists_chips(names),
             }
+        if bkind == "influenced_by" and names:
+            return {
+                "kind": "influence",
+                "sentence": f"Influenced by {_join_names(names)}",
+                "chips": _similar_artists_chips(names),
+            }
+        if bkind == "influenced" and names:
+            return {
+                "kind": "influence",
+                "sentence": f"Influenced {_join_names(names)}",
+                "chips": _similar_artists_chips(names),
+            }
+
+    influence_result = _influence_why(item)
+    if influence_result is not None:
+        return influence_result
 
     similar_to = _clean_names(item.get("similar_to"))
     if similar_to:

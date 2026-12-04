@@ -6,6 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 ActiveYearsReader = Callable[[str], "dict[str, Any] | None"]
+InfluencesReader = Callable[[str], "dict[str, list[dict[str, Any]]] | None"]
 
 
 def active_years(span: dict[str, Any] | None) -> dict[str, Any] | None:
