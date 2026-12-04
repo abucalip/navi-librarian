@@ -23,8 +23,8 @@ Detailed extraction plan to shrink `navidrome_server.py` into a thin compatibili
 
 | Slice | Scope | Current lines | Est. lines removed | Target module(s) | Safety-critical? | Suggested order |
 | :--- | :--- | ---: | ---: | :--- | :--- | :--- |
-| **S2** | Discovery list builders (`new_releases`, `classics`, `artist_deep_dive`) | 229 | ~200 | `discovery/new_releases.py`, `discovery/classics_builder.py`, `discovery/deep_dive_builder.py` | No | 1st |
-| **S4** | Discovery SQLite schema & feedback CRUD | 126 | ~110 | `discovery/store.py` | No | 2nd |
+| **S2** | Discovery list builders (`new_releases`, `classics`, `artist_deep_dive`) | 229 | ~200 | `discovery/new_releases.py`, `discovery/classics_builder.py`, `discovery/deep_dive_builder.py` | No | Done |
+| **S4** | Discovery SQLite schema & feedback CRUD | 126 | ~110 | `discovery/store.py` | No | Done |
 | **S5** | Discovery list read (`for_me`), deep-dive bridge, & refresh dispatch | 121 | ~95 | `discovery/list_payload.py`, `discovery/deep_dive_bridge.py`, `discovery/refresh.py` | No | 3rd |
 | **S3** | `recommend_new_music` diagnostics, response builder, & pipeline | 385 | ~185–330 | `discovery/recommendation_payload.py`, `discovery/recommendation_diagnostics.py`, `discovery/personal_pipeline.py` | No | 4th |
 | **S1** | Album acquisition search & queue loop (`_discovery_acquire_album_impl`) | 279 | ~250 | `acquisition/album_acquire.py` | **Yes** | 5th (or 1st if urgent) |
