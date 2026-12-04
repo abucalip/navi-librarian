@@ -11,7 +11,7 @@ from integrations.musicbrainz import rating_client as _musicbrainz_rating_client
 from settings import service as _service_settings
 from settings.music_paths import default_music_dir as _default_music_dir_from_environment
 from integrations.navidrome import client as _navidrome_client
-from acquisition.candidate_queue import normalize_reviewed_candidate_files as _normalize_reviewed_candidate_files
+from acquisition.candidate_queue import queue_reviewed_candidate
 from settings.persistence import SettingsPersistence
 from metadata_cache import MetadataCache
 from settings.service import (
@@ -577,71 +577,17 @@ def _discovery_is_dismissed(artist, album):
 
 
 def discovery_dismiss_acquisition(artist, album):
-    """Safely stop an acquisition, clean its known download files, and dismiss its card."""
-    _discovery_init()
-    identity = (_music_key(artist), _music_key(album))
-    with _DISCOVERY_IMPORT_TRANSITION_LOCK:
-        with sqlite3.connect(DISCOVERY_DB, timeout=10) as db:
-            row = db.execute(
-                "SELECT status, details_json, candidate_json, settings_json "
-                "FROM discovery_acquisitions WHERE artist_key=? AND album_key=?",
-                identity,
-            ).fetchone()
-            if not row:
-                return json.dumps({"ok": False, "error": "Acquisition not found."})
-            if row[0] == "dismissed":
-                return json.dumps({"ok": True, "status": "dismissed", "message": "Acquisition is already dismissed."})
-            try:
-                details = json.loads(row[1] or "{}")
-                candidate = json.loads(row[2] or "{}")
-                saved_settings = json.loads(row[3] or "{}")
-            except (ValueError, TypeError):
-                details, candidate, saved_settings = {}, {}, {}
-
-            files = candidate.get("files") or []
-            cleanup_required = _acquisition_lifecycle.cleanup_required(row[0], details)
-
-            if files:
-                try:
-                    base_url, api_key, current_settings = _slskd_config()
-                    download_root = (
-                        current_settings.get("slskd_downloads_path")
-                        or saved_settings.get("slskd_downloads_path")
-                        or _DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"]
-                    )
-                    cleaned = _discovery_cancel_and_clean_source(
-                        download_root, candidate, base_url, {"X-API-KEY": api_key}
-                    )
-                except Exception:
-                    cleaned = False
-                if not cleaned:
-                    return json.dumps({
-                        "ok": False,
-                        "error": (
-                            "Could not safely cancel this source and remove its download files. "
-                            "Nothing was dismissed; check the download folder and acquisition settings."
-                        ),
-                    })
-            elif cleanup_required:
-                return json.dumps({
-                    "ok": False,
-                    "error": (
-                        "The acquisition may have download files, but its source file inventory is missing. "
-                        "For safety, the card was not dismissed and no files were deleted."
-                    ),
-                })
-
-            details.update({"status": "dismissed", "dismissed_at": time.time(),
-                            "cleanup_confirmed": True})
-            db.execute(
-                "UPDATE discovery_acquisitions SET status='dismissed', details_json=?, updated_at=? "
-                "WHERE artist_key=? AND album_key=?",
-                (json.dumps(details, ensure_ascii=False), time.time(), *identity),
-            )
-            db.commit()
-    return json.dumps({
-        "ok": True, "status": "dismissed",
-        "message": "Acquisition dismissed and its safely identified download files were removed.",
+    """Compatibility adapter for the acquisition dismissal service."""
+    from acquisition.dismiss_service import dismiss_acquisition
+    return dismiss_acquisition(artist, album, services={
+        "init": _discovery_init,
+        "db_path": DISCOVERY_DB,
+        "music_key": _music_key,
+        "transition_lock": _DISCOVERY_IMPORT_TRANSITION_LOCK,
+        "slskd_config": _slskd_config,
+        "settings_defaults": _DISCOVERY_SETTINGS_DEFAULTS,
+        "cancel_and_clean_source": _discovery_cancel_and_clean_source,
+        "clock": time.time,
     })
 
 
@@ -895,43 +841,16 @@ def discovery_queue_slskd_candidate(
     folder: str = "",
     quality_summary_json: str = "[]",
 ) -> str:
-    """Queue a user-reviewed slskd candidate and import it into the library when complete."""
-    try:
-        files = json.loads(files_json)
-        normalized, quality_summary, validation_error = _normalize_reviewed_candidate_files(
-            files, quality_summary_json
-        )
-        if validation_error:
-            return json.dumps({"ok": False, "error": validation_error})
-        base_url, api_key, settings = _slskd_config()
-        response = httpx.post(
-            f"{base_url}/api/v0/transfers/downloads/{username}",
-            headers={"X-API-KEY": api_key},
-            json=normalized,
-            timeout=12,
-        )
-        response.raise_for_status()
-        import_started = False
-        if artist.strip() and album.strip():
-            candidate = {
-                "username": username,
-                "folder": folder or Path(normalized[0]["filename"].replace("\\", "/")).parent.name,
-                "files": normalized,
-                "quality_summary": quality_summary,
-            }
-            _discovery_start_import_watcher(artist.strip(), album.strip(), candidate, settings)
-            import_started = True
-        return json.dumps({
-            "ok": True, "status": "queued",
-            "username": username, "file_count": len(normalized),
-            "import_monitor_started": import_started,
-            "message": "Candidate queued. The album will be moved into the library after all files finish." if import_started else "Candidate queued.",
-        }, ensure_ascii=False)
-    except (httpx.HTTPError, ValueError, TypeError) as exc:
-        return json.dumps({
-            "ok": False, "error": f"Could not queue candidate ({type(exc).__name__}).",
-            "detail": str(exc)[:300],
-        }, ensure_ascii=False)
+    """Compatibility adapter for reviewed slskd queueing."""
+    return queue_reviewed_candidate(
+        username, files_json, artist, album, folder, quality_summary_json,
+        services={
+            "slskd_config": _slskd_config,
+            "http_client": httpx,
+            "start_import_watcher": _discovery_start_import_watcher,
+        },
+    )
+
 
 def discovery_get_list(list_name: str = "personal", count: int = 30) -> str:
     """Read a stored discovery list or the For Me list."""
