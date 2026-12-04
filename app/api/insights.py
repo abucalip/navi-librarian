@@ -32,6 +32,7 @@ from intelligence.insights.anniversaries import CARD_KIND as ANNIVERSARY_KIND
 from intelligence.insights.blind_spots import CARD_KIND as BLIND_SPOT_KIND
 from intelligence.insights.forgotten_gems import CARD_KIND as GEM_KIND
 from intelligence.insights.hidden_canon import CARD_KIND as CANON_KIND
+from intelligence.insights.missing_roots import MissingRootsConfig, find_missing_roots
 from intelligence.insights.series_completion import CARD_KIND as SERIES_KIND
 from intelligence.store import open_readonly, open_writer
 
@@ -141,6 +142,27 @@ def _change(librarian, kind, action):
                 db.close()
     except Exception:
         raise HTTPException(status_code=502, detail="Could not update insights.")
+
+
+@router.get("/api/insights/missing-roots")
+def missing_roots(min_influenced: int = 2, limit: int = 20, librarian=Depends(get_librarian)):
+    """Unowned artists who influenced multiple artists in the owned library."""
+    store_path = librarian.DATA_DIR / STORE_FILE
+    if not store_path.exists():
+        return {"cards": [], "total": 0}
+    try:
+        db = open_readonly(store_path)
+        try:
+            config = MissingRootsConfig(
+                min_influenced_owned=max(1, min(min_influenced, 50)),
+                limit=max(1, min(limit, INSIGHTS_MAX_LIMIT)),
+            )
+            cards = find_missing_roots(db, config=config)
+            return {"cards": cards, "total": len(cards)}
+        finally:
+            db.close()
+    except Exception:
+        return {"cards": [], "total": 0}
 
 
 @router.post("/api/insights/{kind}/dismiss")

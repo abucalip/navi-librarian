@@ -33,7 +33,7 @@ from ..store import generations
 from ..musicbrainz.release_links import CREDIT_ROLES
 from ..store import repositories as repo
 
-PATH_KINDS = ("follow_the_musician", "sideman_to_leader", "label_path", "composition_path", "scene_path")
+PATH_KINDS = ("follow_the_musician", "sideman_to_leader", "label_path", "composition_path", "scene_path", "influence_path")
 NOT_BUILT = {
     "same_studio_different_decade": "dropped: mostly empty on the owner's library (Phase 5 kill rule)",
 }
@@ -138,6 +138,21 @@ _QUERIES: dict[str, str] = {
         JOIN artist_life_span lb ON lb.entity_id = b.id AND lb.begin_date IS NOT NULL
         WHERE ABS(m.y - CAST(SUBSTR(lb.begin_date, 1, 4) AS INTEGER)) <= {SCENE_YEARS}
         ORDER BY rank, b.id, m.area LIMIT :n""",
+    "influence_path": f"""
+        SELECT t.id AS stop, NULL AS via, :a AS anchor, 0 AS rank,
+               e.id AS e1, NULL AS e2, NULL AS e3, 'influenced_by' AS code, NULL AS bridge
+        FROM edges e
+        JOIN entities t ON t.id = e.to_id AND t.type IN ('artist', 'person', 'group')
+         AND t.id != :a AND {_REAL.format(a='t')}
+        WHERE e.from_id = :a AND e.relation = 'influenced by' AND e.generation = :g AND {_cg('e')}
+        UNION ALL
+        SELECT f.id AS stop, NULL AS via, :a AS anchor, 1 AS rank,
+               e.id AS e1, NULL AS e2, NULL AS e3, 'influenced' AS code, NULL AS bridge
+        FROM edges e
+        JOIN entities f ON f.id = e.from_id AND f.type IN ('artist', 'person', 'group')
+         AND f.id != :a AND {_REAL.format(a='f')}
+        WHERE e.to_id = :a AND e.relation = 'influenced by' AND e.generation = :g AND {_cg('e')}
+        ORDER BY rank, stop LIMIT :n""",
 }
 
 _REASON_TEXT = {
@@ -148,6 +163,8 @@ _REASON_TEXT = {
     "same_work": "another recording of {via}, the same work as {anchor}, a recording in your library",
     "related_work": "a recording of {via}, a work related to the work of {anchor}, a recording in your library",
     "same_area": "from {via}, where {anchor} is also from, starting within %d years" % SCENE_YEARS,
+    "influenced_by": "cited as an influence on {anchor}",
+    "influenced": "cited as influenced by {anchor}",
 }
 
 

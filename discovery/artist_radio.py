@@ -11,7 +11,7 @@ from integrations.listenbrainz.jspf import PlaylistTrack
 MAX_SIMILAR_ARTISTS = 5
 # Seed share, local-play weight, popularity weight. Input signals are bounded to [0, 1].
 MODES = {"familiar": (0.60, 0.65, 0.35), "explore": (0.35, -0.35, 0.65),
-         "deep_cuts": (0.20, -0.70, -0.30)}
+         "deep_cuts": (0.20, -0.70, -0.30), "lineage": (0.40, 0.25, 0.35)}
 
 
 def radio_artists(owned, seed_mbid, records):

@@ -35,6 +35,7 @@ from discovery.search.network import artist_network, external_search, genre_netw
 from discovery.search.normalize import normalize_key, normalize_query
 from discovery.search.query import SEARCH_TYPES
 from intelligence.knowledge.artist_years import read_life_span
+from intelligence.knowledge.influences import read_artist_influences
 from settings.service import navidrome_generation
 
 router = APIRouter()
@@ -366,6 +367,7 @@ def artist(
             mbid=mbid,
             defer_network=_wants_stream(request),
             life_span=lambda m: read_life_span(librarian.DATA_DIR / STORE_FILE, m),
+            influences=lambda m: read_artist_influences(librarian.DATA_DIR / STORE_FILE, m),
         )
     except Exception:
         return JSONResponse(
