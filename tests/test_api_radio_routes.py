@@ -459,7 +459,17 @@ class NowRouteTests(unittest.TestCase):
         )
 
         def stream_handler(request):
-            return httpx.Response(200, stream=Chunks(b"A" * 16), headers={"content-type": "audio/aac"})
+            class _TwoChunks(httpx.AsyncByteStream):
+                async def __aiter__(self):
+                    yield b"A" * 16
+                    import asyncio
+                    for _ in range(50):
+                        if poller.cached("1") is not None:
+                            break
+                        await asyncio.sleep(0.01)
+                    yield b"B" * 16
+
+            return httpx.Response(200, stream=_TwoChunks(), headers={"content-type": "audio/aac"})
 
         def feed_handler(request):
             return httpx.Response(200, content=fip_payload, headers={"content-type": "application/json"})
@@ -513,6 +523,59 @@ class NowRouteTests(unittest.TestCase):
             # Unknown station or mismatched version returns 404.
             self.assertEqual(self.client.get("/api/radio/stations/999/now-cover").status_code, 404)
             self.assertEqual(self.client.get("/api/radio/stations/1/now-cover?v=wrong").status_code, 404)
+
+    def test_radio_stream_does_not_block_on_slow_metadata_poll(self):
+        import asyncio
+        import threading
+
+        self.store.save_station("1", "tok", "FIP", "https://icecast.radiofrance.fr/fip-hifi.aac")
+        self.library_has()
+        poll_started = threading.Event()
+        release_poll = threading.Event()
+        fip_payload = (
+            b'{"now":{"firstLine":{"title":"Breathe"},"secondLine":{"title":"Pink Floyd"},'
+            b'"cover":"https://images.example/cover.png","endTime":2000}}'
+        )
+
+        def feed_handler(request):
+            poll_started.set()
+            release_poll.wait(timeout=5.0)
+            return httpx.Response(200, content=fip_payload, headers={"content-type": "application/json"})
+
+        class _SlowStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield b"FIRST_AUDIO_CHUNK"
+                # Wait until the test has verified the first chunk arrived while poll is still blocked.
+                for _ in range(100):
+                    if release_poll.is_set() and poller.cached("1") is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                yield b"SECOND_AUDIO_CHUNK"
+
+        def stream_handler(request):
+            return httpx.Response(200, stream=_SlowStream(), headers={"content-type": "audio/aac"})
+
+        radio.client_factory = lambda **kw: httpx.AsyncClient(transport=httpx.MockTransport(stream_handler), **kw)
+        poller = radio.metadata_feed.MetadataFeedPoller(
+            clock=self.clock,
+            wall_clock=lambda: 1980.0,
+            client=httpx.Client(transport=httpx.MockTransport(feed_handler)),
+        )
+        with mock.patch.object(radio, "FEED_POLLER", poller), \
+                mock.patch("integrations.radio.safe_fetch.resolve_host", return_value=["93.184.216.34"]):
+            with TestClient(self.make_app()).stream("GET", "/radio/stream/tok") as response:
+                self.assertEqual(response.status_code, 200)
+                chunks = response.iter_bytes()
+                first = next(chunks)
+                self.assertEqual(first, b"FIRST_AUDIO_CHUNK")
+                # Metadata poll is running in the background and has not blocked the first audio chunk.
+                self.assertTrue(poll_started.wait(timeout=2.0))
+                self.assertFalse(release_poll.is_set())
+                release_poll.set()
+                second = next(chunks)
+                self.assertEqual(second, b"SECOND_AUDIO_CHUNK")
+        self.assertIsNotNone(poller.cached("1"))
+        self.assertEqual(poller.cached("1").raw_title, "Pink Floyd - Breathe")
 
 
 if __name__ == "__main__":

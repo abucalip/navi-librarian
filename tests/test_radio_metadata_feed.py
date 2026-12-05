@@ -843,3 +843,43 @@ def test_relay_preserves_external_artwork_when_icy_arrives():
     asyncio.run(run())
     assert tracker.calls
     assert all(cover == "https://cdn.example.org/teardrop.jpg" for _, _, cover in tracker.calls)
+
+
+def test_poller_deduplicates_in_flight_polls():
+    import threading
+
+    clock = _FakeClock(1000.0)
+    started = threading.Event()
+    release = threading.Event()
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5.0)
+        return httpx.Response(
+            200,
+            json={"artist": "Boards of Canada", "title": "Roygbiv"},
+            headers={"content-type": "application/json"},
+        )
+
+    poller = metadata_feed.MetadataFeedPoller(
+        clock=clock,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    spec = metadata_feed.FeedSpec(kind="generic_json", url="https://radio.example.org/now.json", source="auto")
+    poller.touch("s1")
+
+    t1 = threading.Thread(target=poller.poll_if_due, args=("s1", spec))
+    t1.start()
+    assert started.wait(timeout=2.0)
+    assert poller.is_due("s1", spec) is False
+    # Concurrent call returns immediately without firing a second HTTP request.
+    assert poller.poll_if_due("s1", spec) is None
+    release.set()
+    t1.join(timeout=5.0)
+
+    assert calls == 1
+    assert poller.cached("s1") is not None
+    assert poller.cached("s1").raw_title == "Boards Of Canada - Roygbiv"

@@ -738,6 +738,7 @@ class _StationPollState:
     active_url: str | None = None
     resolved_kind: str | None = None
     probe_failed: bool = False
+    in_flight: bool = False
 
 
 class MetadataFeedPoller:
@@ -778,6 +779,8 @@ class MetadataFeedPoller:
             state = self._states.get(station_id)
             if state is None or state.last_active <= 0.0 or (now - state.last_active) > self.active_window:
                 return False
+            if state.in_flight:
+                return False
             if state.probe_failed and spec.kind == "icecast_shoutcast" and spec.source == "auto":
                 return False
             return now >= state.next_poll_at
@@ -798,15 +801,46 @@ class MetadataFeedPoller:
             state = self._states.get(station_id)
             if state is None or state.last_active <= 0.0 or (now - state.last_active) > self.active_window:
                 return state.track if state else None
+            if state.in_flight:
+                return state.track
             if state.probe_failed and spec.kind == "icecast_shoutcast" and spec.source == "auto":
                 return state.track
             if now < state.next_poll_at:
                 return state.track
+            state.in_flight = True
             etag = state.etag
             last_modified = state.last_modified
             active_url = state.active_url
             resolved_kind = state.resolved_kind
             candidate_urls = (active_url,) if active_url else (spec.url, *spec.fallback_urls)
+
+        try:
+            return self._execute_poll(
+                station_id,
+                spec,
+                etag=etag,
+                last_modified=last_modified,
+                active_url=active_url,
+                resolved_kind=resolved_kind,
+                candidate_urls=candidate_urls,
+            )
+        finally:
+            with self._lock:
+                state = self._states.get(station_id)
+                if state is not None:
+                    state.in_flight = False
+
+    def _execute_poll(
+        self,
+        station_id: str,
+        spec: FeedSpec,
+        *,
+        etag: str | None,
+        last_modified: str | None,
+        active_url: str | None,
+        resolved_kind: str | None,
+        candidate_urls: tuple[str, ...],
+    ) -> LiveTrack | None:
 
         if active_url is None and spec.kind == "auto_url":
             discovered = self._discover_from_url(spec.url, spec)
