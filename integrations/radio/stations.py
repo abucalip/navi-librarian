@@ -71,6 +71,8 @@ def list_stations(api_call, store) -> list[dict]:
     for station in fetch_stations(api_call):
         local = store.get_station(station["id"])
         proxied = _is_proxied(station, local)
+        if proxied and (local.get("homepage_url") or "") != (station["homepage_url"] or ""):
+            store.set_homepage_url(station["id"], station["homepage_url"])
         own = prefs.get(station["id"], {})
         played = last_played.get(station["id"])
         result.append({
@@ -161,7 +163,7 @@ def update_station(
     api_call("updateInternetRadioStation", id=station_id, name=name,
              streamUrl=station["stream_url"] if proxied else stream_url, homepageUrl=homepage_url)
     if proxied:
-        store.save_station(station_id, local["token"], name, stream_url)
+        store.save_station(station_id, local["token"], name, stream_url, homepage_url)
     if metadata_url is not _UNSET:
         store.set_metadata_url(station_id, cleaned_metadata_url)
     return {"id": station_id}
@@ -229,7 +231,7 @@ def enable(api_call, store, station_id: str, base_url: str) -> dict:
         raise StationError("This station's stream address is not an http(s) address.")
     token = secrets.token_urlsafe(24)
     # Saved first: if the Navidrome update fails the original URL is still known.
-    store.save_station(station_id, token, station["name"], station["stream_url"])
+    store.save_station(station_id, token, station["name"], station["stream_url"], station["homepage_url"])
     try:
         _update(api_call, station, f"{base_url}{STREAM_PATH}{token}")
     except Exception:

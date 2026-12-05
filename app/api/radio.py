@@ -177,14 +177,25 @@ def _library_lookup(librarian, station_id: str):
     return lookup
 
 
-def _resolve_feed_spec(store, station_id: str, stream_url: str) -> metadata_feed.FeedSpec | None:
+def _resolve_feed_spec(
+    store,
+    station_id: str,
+    stream_url: str,
+    *,
+    homepage_url: str | None = None,
+    station_name: str | None = None,
+) -> metadata_feed.FeedSpec | None:
     custom_url = store.get_metadata_url(station_id)
     if custom_url:
         try:
-            return metadata_feed.resolve_custom_metadata_url(custom_url)
+            return metadata_feed.resolve_custom_metadata_url(custom_url, station_name=station_name)
         except (safe_fetch.UnsafeURL, safe_fetch.FetchFailed):
             return None
-    return metadata_feed.detect_from_stream_url(stream_url)
+    return metadata_feed.detect_from_stream_url(
+        stream_url,
+        homepage_url=homepage_url,
+        station_name=station_name,
+    )
 
 
 def _now_for(librarian, store, station_id: str) -> dict:
@@ -351,7 +362,13 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
     tracker = ListenTracker(store, station["station_id"], station["name"],
                             holder=radio_now.NOW, has_metadata=bool(metaint),
                             on_logged=lambda play_id: _scrobble_in_background(store, play_id))
-    feed_spec = _resolve_feed_spec(store, station["station_id"], station["original_url"])
+    feed_spec = _resolve_feed_spec(
+        store,
+        station["station_id"],
+        station["original_url"],
+        homepage_url=station.get("homepage_url"),
+        station_name=station.get("name"),
+    )
 
     async def poll_external():
         if feed_spec is None:
