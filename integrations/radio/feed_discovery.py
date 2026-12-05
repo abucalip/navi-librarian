@@ -44,6 +44,12 @@ _ALBUM_KEYS = ("album", "album_name", "albumName", "inAlbum", "release")
 _COVER_KEYS = (
     "cover_url",
     "coverUrl",
+    "coverArt",
+    "cover_art",
+    "albumArt",
+    "album_art",
+    "album_cover",
+    "albumCover",
     "cover",
     "art",
     "artwork",
@@ -52,9 +58,29 @@ _COVER_KEYS = (
     "image_url",
     "imageUrl",
     "image",
+    "images",
+    "visuals",
+    "media",
     "picture_large",
+    "picture",
+    "pictures",
     "thumbnail_uri",
     "thumbnail",
+    "thumb",
+)
+_COVER_SUBKEYS = (
+    "url",
+    "src",
+    "href",
+    "large",
+    "medium",
+    "card",
+    "player",
+    "picture_large",
+    "image",
+    "cover",
+    "thumbnail",
+    "small",
 )
 
 _REMAINING_KEYS = ("remaining", "time_remaining", "seconds_remaining", "time")
@@ -215,21 +241,58 @@ def _extract_string_or_nested(value: object, nested_keys: tuple[str, ...] = ("ti
     return None
 
 
-def _extract_cover(obj: dict) -> str | None:
+def _resolve_cover_url(value: object, base_url: str | None = None) -> str | None:
+    direct = _clean_http_url(value)
+    if direct:
+        return direct
+    if not base_url:
+        return None
+    text = _clean_text(value)
+    if not text:
+        return None
+    if text.startswith(("/", "//")):
+        return _clean_http_url(urljoin(base_url, text))
+    return None
+
+
+def _extract_cover_value(
+    val: object,
+    *,
+    base_url: str | None = None,
+    depth: int = 0,
+) -> str | None:
+    if depth > 2 or val is None:
+        return None
+    url = _resolve_cover_url(val, base_url)
+    if url:
+        return url
+    if isinstance(val, dict):
+        for sub in _COVER_SUBKEYS:
+            if sub in val:
+                found = _extract_cover_value(val.get(sub), base_url=base_url, depth=depth + 1)
+                if found:
+                    return found
+        if depth < 2:
+            for sub_val in val.values():
+                if isinstance(sub_val, (dict, list)):
+                    found = _extract_cover_value(sub_val, base_url=base_url, depth=depth + 1)
+                    if found:
+                        return found
+    elif isinstance(val, list):
+        for item in val[:4]:
+            found = _extract_cover_value(item, base_url=base_url, depth=depth + 1)
+            if found:
+                return found
+    return None
+
+
+def _extract_cover(obj: dict, *, base_url: str | None = None) -> str | None:
     for key in _COVER_KEYS:
-        val = obj.get(key)
-        url = _clean_http_url(val)
+        if key not in obj:
+            continue
+        url = _extract_cover_value(obj.get(key), base_url=base_url)
         if url:
             return url
-        if isinstance(val, dict):
-            for sub in ("url", "src", "href", "large", "medium"):
-                url = _clean_http_url(val.get(sub))
-                if url:
-                    return url
-        if isinstance(val, list) and val:
-            url = _clean_http_url(val[0])
-            if url:
-                return url
     return None
 
 
@@ -256,6 +319,8 @@ def _extract_track_from_dict(
     obj: dict,
     parents: list[dict],
     wall_clock: Callable[[], float],
+    *,
+    base_url: str | None = None,
 ) -> dict | None:
     title = None
     for key in _TITLE_KEYS:
@@ -309,7 +374,7 @@ def _extract_track_from_dict(
     context = [obj, *parents]
     cover_url = None
     for item in context:
-        cover_url = _extract_cover(item)
+        cover_url = _extract_cover(item, base_url=base_url)
         if cover_url:
             break
 
@@ -367,13 +432,15 @@ def _walk_json_for_track(
     wall_clock: Callable[[], float],
     parents: list[dict],
     depth: int = 0,
+    *,
+    base_url: str | None = None,
 ) -> dict | None:
     if depth > 4:
         return None
     if isinstance(node, list):
         selected = _select_list_entry(node, hints)
         if selected is not None:
-            return _walk_json_for_track(selected, hints, wall_clock, parents, depth + 1)
+            return _walk_json_for_track(selected, hints, wall_clock, parents, depth + 1, base_url=base_url)
         return None
     if not isinstance(node, dict):
         return None
@@ -382,32 +449,32 @@ def _walk_json_for_track(
     for key in _CONTAINER_KEYS:
         child = node.get(key)
         if isinstance(child, (dict, list)):
-            found = _walk_json_for_track(child, hints, wall_clock, [node, *parents], depth + 1)
+            found = _walk_json_for_track(child, hints, wall_clock, [node, *parents], depth + 1, base_url=base_url)
             if found is not None:
                 return found
 
     for key in _LIST_KEYS:
         child = node.get(key)
         if isinstance(child, list) and child:
-            found = _walk_json_for_track(child, hints, wall_clock, [node, *parents], depth + 1)
+            found = _walk_json_for_track(child, hints, wall_clock, [node, *parents], depth + 1, base_url=base_url)
             if found is not None:
                 return found
 
-    direct = _extract_track_from_dict(node, parents, wall_clock)
+    direct = _extract_track_from_dict(node, parents, wall_clock, base_url=base_url)
     if direct is not None:
         return direct
 
     # Channel-keyed map (e.g. {"nova": {...}, "nova-classics": {...}}).
     selected = _select_channel_entry(node, hints)
     if selected is not None:
-        found = _walk_json_for_track(selected, hints, wall_clock, [node, *parents], depth + 1)
+        found = _walk_json_for_track(selected, hints, wall_clock, [node, *parents], depth + 1, base_url=base_url)
         if found is not None:
             return found
 
     # Fallback: if no hint matched a channel map, try the first dict entry that looks like a track.
     for val in node.values():
         if isinstance(val, dict):
-            found = _extract_track_from_dict(val, [node, *parents], wall_clock)
+            found = _extract_track_from_dict(val, [node, *parents], wall_clock, base_url=base_url)
             if found is not None:
                 return found
     return None
@@ -419,6 +486,7 @@ def parse_generic_json(
     channel: str | None = None,
     channel_hints: tuple[str, ...] = (),
     wall_clock: Callable[[], float] = time.time,
+    base_url: str | None = None,
 ) -> dict | None:
     """Extract live track fields from a generic JSON now-playing response."""
     payload = json.loads(data.decode("utf-8"))
@@ -428,7 +496,7 @@ def parse_generic_json(
     for hint in channel_hints:
         if hint not in hints:
             hints.append(hint)
-    return _walk_json_for_track(payload, hints, wall_clock, [])
+    return _walk_json_for_track(payload, hints, wall_clock, [], base_url=base_url)
 
 
 def _find_music_recording(node: object) -> dict | None:
@@ -450,7 +518,7 @@ def _find_music_recording(node: object) -> dict | None:
     return None
 
 
-def parse_html_jsonld(html_text: str) -> dict | None:
+def parse_html_jsonld(html_text: str, *, base_url: str | None = None) -> dict | None:
     """Extract a ``MusicRecording`` entry from JSON-LD ``<script>`` blocks in HTML."""
     for match in _SCRIPT_BLOCK_RE.finditer(html_text):
         attrs = match.group("attrs") or ""
@@ -478,7 +546,7 @@ def parse_html_jsonld(html_text: str) -> dict | None:
             "artist": artist,
             "title": title,
             "album": _extract_string_or_nested(recording.get("inAlbum")),
-            "cover_url": _extract_cover(recording),
+            "cover_url": _extract_cover(recording, base_url=base_url),
             "next_refresh_seconds": None,
         }
     return None

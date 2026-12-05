@@ -124,7 +124,7 @@ def test_parsers_for_all_broadcasters():
     assert rf_track == metadata_feed.LiveTrack(
         artist="Massive Attack",
         title="Teardrop",
-        cover_url="https://www.radiofrance.fr/s3/cruiser-production/12345678-1234-1234-1234-1234567890ab",
+        cover_url="https://www.radiofrance.fr/pikapi/images/12345678-1234-1234-1234-1234567890ab/400x400",
         next_refresh_seconds=35.0,
         source="auto",
     )
@@ -157,7 +157,7 @@ def test_parsers_for_all_broadcasters():
     }).encode()
     assert metadata_feed.parse_kexp(kexp_track) == metadata_feed.LiveTrack(
         artist="Khruangbin",
-        title="Time (You and I)",
+        title="Time (You And I)",
         album="Mordechai",
         cover_url="https://kexp.org/cover.jpg",
         source="auto",
@@ -169,9 +169,9 @@ def test_parsers_for_all_broadcasters():
         "songs": [{"artist": "Boards of Canada", "title": "Roygbiv", "album": "Music Has the Right to Children"}]
     }).encode()
     assert metadata_feed.parse_somafm(soma_payload) == metadata_feed.LiveTrack(
-        artist="Boards of Canada",
+        artist="Boards Of Canada",
         title="Roygbiv",
-        album="Music Has the Right to Children",
+        album="Music Has the Right To Children",
         cover_url=None,
         source="auto",
     )
@@ -421,8 +421,8 @@ def test_parse_generic_json_shapes():
         wall_clock=wall,
     )
     assert track == metadata_feed.LiveTrack(
-        artist="MARVIN GAYE",
-        title="SEXUAL HEALING",
+        artist="Marvin Gaye",
+        title="Sexual Healing",
         cover_url="https://medias.nova.fr/radio-media/marvin.jpg",
         next_refresh_seconds=38.0,
         source="auto",
@@ -500,8 +500,8 @@ def test_custom_html_page_discovers_same_origin_api_and_locks():
         poller.touch("st-nova")
         track = poller.poll_if_due("st-nova", spec)
         assert track == metadata_feed.LiveTrack(
-            artist="MARVIN GAYE",
-            title="SEXUAL HEALING",
+            artist="Marvin Gaye",
+            title="Sexual Healing",
             cover_url="https://medias.nova.fr/cover.jpg",
             next_refresh_seconds=38.0,
             source="custom",
@@ -618,3 +618,59 @@ def test_cdn_stream_falls_back_to_homepage_discovery():
         poller.touch("st-cdn")
         assert poller.poll_if_due("st-cdn", spec) == track
         assert len(hits) == 6 and hits[-1] == "https://www.nova.fr/api/tracks"
+
+
+def test_generic_json_extracts_nested_and_relative_artwork():
+    nested_visuals = json.dumps({
+        "now": {
+            "firstLine": {"title": "If you want me to stay (Pink mustang mix)"},
+            "secondLine": {"title": "Red Hot Chili Peppers"},
+            "visuals": {"card": {"src": "https://cdn.example.org/card.webp"}},
+        }
+    }).encode()
+    track = metadata_feed.parse_generic_json(nested_visuals, source="custom")
+    assert track == metadata_feed.LiveTrack(
+        artist="Red Hot Chili Peppers",
+        title="If You Want Me To Stay (Pink Mustang Mix)",
+        cover_url="https://cdn.example.org/card.webp",
+        source="custom",
+    )
+
+    relative_list = json.dumps({
+        "song": {
+            "artist": "DAFT PUNK",
+            "title": "AROUND THE WORLD",
+            "images": [{"url": "/media/covers/homework.jpg"}],
+        }
+    }).encode()
+    rel_track = metadata_feed.parse_generic_json(
+        relative_list,
+        source="custom",
+        base_url="https://station.example.org/api/now",
+    )
+    assert rel_track == metadata_feed.LiveTrack(
+        artist="Daft Punk",
+        title="Around the World",
+        cover_url="https://station.example.org/media/covers/homework.jpg",
+        source="custom",
+    )
+
+
+def test_normalize_metadata_text_formatting():
+    from integrations.radio.icy import normalize_metadata_text
+
+    assert normalize_metadata_text("MARVIN GAYE") == "Marvin Gaye"
+    assert normalize_metadata_text("SEXUAL HEALING") == "Sexual Healing"
+    assert normalize_metadata_text("THE DARK SIDE OF THE MOON") == "The Dark Side Of the Moon"
+    assert normalize_metadata_text("a day in the life") == "A Day In the Life"
+    assert normalize_metadata_text("If you want me to stay (Pink mustang mix)") == (
+        "If You Want Me To Stay (Pink Mustang Mix)"
+    )
+    assert normalize_metadata_text("LA FEMME D'ARGENT") == "La Femme d'Argent"
+    assert normalize_metadata_text("L'HOMME À LA MOTO") == "L'Homme À la Moto"
+    assert normalize_metadata_text("DON'T STOP ME NOW") == "Don't Stop Me Now"
+    assert normalize_metadata_text("HIP-HOP HORRAY") == "Hip-Hop Horray"
+    assert normalize_metadata_text("DJ Shadow") == "DJ Shadow"
+    assert normalize_metadata_text("Paul McCartney") == "Paul McCartney"
+    assert normalize_metadata_text("   ") is None
+    assert normalize_metadata_text(None) is None
