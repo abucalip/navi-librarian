@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from discovery.recommendations import is_various_artists
+from discovery.search.artist_lookup import ArtistLookup
+from discovery.search.multilingual_norm import LookupKeys, index_keys
 from discovery.search.normalize import normalize_key, normalize_mbid
 from discovery.search.quality_label import album_quality_label
 
@@ -45,6 +47,9 @@ class OwnedData:
     albums: tuple[dict[str, Any], ...]
     songs: tuple[dict[str, Any], ...]
     by_artist_id: Mapping[str, tuple[dict[str, Any], ...]] = field(default_factory=dict)
+
+    artist_lookup: ArtistLookup | None = None
+    artists_by_id: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def song_count(self) -> int:
@@ -203,6 +208,9 @@ def _count(value: Any) -> int:
     return int(value) if isinstance(value, int) and value > 0 else 0
 
 
+AliasLoader = Callable[[int, Mapping[str, str], Mapping[str, LookupKeys]], Iterable[tuple[str, LookupKeys]]]
+
+
 def build_owned_data(
     *,
     generation: Any,
@@ -211,8 +219,9 @@ def build_owned_data(
     albums: Iterable[Mapping[str, Any]],
     songs: Iterable[Mapping[str, Any]],
     identities: Mapping[str, Mapping[str, Any]] | None = None,
+    load_aliases: AliasLoader | None = None,
 ) -> OwnedData:
-    """Assemble a normalized index from raw snapshot and song records. Pure.
+    """Assemble a normalized index from raw snapshot and song records.
 
     ``identities`` maps ``artist:{id}`` to ``{"mbid": ...}`` and ``album:{id}`` to
     ``{"release_group_mbid": ...}``, as stored by the identity job. Unknown IDs keep null MBIDs.
@@ -256,6 +265,10 @@ def build_owned_data(
         album["release_group_mbid"] = (
             (identities.get(f"album:{album['id']}") or {}).get("release_group_mbid") or None
         )
+    artists_by_id = {entry["id"]: entry for entry in artist_entries}
+    names = {artist_id: entry["name"] for artist_id, entry in artists_by_id.items()}
+    canonical = index_keys(names.values())
+    aliases = load_aliases(generation, names, canonical) if load_aliases else ()
     return OwnedData(
         generation=generation,
         built_at=built_at,
@@ -263,6 +276,8 @@ def build_owned_data(
         albums=album_entries,
         songs=song_entries,
         by_artist_id={key: tuple(value) for key, value in by_artist.items()},
+        artist_lookup=ArtistLookup.build(names, canonical, aliases),
+        artists_by_id=artists_by_id,
     )
 
 
@@ -296,6 +311,7 @@ class OwnedIndex:
         load_library: Callable[[], tuple[list[dict[str, Any]], list[dict[str, Any]]]],
         load_songs: Callable[[], list[dict[str, Any]]],
         load_identities: Callable[[Any], Mapping[str, Mapping[str, Any]]] | None = None,
+        load_aliases: AliasLoader | None = None,
         after_build: Callable[[OwnedData], None] | None = None,
         now: Callable[[], float] = time.time,
         ttl_seconds: float = INDEX_TTL_SECONDS,
@@ -304,6 +320,7 @@ class OwnedIndex:
         self._load_library = load_library
         self._load_songs = load_songs
         self._load_identities = load_identities
+        self._load_aliases = load_aliases
         self._after_build = after_build
         self._now = now
         self._ttl = ttl_seconds
@@ -417,6 +434,7 @@ class OwnedIndex:
             albums=albums,
             songs=songs,
             identities=identities,
+            load_aliases=self._load_aliases,
         )
         with self._lock:
             previous = self._data
