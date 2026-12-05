@@ -33,6 +33,16 @@ def _tokens(value: Any) -> list[str]:
 
 
 _EDITION_NOTE = re.compile(r"(?i)remaster|mono|stereo|deluxe|bonus|(?<!\d)(?:19|20)\d{2}(?!\d)")
+_FEATURED_CLAUSE = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b[^)\]]*[\)\]]|\s+(?:feat\.?|ft\.?|featuring)\b\.?\s+.*$",
+    re.I,
+)
+
+
+def strip_featured(value: str) -> str:
+    """Remove parenthesized or trailing featured-artist credits without touching version notes."""
+    stripped = _FEATURED_CLAUSE.sub(" ", str(value or ""))
+    return re.sub(r"\s+", " ", stripped).strip() or str(value or "").strip()
 
 
 def core_title(title: str) -> str:
@@ -53,10 +63,13 @@ def track_search_queries(artist: str, title: str) -> list[str]:
     title = re.sub(r"\s+", " ", str(title or "")).strip()
     if not artist or not title:
         return []
-    plain_title = re.sub(r"\s*[\(\[][^)\]]*[\)\]]", " ", core_title(title))
+    primary_artist = strip_featured(artist)
+    core = core_title(title)
+    plain_title = strip_featured(re.sub(r"\s*[\(\[][^)\]]*[\)\]]", " ", core))
     variants = [
-        f"{artist} {core_title(title)}",
-        *(f"{masked} {core_title(title)}" for masked in masked_artist_variants(artist)),
+        f"{primary_artist} {plain_title}" if primary_artist != artist or plain_title != core else f"{artist} {core}",
+        f"{artist} {core}",
+        *(f"{masked} {plain_title}" for masked in masked_artist_variants(primary_artist)),
         f"{artist} {plain_title}",
     ]
     queries: list[str] = []
@@ -66,6 +79,8 @@ def track_search_queries(artist: str, title: str) -> list[str]:
         if query and query.casefold() not in seen:
             queries.append(query)
             seen.add(query.casefold())
+            if len(queries) == 5:
+                break
     return queries
 
 
@@ -86,9 +101,16 @@ def file_is_song(filename: str, artist: str, album: str, title: str) -> bool:
     # Quality tags are not part of the title: "320kbps", "16bit", "44.1khz".
     stem = re.sub(r"(?i)\b\d{2,3}\s*kbps\b|\b\d{2}\s*-?\s*bit\b|\b\d{2,3}(?:[.,]\d)?\s*khz\b", " ", stem)
     folders = " ".join(parts[:-1])
-    title_tokens = _tokens(core_title(title))
+    core = core_title(title)
+    title_tokens = _tokens(core)
     stem_tokens = _tokens(stem)
     start = _contains_run(stem_tokens, title_tokens)
+    matched_tokens = title_tokens
+    if start < 0:
+        unfeatured = strip_featured(core)
+        if unfeatured != core:
+            matched_tokens = _tokens(unfeatured)
+            start = _contains_run(stem_tokens, matched_tokens)
     if start < 0:
         return False
     # A release's own version words never count against it: only those the title and album lack.
@@ -98,8 +120,8 @@ def file_is_song(filename: str, artist: str, album: str, title: str) -> bool:
         return False
     if any(token in versions for token in _tokens(folders)):
         return False
-    leftover = stem_tokens[:start] + stem_tokens[start + len(title_tokens):]
-    ignorable = set(_tokens(artist)) | set(_tokens(album)) | NOISE_WORDS
+    leftover = stem_tokens[:start] + stem_tokens[start + len(matched_tokens):]
+    ignorable = set(_tokens(artist)) | set(_tokens(album)) | set(title_tokens) | NOISE_WORDS
     return all(token.isdigit() or token in ignorable for token in leftover)
 
 
@@ -120,6 +142,7 @@ def extract_track_candidates(
     file under the right album, then the peer's upload speed.
     """
     artist_key = music_key(artist)
+    primary_artist_key = music_key(strip_featured(artist)) or artist_key
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for response in payload if isinstance(payload, list) else []:
         username = str(response.get("username") or response.get("user") or "")
@@ -143,7 +166,8 @@ def extract_track_candidates(
                 size = 0
             if size <= 0:
                 continue
-            if artist_key not in music_key(filename):
+            file_key = music_key(filename)
+            if artist_key not in file_key and primary_artist_key not in file_key:
                 continue
             if not file_is_song(filename, artist, album, title):
                 continue
