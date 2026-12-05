@@ -13,6 +13,7 @@ from discovery.search.events import (
     owned_type_available,
     source_capabilities,
 )
+from discovery.context_links import artist_context_links
 from discovery.search.artist_identity import compound_credit, page_identity
 from discovery.search.artist_sections import ArtistNetwork, iter_network_sections, network_sections
 from discovery.search.artist_facts import ActiveYearsReader, InfluencesReader, active_years
@@ -128,6 +129,14 @@ def artist_page(
         capabilities = artist_capabilities(view)
     biographies = identity.get("biographies", {})
     bio = biographies.get(language) or biographies.get("en") or next(iter(biographies.values()), None)
+    context_links = artist_context_links(
+        artist_name=artist["name"],
+        genre=artist.get("genre"),
+        spellings=identity.get("credited_spellings", ()),
+        biographies=biographies,
+        neighbors=identity.get("neighbors", ()),
+        owned_albums=albums,
+    )
 
     sections = {
         "artist": {
@@ -145,6 +154,7 @@ def artist_page(
                 # Index theme data list: summed song plays and the stored active years (null when unknown).
                 "play_count": artist.get("plays", 0),
                 "active_years": _years(life_span, artist.get("mbid")),
+                "context_links": context_links,
                 **identity,
             },
         },
@@ -161,11 +171,12 @@ def artist_page(
     page = ArtistPage("ok", capabilities, sections)
     if bio:
         capabilities["sections"]["bio"] = availability(True)
+        bio_source = bio.get("source") or "wikidata"
         if network is None:
             sections["bio"] = {"section": "bio", "available": True, "complete": True, "reason": None,
-                               "bio": {"text": bio["bio"], "source": "wikidata"}}
+                               "bio": {"text": bio["bio"], "source": bio_source}}
         else:
-            network = replace(network, bio=lambda _: {**bio, "source": "wikidata"})
+            network = replace(network, bio=lambda _: {**bio, "source": bio_source})
     if network is not None:
         network_part = sections_for(
             network, artist["name"], artist["id"], view.data, known_mbid=artist.get("mbid"),
