@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -12,9 +13,28 @@ from integrations.provider_gate import musicbrainz_lane
 
 RECORDING_MAX_WAIT = 15.0  # a radio "Get" click waits for a slot only this long
 
+_PARENS_FEAT = re.compile(r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring)\b\.?\s*([^)\]]*?)[\)\]]", re.I)
+_TRAILING_FEAT = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\b\.?\s+(.*)$", re.I)
+
 
 def _norm(value) -> str:
     return "".join(ch.casefold() for ch in str(value or "") if ch.isalnum())
+
+
+def _split_featured(value: str) -> tuple[str, list[str]]:
+    """Separate trailing or parenthesized featured-artist clauses from an artist or title."""
+    featured: list[str] = []
+
+    def capture(match):
+        guest = match.group(1).strip(" ()[]")
+        if guest:
+            featured.append(guest)
+        return " "
+
+    cleaned = _PARENS_FEAT.sub(capture, str(value or ""))
+    cleaned = _TRAILING_FEAT.sub(capture, cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned or str(value or "").strip(), featured
 
 
 def _escape(value: str) -> str:
@@ -55,18 +75,54 @@ def _search(query, limit, fetch, lane):
         raise
 
 
+def _select_matching_recordings(recordings, artist: str, title: str):
+    """Filter MusicBrainz recordings to exact matches, tolerating featured-artist placement."""
+    base_artist, artist_guests = _split_featured(artist)
+    base_title, title_guests = _split_featured(title)
+    norm_artist, norm_title = _norm(artist), _norm(title)
+    norm_base_artist, norm_base_title = _norm(base_artist), _norm(base_title)
+    guests = [_norm(guest) for guest in (*artist_guests, *title_guests) if _norm(guest)]
+
+    exact = []
+    featured_matches = []
+    primary_only = []
+    for recording in recordings:
+        rec_title = str(recording.get("title") or "")
+        credits = recording.get("artist-credit") or []
+        credit = "".join(c.get("name", "") + c.get("joinphrase", "") for c in credits)
+        norm_rec_title, norm_credit = _norm(rec_title), _norm(credit)
+        if norm_rec_title == norm_title and norm_credit == norm_artist:
+            exact.append(recording)
+            continue
+        if not guests:
+            continue
+        rec_base_title, _ = _split_featured(rec_title)
+        if _norm(rec_base_title) != norm_base_title:
+            continue
+        first_artist = credits[0].get("name", "") if credits else ""
+        rec_primary = _norm(first_artist) or _norm(_split_featured(credit)[0])
+        if norm_base_artist not in (rec_primary, norm_credit):
+            continue
+        combined = norm_credit + norm_rec_title
+        if all(guest in combined for guest in guests):
+            featured_matches.append(recording)
+        elif norm_credit == norm_base_artist:
+            primary_only.append(recording)
+    return exact or featured_matches or primary_only
+
+
 def _matching_recordings(artist: str, title: str, fetch=_fetch_recordings, lane=None):
-    """Return MusicBrainz recordings whose title and artist credit exactly match after normalisation."""
+    """Return MusicBrainz recordings whose title and artist credit match after normalisation."""
     query = f'recording:"{_escape(title)}" AND artist:"{_escape(artist)}"'
-    matches = []
-    for recording in _search(query, 10, fetch, lane):
-        if _norm(recording.get("title")) != _norm(title):
-            continue
-        credit = "".join(c.get("name", "") + c.get("joinphrase", "") for c in recording.get("artist-credit") or [])
-        if _norm(credit) != _norm(artist):
-            continue
-        matches.append(recording)
-    return matches
+    matches = _select_matching_recordings(_search(query, 10, fetch, lane), artist, title)
+    if matches:
+        return matches
+    base_artist, _ = _split_featured(artist)
+    base_title, _ = _split_featured(title)
+    if (base_artist, base_title) == (artist.strip(), title.strip()):
+        return []
+    fallback_query = f'recording:"{_escape(base_title)}" AND artist:"{_escape(base_artist)}"'
+    return _select_matching_recordings(_search(fallback_query, 10, fetch, lane), artist, title)
 
 
 def _label(value):

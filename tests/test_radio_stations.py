@@ -171,6 +171,66 @@ class RecordingAlbumTests(unittest.TestCase):
         self.assertEqual(lookup_recording_mbid("Pink Floyd", "Time", fetch=lambda q, n: recordings), "rec-studio")
         self.assertIsNone(lookup_recording_mbid("Pink Floyd", "Time", fetch=lambda q, n: []))
 
+    def test_matches_radio_titles_with_featured_artists_in_title_or_artist(self):
+        queries = []
+
+        def fetch_feat(query, limit):
+            queries.append(query)
+            if "Mick Jenkins" in query:
+                return []
+            return [{
+                "title": "Hyssop of Love",
+                "artist-credit": [
+                    {"name": "BADBADNOTGOOD", "joinphrase": " feat. "},
+                    {"name": "Mick Jenkins", "joinphrase": ""},
+                ],
+                "releases": [{"title": "IV", "date": "2016-07-08", "status": "Official",
+                              "release-group": {"primary-type": "Album"}}],
+            }]
+
+        found = lookup_recording_album("BadBadNotGood", "Hyssop of love (feat. Mick Jenkins)", fetch=fetch_feat)
+        self.assertEqual(found, {"album": "IV", "year": 2016})
+        self.assertEqual(len(queries), 2)
+
+        trailing = [{
+            "title": "Heavy This Year",
+            "artist-credit": [
+                {"name": "Taiwan MC", "joinphrase": " feat. "},
+                {"name": "Chinese Man", "joinphrase": ""},
+            ],
+            "releases": [{"title": "Cool & Deadly", "date": "2016", "status": "Official",
+                          "release-group": {"primary-type": "Album"}}],
+        }]
+        self.assertEqual(
+            lookup_recording_album("Taiwan Mc", "Heavy this year feat. (Chinese Man)", fetch=lambda q, n: trailing),
+            {"album": "Cool & Deadly", "year": 2016},
+        )
+
+        artist_feat = [{
+            "title": "Antidote to da Antidope",
+            "artist-credit": [{"name": "Lootpack", "joinphrase": ""}],
+            "releases": [{"title": "The Lost Tapes", "date": "2004", "status": "Official",
+                          "release-group": {"primary-type": "Album"}}],
+        }]
+        self.assertEqual(
+            lookup_recording_album("Lootpack feat. God’s Gift", "Antidote to da Antidope",
+                                   fetch=lambda q, n: artist_feat),
+            {"album": "The Lost Tapes", "year": 2004},
+        )
+
+        wrong_guest = [{
+            "title": "Hyssop of Love",
+            "artist-credit": [
+                {"name": "BADBADNOTGOOD", "joinphrase": " feat. "},
+                {"name": "Someone Else", "joinphrase": ""},
+            ],
+            "releases": [{"title": "Other", "date": "2016"}],
+        }]
+        self.assertIsNone(
+            lookup_recording_album("BadBadNotGood", "Hyssop of love (feat. Mick Jenkins)",
+                                   fetch=lambda q, n: wrong_guest)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

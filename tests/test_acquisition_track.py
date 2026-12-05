@@ -158,6 +158,34 @@ class TrackSearchTests(unittest.TestCase):
         names = [item["username"] for item in self.extract(payload)]
         self.assertEqual(names, ["mp3album", "mp3user", "flacuser"])
 
+    def test_featured_artists_in_artist_or_title_match_clean_soulseek_files(self):
+        queries = track_search.track_search_queries("Lootpack feat. God’s Gift", "Antidote to da Antidope")
+        self.assertEqual(queries[0], "Lootpack Antidote to da Antidope")
+        self.assertLessEqual(len(queries), 5)
+
+        self.assertTrue(track_search.file_is_song(
+            "Music/BADBADNOTGOOD/IV/05 - Hyssop of Love.flac",
+            "BadBadNotGood", "IV", "Hyssop of love (feat. Mick Jenkins)",
+        ))
+        self.assertTrue(track_search.file_is_song(
+            "Music/Taiwan MC/Cool & Deadly/03 Heavy This Year.mp3",
+            "Taiwan Mc", "Cool & Deadly", "Heavy this year feat. (Chinese Man)",
+        ))
+        self.assertFalse(track_search.file_is_song(
+            "Music/BADBADNOTGOOD/IV/05 - Hyssop of Love (Live).flac",
+            "BadBadNotGood", "IV", "Hyssop of love (feat. Mick Jenkins)",
+        ))
+
+        payload = [
+            peer("lootpeer", ("Music/Lootpack/The Lost Tapes/04 - Antidote to da Antidope.flac", 25_000_000)),
+            peer("otherpeer", ("Music/Other Artist/The Lost Tapes/04 - Antidote to da Antidope.flac", 25_000_000)),
+        ]
+        found = track_search.extract_track_candidates(
+            payload, "Lootpack feat. God’s Gift", "The Lost Tapes", "Antidote to da Antidope", PRIORITY,
+            music_key=music_key, album_path_match=album_path_match, quality_tier=quality_tier,
+        )
+        self.assertEqual([item["username"] for item in found], ["lootpeer"])
+
     def test_tiers_outside_the_priority_are_dropped(self):
         payload = [peer("low", ("Pink Floyd/Time 128kbps.mp3", 9)), peer("wav", ("Pink Floyd/Time.wav", 9))]
         self.assertEqual(self.extract(payload), [])
