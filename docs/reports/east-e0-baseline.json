@@ -1,0 +1,115 @@
+{
+  "fixture_version": 1,
+  "mode": "snapshot_replay",
+  "captured_at": "2026-12-05T12:22:56.591803+00:00",
+  "inventory_snapshot_at": "2026-11-03T13:40:54Z",
+  "inventory_artists": 754,
+  "artist_latency_ms": {
+    "samples": 372,
+    "p50": 2.152,
+    "p95": 2.512
+  },
+  "unique_artist_queries": 124,
+  "queries_with_results": 68,
+  "recall_at_1": {
+    "catalog": {
+      "queries": 32,
+      "hits": 12
+    },
+    "snapshot_candidate": {
+      "queries": 83,
+      "hits": 41
+    }
+  },
+  "artist_controls": {
+    "ensemble": {
+      "returned": 1,
+      "forbidden_hits": 1
+    },
+    "near_name": {
+      "returned": 1,
+      "forbidden_hits": 0
+    },
+    "short_name": {
+      "returned": 1,
+      "forbidden_hits": 0
+    }
+  },
+  "fragmentation": {
+    "umm-kulthum": {
+      "exact_spelling_ids": 6,
+      "matching_mbid_ids": 3
+    },
+    "mulatu-astatke": {
+      "exact_spelling_ids": 3,
+      "matching_mbid_ids": 3
+    },
+    "abdel-halim-hafez": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 2
+    },
+    "mohamed-mounir": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 1
+    },
+    "salim-halali": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 0
+    },
+    "khaled": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 3
+    },
+    "cheb-mami": {
+      "exact_spelling_ids": 1,
+      "matching_mbid_ids": 2
+    },
+    "dahmane-el-harrachi": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 1
+    },
+    "joao-gilberto": {
+      "exact_spelling_ids": 2,
+      "matching_mbid_ids": 2
+    }
+  },
+  "recording_tags_measured": false,
+  "providers": {
+    "musicbrainz": {
+      "measured": false,
+      "requests": 0,
+      "covered": null,
+      "timeouts": null
+    },
+    "lastfm": {
+      "measured": false,
+      "requests": 0,
+      "covered": null,
+      "timeouts": null
+    },
+    "listenbrainz": {
+      "measured": false,
+      "requests": 0,
+      "covered": null,
+      "timeouts": null
+    },
+    "discogs": {
+      "measured": false,
+      "requests": 0,
+      "covered": null,
+      "timeouts": null
+    },
+    "wikidata": {
+      "measured": false,
+      "requests": 0,
+      "covered": null,
+      "timeouts": null
+    }
+  },
+  "historical_provider_cache": {
+    "musicbrainz": {
+      "cached_entries": 6,
+      "covered": 4
+    }
+  }
+}
