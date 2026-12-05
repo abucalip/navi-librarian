@@ -39,6 +39,7 @@ END_TIME_BUFFER_SECONDS = 2.0
 BACKOFF_SCHEDULE = (30.0, 60.0, 120.0, 300.0)
 MAX_DISCOVERY_PROBES = 6
 MAX_SUBPAGE_HOPS = 2
+MAX_SCRIPT_PROBES = 2
 
 _UNSAFE_XML_PATTERN = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
@@ -284,6 +285,21 @@ def resolve_custom_metadata_url(
                     channel=station_id,
                 )
 
+    if host in ("www.radioparadise.com", "radioparadise.com"):
+        segments = [seg for seg in path.split("/") if seg]
+        chan = "0"
+        for seg in segments:
+            for prefix, channel_id in _RADIO_PARADISE_CHANNELS:
+                if seg.startswith(prefix):
+                    chan = channel_id
+                    break
+        return FeedSpec(
+            kind="radio_paradise",
+            url=f"https://api.radioparadise.com/api/now_playing?chan={chan}",
+            source="custom",
+            channel=chan,
+        )
+
     if path.endswith("status-json.xsl") or (path.endswith("/stats") and "json=1" in parts.query.lower()):
         return FeedSpec(kind="icecast_shoutcast", url=url, source="custom")
 
@@ -514,7 +530,12 @@ def _extract_feed_cover(entry: ET.Element) -> str | None:
     return None
 
 
-def parse_rss_atom(data: bytes, *, source: str = "custom") -> LiveTrack | None:
+def parse_rss_atom(
+    data: bytes,
+    *,
+    source: str = "custom",
+    require_artist: bool = False,
+) -> LiveTrack | None:
     """Safely parse RSS 2.0 or Atom XML without DTD or entity expansion."""
     if _UNSAFE_XML_PATTERN.search(data):
         raise ValueError("XML with DOCTYPE or ENTITY declarations is not allowed")
@@ -545,6 +566,8 @@ def parse_rss_atom(data: bytes, *, source: str = "custom") -> LiveTrack | None:
     if not raw_title:
         return None
     artist, title = split_artist_title(raw_title)
+    if require_artist and not artist:
+        return None
     return LiveTrack(
         artist=artist,
         title=title,
@@ -623,6 +646,12 @@ def parse_feed_payload(
         html_text = data.decode("utf-8", errors="replace")
         return _live_track_from_dict(
             feed_discovery.parse_html_jsonld(html_text, base_url=spec.url),
+            source=spec.source,
+        )
+    if spec.kind == "html_now_playing":
+        html_text = data.decode("utf-8", errors="replace")
+        return _live_track_from_dict(
+            feed_discovery.parse_html_now_playing(html_text, base_url=spec.url),
             source=spec.source,
         )
     raise ValueError(f"unsupported feed kind: {spec.kind}")
@@ -891,7 +920,7 @@ class MetadataFeedPoller:
                 return "generic_json", track
         if feed_discovery.is_xml_response(result.media_type, result.body):
             try:
-                track = parse_rss_atom(result.body, source=spec.source)
+                track = parse_rss_atom(result.body, source=spec.source, require_artist=True)
             except (ValueError, ET.ParseError, UnicodeDecodeError):
                 track = None
             if track is not None:
@@ -951,19 +980,48 @@ class MetadataFeedPoller:
 
         html_text = initial.body.decode("utf-8", errors="replace")
         jsonld_track = _live_track_from_dict(
-            feed_discovery.parse_html_jsonld(html_text),
+            feed_discovery.parse_html_jsonld(html_text, base_url=initial.final_url),
             source=spec.source,
         )
         if jsonld_track is not None:
             return initial.final_url, "html_jsonld", jsonld_track, initial.etag, initial.last_modified
 
-        api_urls, subpages = feed_discovery.extract_html_candidates(html_text, initial.final_url)
+        api_urls, subpages = feed_discovery.extract_html_candidates(
+            html_text,
+            initial.final_url,
+            channel_hints=spec.channel_hints,
+        )
         probed: set[str] = {initial.final_url}
         budget = [MAX_DISCOVERY_PROBES]
 
         found = self._probe_candidate_endpoints(api_urls, spec, probed, budget)
         if found is not None:
             return found
+
+        script_urls = feed_discovery.extract_script_urls(html_text, initial.final_url)
+        for script_url in script_urls[:MAX_SCRIPT_PROBES]:
+            if budget[0] <= 0 or script_url in probed:
+                break
+            probed.add(script_url)
+            budget[0] -= 1
+            try:
+                script_res = fetch_feed(
+                    script_url,
+                    client=self._client,
+                    allow_truncate=True,
+                    accept="application/javascript, text/javascript, */*;q=0.1",
+                )
+            except (FetchFailed, UnsafeURL):
+                continue
+            script_text = script_res.body.decode("utf-8", errors="replace")
+            script_apis = feed_discovery.extract_script_api_candidates(
+                script_text,
+                initial.final_url,
+                channel_hints=spec.channel_hints,
+            )
+            found = self._probe_candidate_endpoints(script_apis, spec, probed, budget)
+            if found is not None:
+                return found
 
         for subpage in subpages[:MAX_SUBPAGE_HOPS]:
             if budget[0] <= 0 or subpage in probed:
@@ -986,10 +1044,21 @@ class MetadataFeedPoller:
             if not feed_discovery.is_html_response(sub_res.media_type, sub_res.body):
                 continue
             sub_html = sub_res.body.decode("utf-8", errors="replace")
-            sub_api_urls, _ = feed_discovery.extract_html_candidates(sub_html, sub_res.final_url)
+            sub_api_urls, _ = feed_discovery.extract_html_candidates(
+                sub_html,
+                sub_res.final_url,
+                channel_hints=spec.channel_hints,
+            )
             found = self._probe_candidate_endpoints(sub_api_urls, spec, probed, budget)
             if found is not None:
                 return found
+
+        html_track = _live_track_from_dict(
+            feed_discovery.parse_html_now_playing(html_text, base_url=initial.final_url),
+            source=spec.source,
+        )
+        if html_track is not None:
+            return initial.final_url, "html_now_playing", html_track, initial.etag, initial.last_modified
         return None
 
     def _record_failure(self, station_id: str, spec: FeedSpec, _error: Exception | None) -> None:

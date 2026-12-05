@@ -674,3 +674,172 @@ def test_normalize_metadata_text_formatting():
     assert normalize_metadata_text("Paul McCartney") == "Paul McCartney"
     assert normalize_metadata_text("   ") is None
     assert normalize_metadata_text(None) is None
+
+
+def test_resolve_custom_metadata_url_radio_paradise_web_player():
+    rp_global = metadata_feed.resolve_custom_metadata_url("https://radioparadise.com/player/info/global")
+    assert rp_global == metadata_feed.FeedSpec(
+        kind="radio_paradise",
+        url="https://api.radioparadise.com/api/now_playing?chan=5",
+        source="custom",
+        channel="5",
+    )
+
+
+def test_discover_embedded_radioking_widget_ignores_blog_rss():
+    blog_rss = b"""<?xml version="1.0"?><rss><channel><item><title>Station News Update</title></item></channel></rss>"""
+    rk_json = json.dumps({
+        "artist": "Letta Mbulu",
+        "title": "Down by the River",
+        "album": "Sweet Juju",
+        "cover": "https://image.radioking.io/radios/38120/cover.jpg",
+    }).encode()
+    page_html = (
+        '<!doctype html><html><head>'
+        '<link rel="alternate" type="application/rss+xml" href="https://station.example.org/feed/" />'
+        '</head><body>'
+        '<iframe src="https://player.radioking.io/supag/?f=h"></iframe>'
+        '</body></html>'
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://station.example.org/":
+            return httpx.Response(200, content=page_html, headers={"content-type": "text/html"})
+        if str(request.url) == "https://station.example.org/feed/":
+            return httpx.Response(200, content=blog_rss, headers={"content-type": "application/rss+xml"})
+        if str(request.url) == "https://api.radioking.io/widget/radio/supag/track/current":
+            return httpx.Response(200, content=rk_json, headers={"content-type": "application/json"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(client=client, clock=_FakeClock())
+        poller.touch("s1")
+        spec = metadata_feed.resolve_custom_metadata_url("https://station.example.org/")
+        track = poller.poll_if_due("s1", spec)
+        assert track == metadata_feed.LiveTrack(
+            artist="Letta Mbulu",
+            title="Down by the River",
+            album="Sweet Juju",
+            cover_url="https://image.radioking.io/radios/38120/cover.jpg",
+            source="custom",
+        )
+
+
+def test_discover_spa_script_bundle_ranks_by_channel_hint():
+    page_html = (
+        '<!doctype html><html><head>'
+        '<script type="module" src="/assets/app-abc123.js"></script>'
+        '</head><body></body></html>'
+    ).encode()
+    bundle_js = (
+        'const channels = ['
+        '"https://streams.example.net/api/nowplaying/bebop",'
+        '"https://streams.example.net/api/nowplaying/afro_jazz"'
+        '];'
+    ).encode()
+    azura_json = json.dumps({
+        "now_playing": {
+            "song": {
+                "artist": "Fela Kuti",
+                "title": "Zombie",
+                "art": "https://cdn.example.net/covers/zombie.jpg",
+            }
+        }
+    }).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == "https://radio.example.de/streams/afro-jazz":
+            return httpx.Response(200, content=page_html, headers={"content-type": "text/html"})
+        if url == "https://radio.example.de/assets/app-abc123.js":
+            return httpx.Response(200, content=bundle_js, headers={"content-type": "application/javascript"})
+        if url == "https://streams.example.net/api/nowplaying/afro_jazz":
+            return httpx.Response(200, content=azura_json, headers={"content-type": "application/json"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(client=client, clock=_FakeClock())
+        poller.touch("s2")
+        spec = metadata_feed.resolve_custom_metadata_url("https://radio.example.de/streams/afro-jazz")
+        track = poller.poll_if_due("s2", spec)
+        assert track == metadata_feed.LiveTrack(
+            artist="Fela Kuti",
+            title="Zombie",
+            cover_url="https://cdn.example.net/covers/zombie.jpg",
+            source="custom",
+        )
+
+
+def test_discover_html_now_playing_cover_img_fallback():
+    page_html = (
+        '<!doctype html><html><body>'
+        '<img src="https://cdn.example.ch/covers/50/100708.jpg" '
+        'alt="Dee Dee Bridgewater - Permit Me To Introduce You To...">'
+        '</body></html>'
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == "https://jazz.example.ch/en":
+            return httpx.Response(200, content=page_html, headers={"content-type": "text/html"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(client=client, clock=_FakeClock())
+        poller.touch("s3")
+        spec = metadata_feed.resolve_custom_metadata_url("https://jazz.example.ch/en")
+        track = poller.poll_if_due("s3", spec)
+        assert track == metadata_feed.LiveTrack(
+            artist="Dee Dee Bridgewater",
+            title="Permit Me To Introduce You To...",
+            cover_url="https://cdn.example.ch/covers/50/100708.jpg",
+            source="custom",
+        )
+
+
+def test_relay_preserves_external_artwork_when_icy_arrives():
+    import asyncio
+    from integrations.radio import relay
+
+    meta_text = b"StreamTitle='Massive Attack - Teardrop';"
+    pad = (16 - (len(meta_text) % 16)) % 16
+    meta_block = bytes([(len(meta_text) + pad) // 16]) + meta_text + (b"\x00" * pad)
+
+    class _FakeUpstream:
+        async def aiter_raw(self):
+            yield b"aaaa"  # before first metaint (8 bytes)
+            yield b"bbbb" + meta_block + b"cccc"
+
+    class _FakeTracker:
+        def __init__(self):
+            self.calls = []
+
+        def set_title(self, raw, *, source=None, cover_url=None):
+            self.calls.append((raw, source, cover_url))
+
+        def tick(self):
+            pass
+
+        def close(self):
+            pass
+
+    ext_track = metadata_feed.LiveTrack(
+        artist="Massive Attack",
+        title="Teardrop",
+        cover_url="https://cdn.example.org/teardrop.jpg",
+        source="auto",
+    )
+
+    async def external_poll():
+        return ext_track
+
+    tracker = _FakeTracker()
+
+    async def run():
+        chunks = []
+        async for c in relay.relay_body(_FakeUpstream(), 8, False, tracker, external_poll=external_poll):
+            chunks.append(c)
+        return chunks
+
+    asyncio.run(run())
+    assert tracker.calls
+    assert all(cover == "https://cdn.example.org/teardrop.jpg" for _, _, cover in tracker.calls)

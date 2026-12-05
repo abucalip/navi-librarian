@@ -30,6 +30,8 @@ async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracke
     """
     parser = IcyParser(metaint) if metaint else None
     saw_icy_title = False
+    last_external_title: str | None = None
+    last_external_cover: str | None = None
     try:
         async for chunk in upstream.aiter_raw():
             if parser is None:
@@ -46,13 +48,23 @@ async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracke
                     title = stream_title(data)
                     if title:
                         saw_icy_title = True
-                        tracker.set_title(title, source="icy", cover_url=None)
+                        cover = (
+                            last_external_cover
+                            if last_external_cover
+                            and last_external_title
+                            and title.casefold() == last_external_title.casefold()
+                            else None
+                        )
+                        tracker.set_title(title, source="icy", cover_url=cover)
                     else:
                         tracker.set_title(title)
-            if not saw_icy_title and external_poll is not None:
+            if external_poll is not None:
                 track = await external_poll()
                 if track is not None:
-                    tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
+                    last_external_title = track.raw_title
+                    last_external_cover = track.cover_url
+                    if not saw_icy_title or track.cover_url:
+                        tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
             tracker.tick()
             if client_wants_metadata:
                 yield chunk

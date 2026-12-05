@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 from integrations.radio.icy import split_artist_title
 
 _CHANNEL_QUERY_KEYS = ("radio", "channel", "station", "mount", "stream", "slug")
-_CHANNEL_PATH_PREFIXES = ("/radios/", "/radio/", "/channels/", "/channel/", "/stations/", "/station/")
+_CHANNEL_PATH_PREFIXES = ("/radios/", "/radio/", "/channels/", "/channel/", "/stations/", "/station/", "/streams/", "/stream/")
 
 _CONTAINER_KEYS = (
     "now_playing",
@@ -98,7 +98,19 @@ _LIVE_ENDPOINT_RE = re.compile(
     re.IGNORECASE,
 )
 _NOW_PLAYING_PAGE_RE = re.compile(
-    r"(?:now-playing|nowplaying|on-air|onair|cetait-quoi|what-was-that|tracks?|titres?|playlist|recently-played|live)",
+    r"(?:now-playing|nowplaying|on-air|onair|cetait-quoi|what-was-that|tracks?|titres?|playlist|recently-played|live|webplayer)",
+    re.IGNORECASE,
+)
+_COVER_IMG_URL_RE = re.compile(
+    r"(?:cover|artwork|album|track|song|release|play|music)",
+    re.IGNORECASE,
+)
+_RADIOKING_PLAYER_RE = re.compile(
+    r"^https?://player\.radioking\.io/([a-zA-Z0-9_-]+)(?:/|$|\?)",
+    re.IGNORECASE,
+)
+_CROSS_ORIGIN_API_RE = re.compile(
+    r"(?:/api/(?:nowplaying|now-playing|live|onair|on-air|track|current|status)/|/widget/radio/[a-zA-Z0-9_-]+/track)",
     re.IGNORECASE,
 )
 _URL_LITERAL_RE = re.compile(
@@ -557,6 +569,9 @@ class _LinkCollector(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.alternate_feeds: list[str] = []
         self.anchor_hrefs: list[str] = []
+        self.iframe_srcs: list[str] = []
+        self.script_srcs: list[str] = []
+        self.images: list[tuple[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_lower = tag.lower()
@@ -571,6 +586,19 @@ class _LinkCollector(HTMLParser):
             href = attr_map.get("href", "").strip()
             if href and not href.startswith(("#", "javascript:", "mailto:", "tel:")):
                 self.anchor_hrefs.append(href)
+        elif tag_lower == "iframe":
+            src = attr_map.get("src", "").strip()
+            if src:
+                self.iframe_srcs.append(src)
+        elif tag_lower == "script":
+            src = attr_map.get("src", "").strip()
+            if src:
+                self.script_srcs.append(src)
+        elif tag_lower == "img":
+            src = attr_map.get("src", "").strip()
+            alt = attr_map.get("alt", "").strip()
+            if src and alt:
+                self.images.append((src, alt))
 
 
 def _same_origin(candidate_url: str, page_url: str) -> bool:
@@ -592,8 +620,119 @@ def _is_static_asset(path: str) -> bool:
     return any(lower.endswith(ext) for ext in _STATIC_ASSET_EXTS)
 
 
-def extract_html_candidates(html_text: str, page_url: str) -> tuple[list[str], list[str]]:
-    """Return ``(api_or_feed_urls, subpage_urls)`` on the same origin as ``page_url``."""
+def _rank_by_channel_hints(urls: list[str], channel_hints: tuple[str, ...]) -> list[str]:
+    if not channel_hints or len(urls) <= 1:
+        return urls
+    norm_hints = [_normalize_key(h) for h in channel_hints if _normalize_key(h)]
+    if not norm_hints:
+        return urls
+
+    def score(url: str) -> tuple[int, int]:
+        path_norm = _normalize_key(urlsplit(url).path)
+        for idx, hint in enumerate(norm_hints):
+            if hint in path_norm:
+                return (0, idx)
+        return (1, 0)
+
+    return sorted(urls, key=score)
+
+
+def extract_script_api_candidates(
+    script_text: str,
+    page_url: str,
+    *,
+    channel_hints: tuple[str, ...] = (),
+) -> list[str]:
+    """Extract live-track API URLs from a JS bundle, ranked by ``channel_hints``."""
+    same_origin_urls: list[str] = []
+    cross_origin_urls: list[str] = []
+    seen: set[str] = set()
+    page_clean = _strip_fragment(page_url)
+
+    for url_match in _URL_LITERAL_RE.finditer(script_text):
+        raw = url_match.group(1)
+        resolved = _strip_fragment(urljoin(page_url, raw))
+        if resolved == page_clean or resolved in seen:
+            continue
+        parts = urlsplit(resolved)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            continue
+        path_lower = parts.path.lower()
+        if _is_static_asset(path_lower):
+            continue
+        if _same_origin(resolved, page_url):
+            is_api_like = (
+                "/api/" in path_lower
+                or "/wp-json/" in path_lower
+                or path_lower.endswith(".json")
+            )
+            if is_api_like and _LIVE_ENDPOINT_RE.search(path_lower):
+                seen.add(resolved)
+                same_origin_urls.append(resolved)
+        elif _CROSS_ORIGIN_API_RE.search(path_lower):
+            seen.add(resolved)
+            cross_origin_urls.append(resolved)
+
+    ranked_same = _rank_by_channel_hints(same_origin_urls, channel_hints)
+    ranked_cross = _rank_by_channel_hints(cross_origin_urls, channel_hints)
+    return ranked_same + ranked_cross
+
+
+def extract_script_urls(html_text: str, page_url: str) -> list[str]:
+    """Return bounded same-origin JS bundle URLs from ``<script src=...>`` tags."""
+    collector = _LinkCollector()
+    try:
+        collector.feed(html_text)
+    except Exception:
+        pass
+    bundles: list[str] = []
+    seen: set[str] = set()
+    for src in collector.script_srcs:
+        resolved = _strip_fragment(urljoin(page_url, src))
+        if not _same_origin(resolved, page_url) or resolved in seen:
+            continue
+        path_lower = urlsplit(resolved).path.lower()
+        if not path_lower.endswith((".js", ".mjs")):
+            continue
+        if any(skip in path_lower for skip in ("/cdn-cgi/", "analytics", "gtag", "gtm", "cookie", "consent", "jquery", "wp-includes")):
+            continue
+        seen.add(resolved)
+        bundles.append(resolved)
+    return bundles
+
+
+def parse_html_now_playing(html_text: str, *, base_url: str | None = None) -> dict | None:
+    """Fallback HTML extractor for pages that render current track artwork as ``<img alt="A - B">``."""
+    collector = _LinkCollector()
+    try:
+        collector.feed(html_text)
+    except Exception:
+        pass
+    for src, alt in collector.images:
+        cover_url = _resolve_cover_url(src, base_url)
+        if not cover_url:
+            continue
+        if not _COVER_IMG_URL_RE.search(cover_url):
+            continue
+        artist, title = split_artist_title(alt)
+        if artist and title:
+            return {
+                "artist": artist,
+                "title": title,
+                "album": None,
+                "cover_url": cover_url,
+                "next_refresh_seconds": None,
+            }
+    return None
+
+
+def extract_html_candidates(
+    html_text: str,
+    page_url: str,
+    *,
+    channel_hints: tuple[str, ...] = (),
+) -> tuple[list[str], list[str]]:
+    """Return ``(api_or_feed_urls, subpage_urls)`` discovered from ``html_text``."""
     collector = _LinkCollector()
     try:
         collector.feed(html_text)
@@ -607,11 +746,16 @@ def extract_html_candidates(html_text: str, page_url: str) -> tuple[list[str], l
     seen_sub: set[str] = set()
     page_clean = _strip_fragment(page_url)
 
-    def add_api(raw: str, *, fallback: bool = False) -> None:
+    def add_api(raw: str, *, fallback: bool = False, allow_cross_origin: bool = False) -> None:
         resolved = _strip_fragment(urljoin(page_url, raw))
-        if not _same_origin(resolved, page_url) or resolved == page_clean or resolved in seen_api:
+        if resolved == page_clean or resolved in seen_api:
             return
-        path = urlsplit(resolved).path
+        if not allow_cross_origin and not _same_origin(resolved, page_url):
+            return
+        parts = urlsplit(resolved)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            return
+        path = parts.path
         if _is_static_asset(path):
             return
         seen_api.add(resolved)
@@ -620,8 +764,15 @@ def extract_html_candidates(html_text: str, page_url: str) -> tuple[list[str], l
         else:
             api_urls.append(resolved)
 
-    for href in collector.alternate_feeds:
-        add_api(href)
+    for src in collector.iframe_srcs:
+        resolved_iframe = urljoin(page_url, src)
+        rk_match = _RADIOKING_PLAYER_RE.match(resolved_iframe)
+        if rk_match:
+            slug = rk_match.group(1)
+            add_api(
+                f"https://api.radioking.io/widget/radio/{slug}/track/current",
+                allow_cross_origin=True,
+            )
 
     for match in _SCRIPT_BLOCK_RE.finditer(html_text):
         attrs = match.group("attrs") or ""
@@ -631,20 +782,26 @@ def extract_html_candidates(html_text: str, page_url: str) -> tuple[list[str], l
         for url_match in _URL_LITERAL_RE.finditer(body):
             raw = url_match.group(1)
             resolved = _strip_fragment(urljoin(page_url, raw))
-            if not _same_origin(resolved, page_url):
-                continue
             path = urlsplit(resolved).path
             path_lower = path.lower()
             if _is_static_asset(path_lower):
                 continue
-            is_api_like = (
-                "/api/" in path_lower
-                or "/wp-json/" in path_lower
-                or path_lower.endswith(".json")
-            )
-            if is_api_like and _LIVE_ENDPOINT_RE.search(path_lower):
-                is_static_backup = "/assets/" in path_lower or "/static/" in path_lower
-                add_api(raw, fallback=is_static_backup)
+            if _same_origin(resolved, page_url):
+                is_api_like = (
+                    "/api/" in path_lower
+                    or "/wp-json/" in path_lower
+                    or path_lower.endswith(".json")
+                )
+                if is_api_like and _LIVE_ENDPOINT_RE.search(path_lower):
+                    is_static_backup = "/assets/" in path_lower or "/static/" in path_lower
+                    add_api(raw, fallback=is_static_backup)
+            elif _CROSS_ORIGIN_API_RE.search(path_lower):
+                add_api(raw, allow_cross_origin=True)
+
+    for href in collector.alternate_feeds:
+        path_lower = urlsplit(urljoin(page_url, href)).path.lower()
+        is_generic_blog_feed = path_lower.rstrip("/") in ("/feed", "/comments/feed")
+        add_api(href, fallback=is_generic_blog_feed)
 
     for href in collector.anchor_hrefs:
         resolved = _strip_fragment(urljoin(page_url, href))
@@ -657,4 +814,5 @@ def extract_html_candidates(html_text: str, page_url: str) -> tuple[list[str], l
             seen_sub.add(resolved)
             subpages.append(resolved)
 
-    return api_urls + fallback_json_urls, subpages
+    ranked_api = _rank_by_channel_hints(api_urls, channel_hints)
+    return ranked_api + fallback_json_urls, subpages
