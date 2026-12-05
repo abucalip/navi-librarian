@@ -1,0 +1,39 @@
+# East — Multilingual music identity and metadata
+
+Draft for review · 2026-12-05 · Navi Librarian server
+
+## Goal
+
+Make recordings easier to find across scripts and spelling variants, then add reliable credits and context to African and Arab releases that are sparse in Discair. An artist may have one Discair identity across several Navidrome entries. Each recording, release edition, and credited spelling retains its own identity and history.
+
+## Public source probe · 2026-12-05
+
+| Case | Verified public evidence | Library check |
+| --- | --- | --- |
+| **Mulatu Astatke** | MusicBrainz uses `ሙላቱ አስታጥቄ` and lists `Mulatu Astatke`, `Mulatu Astatqé`, and `Mulatu Astatqe`. The Bibliothèque nationale de France links the Astatke authority record to a Buda Musique edition credited `Mulatu Astatqé`. [MusicBrainz aliases](https://musicbrainz.org/artist/67f0c7ca-14e8-47a3-be0e-bd2f2ffe25bb/aliases) · [Wikidata](https://www.wikidata.org/wiki/Q382901) · [BnF edition](https://catalogue.bnf.fr/ark:/12148/cb38413629g) | Query `Mulato Astatke`, the other spellings as tagged in the library, `Mulatu Astatqé`, `Astatqé`, and `ሙላቱ አስታጥቄ`. Treat `Mulato Astatke` as an owner-reported variant and corroborate it with local release evidence. Test a solo credit and an ensemble credit separately. |
+| **Oum Kalthoum** | MusicBrainz uses `أم كلثوم` and lists `Oum Kalthoum` as the primary French alias and `Umm Kulthum` as the primary English alias. AMAR has a dedicated artist page with archival and editorial material. [MusicBrainz aliases](https://musicbrainz.org/artist/0a354a70-b879-4697-ad9b-60bfe2bd1d63/aliases) · [Wikidata](https://www.wikidata.org/wiki/Q1110560) · [AMAR](https://www.amar-foundation.org/artists/umm-kulthum/) | Query `Oum Kalthoum`, `Umm Kulthum`, `Om Kalthoum`, `أم كلثوم`, and `أمّ كلثوم`. Where present, compare two performances of the same song and check that each remains a separate recording. |
+
+The public probe checked authority and archive pages. The number of distinct library entries, search behavior, and provider coverage on the owner's collection are still to be measured.
+
+## Read-only library probe
+
+1. **Capture the baseline.** Page through [`/api/library/artists`](../contracts/SEARCH_CONTRACT.md#32-get-apilibraryartists) to inventory local artist IDs, keys, spellings, and any attached MBIDs. Run `GET /api/search` with `scope=owned`, `types=artist,album,song`, and each query above. Capture the returned IDs and timing. Inspect the associated albums and record their credited names, identifiers, label/catalog number, tracklist, and durations where available. Use an authenticated session or a read-only snapshot.
+2. **Review identity and edition separately.** For each local ID, record the expected artist MBID or mark it ambiguous. Compare proposed alias matches with the baseline. Include an ensemble credit, a same-name or near-name control, and a live or reissue pair where available. Record `confirmed`, `ambiguous`, `miss`, or `wrong` for artist identity and again for release or recording identity. A matching artist ID alone cannot resolve an edition.
+3. **Measure enrichment on 30–50 releases.** Start with the two artists, then sample the collection's actual scenes, eras, languages, and formats. For each source, count confirmed artist and edition matches, ambiguous or wrong matches, and new verified fields beyond the current payload. Track original-script names, credits, label and catalog number, first release vs. edition date, and links to notes or archival context. Record timeouts and inaccessible sources separately from misses. Keep local paths, credentials, and the full inventory out of shared reports.
+4. **Check the result after implementation.** Every confirmed full-name variant should find the same artist and its owned catalog. Short forms may return candidates. The negative controls should produce zero false joins, distinct performances and editions should keep their IDs, and owned search should remain usable with providers offline. Compare warm owned-search latency to the baseline.
+
+## Sources to evaluate
+
+| Provider | Use in Discair |
+| --- | --- |
+| **MusicBrainz and Wikidata** | Use existing integrations for artist and release IDs, localized names, aliases, credits, and verified Wikipedia sitelinks. Prefer the linked article in the chosen language when available. [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API) · [Wikidata data access](https://www.wikidata.org/wiki/Wikidata:Data_access) |
+| **Discogs and BnF** | Test physical editions using label, catalog number, format, and tracklist. Use the existing Discogs integration and review attribution and reuse terms for fields added to the product. Use BnF initially as linked evidence for French issues and reissues. [Discogs API terms](https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use) · [BnF catalogue](https://catalogue.bnf.fr/) |
+| **Apple Music and Deezer** | Compare a small set of relevant Apple storefronts and supported languages with the US-only artist biography lookup. Keep Deezer in the baseline and measure what regional queries add for current releases. [Current Apple resolver](../../app/services/apple_artist_bio.py) · [Apple storefronts and localization](https://developer.apple.com/documentation/applemusicapi/storefronts-and-localization) |
+| **AMAR, ILAM, Music In Africa, and MaqamWorld** | Begin with curated links for historical Arab music, African archival recordings, contemporary artist profiles and scene coverage, and explanations of maqam. Add automated ingestion only where access and reuse terms support it. [AMAR](https://www.amar-foundation.org/) · [ILAM](https://www.ru.ac.za/ilam/) · [Music In Africa](https://musicinafrica.net/directory-categories/artists/) · [MaqamWorld](https://www.maqamworld.com/en/maqam.php) |
+| **Labels and liner notes** | Link exact editions to notes from sources such as Buda Musique, Habibi Funk, Analog Africa, and Smithsonian Folkways. Use them to verify session credits, recording context, and reissue history. [Buda Musique](https://budamusique.bandcamp.com/merch) · [Habibi Funk](https://habibifunkrecords.bandcamp.com/music) · [Analog Africa](https://analogafrica.bandcamp.com/music) · [Smithsonian Folkways](https://folkways.si.edu/) |
+
+## Implementation slices
+
+- **E1 · Inventory and identity.** Run the probe and reuse the existing [artist and album identity records and correction API](../contracts/SEARCH_CONTRACT.md#1211-slice-f-branch-search-p2f). Store attested aliases with language, script, and source alongside the resolved artist. Index original-script forms and Latin variants in the owned index. Fold case, punctuation, and script-appropriate diacritics for lookup while preserving credited text for display. Transliteration and fuzzy matching produce candidates for review. Use provider IDs, corroborating credits, or an owner correction to link existing artist IDs. Keep current URLs and owned items addressable. Cover Arabic marks, French accents, Amharic text, ambiguous names, and ensemble credits with focused fixtures.
+- **E2 · Edition matching and enrichment.** Use release IDs where known, then label/catalog number, format, and tracklist as corroboration. Treat a release group as broader than an edition. Store source links per field and distinguish release dates from recording dates. Expose selected original names, credits, dates, and source links through existing artist and album views. Keep corrections in server metadata so they survive refreshes and audio tags need no rewrite.
+- **E3 · Add the strongest source.** Choose the first addition from the sample's measured gains. Populate it through cached, paced background lookups with batching where available. Start with links for archives and liner notes, and keep API failures from interrupting existing artist and album reads.
