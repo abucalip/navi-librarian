@@ -127,7 +127,9 @@ class WorkerWiring(unittest.TestCase):
         names = [call.kwargs.get("name", "worker-schedule") for call in start.call_args_list]
         self.assertEqual(names, ["worker-schedule", discovery_schedule.THREAD_NAME])
         discovery_entries = start.call_args_list[1].args[0]
-        self.assertEqual([e.name for e in discovery_entries], [*ENTRY_NAMES, "artist_crosswalk"])
+        self.assertEqual(
+            [e.name for e in discovery_entries], [*ENTRY_NAMES, "artist_crosswalk", "edition_identity"],
+        )
         main_entries = start.call_args_list[0].args[0]
         self.assertNotIn("discovery_lists", [e.name for e in main_entries])
 
