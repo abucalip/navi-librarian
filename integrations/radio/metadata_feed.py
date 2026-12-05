@@ -1,9 +1,9 @@
 """External live track metadata feeds for web radio stations.
 
 Auto-detects popular broadcasters (Radio France / FIP, Radio Paradise, KEXP, SomaFM, NTS, and
-generic Icecast / SHOUTcast status endpoints) from a station's stream URL, parses user-supplied
-metadata URLs (Radio France pages, RSS 2.0 / Atom feeds, Icecast / SHOUTcast JSON), and polls
-active stations with smart intervals, conditional requests, and exponential backoff.
+generic Icecast / SHOUTcast status endpoints) from a station's stream URL, discovers live JSON or
+RSS/Atom feeds from station homepages and user-supplied metadata URLs, and polls active stations
+with smart intervals, conditional requests, and exponential backoff.
 """
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
+from integrations.radio import feed_discovery
 from integrations.radio.icy import split_artist_title
 from integrations.radio.safe_fetch import (
     FetchFailed,
@@ -36,6 +37,8 @@ MIN_POLL_SECONDS = 10.0
 MAX_POLL_SECONDS = 60.0
 END_TIME_BUFFER_SECONDS = 2.0
 BACKOFF_SCHEDULE = (30.0, 60.0, 120.0, 300.0)
+MAX_DISCOVERY_PROBES = 6
+MAX_SUBPAGE_HOPS = 2
 
 _UNSAFE_XML_PATTERN = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
@@ -112,6 +115,8 @@ class FeedSpec:
     source: str = "auto"
     channel: str | None = None
     fallback_urls: tuple[str, ...] = ()
+    discovery_url: str | None = None
+    channel_hints: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -148,8 +153,13 @@ def _normalize_mount(path: str) -> str:
     return re.sub(r"[^a-z0-9]", "", segment)
 
 
-def detect_from_stream_url(stream_url: str) -> FeedSpec | None:
-    """Auto-detect a live metadata feed from a station's stream URL."""
+def detect_from_stream_url(
+    stream_url: str,
+    *,
+    homepage_url: str | None = None,
+    station_name: str | None = None,
+) -> FeedSpec | None:
+    """Auto-detect a live metadata feed from a station's stream URL (and optional homepage)."""
     parts = urlsplit((stream_url or "").strip())
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return None
@@ -222,18 +232,34 @@ def detect_from_stream_url(stream_url: str) -> FeedSpec | None:
                 channel="1",
             )
 
-    # Generic Icecast / SHOUTcast fallback
+    # Generic Icecast / SHOUTcast fallback (with optional homepage discovery)
     origin = f"{parts.scheme}://{parts.netloc}"
+    cleaned_homepage = _clean_http_url(homepage_url)
+    hints = (
+        feed_discovery.extract_channel_hints(
+            cleaned_homepage,
+            stream_url=stream_url,
+            station_name=station_name,
+        )
+        if cleaned_homepage
+        else ()
+    )
     return FeedSpec(
         kind="icecast_shoutcast",
         url=f"{origin}/status-json.xsl",
         source="auto",
         channel=path if path != "/" else None,
         fallback_urls=(f"{origin}/stats?json=1",),
+        discovery_url=cleaned_homepage,
+        channel_hints=hints,
     )
 
 
-def resolve_custom_metadata_url(metadata_url: str) -> FeedSpec:
+def resolve_custom_metadata_url(
+    metadata_url: str,
+    *,
+    station_name: str | None = None,
+) -> FeedSpec:
     """Validate and classify a user-supplied metadata URL."""
     url = (metadata_url or "").strip()
     check_url(url)
@@ -254,7 +280,16 @@ def resolve_custom_metadata_url(metadata_url: str) -> FeedSpec:
     if path.endswith("status-json.xsl") or (path.endswith("/stats") and "json=1" in parts.query.lower()):
         return FeedSpec(kind="icecast_shoutcast", url=url, source="custom")
 
-    return FeedSpec(kind="rss_atom", url=url, source="custom")
+    if path.endswith((".xml", ".rss", ".atom")):
+        return FeedSpec(kind="rss_atom", url=url, source="custom")
+
+    return FeedSpec(
+        kind="auto_url",
+        url=url,
+        source="custom",
+        channel=feed_discovery.extract_query_channel(url),
+        channel_hints=feed_discovery.extract_channel_hints(url, station_name=station_name),
+    )
 
 
 def _extract_radio_france_line(value: object) -> str | None:
@@ -511,6 +546,40 @@ def parse_rss_atom(data: bytes, *, source: str = "custom") -> LiveTrack | None:
     )
 
 
+def _live_track_from_dict(entry: dict | None, *, source: str) -> LiveTrack | None:
+    if entry is None:
+        return None
+    return LiveTrack(
+        artist=entry.get("artist"),
+        title=entry["title"],
+        album=entry.get("album"),
+        cover_url=entry.get("cover_url"),
+        next_refresh_seconds=entry.get("next_refresh_seconds"),
+        source=source,
+    )
+
+
+def parse_generic_json(
+    data: bytes,
+    *,
+    channel: str | None = None,
+    channel_hints: tuple[str, ...] = (),
+    source: str = "custom",
+    wall_clock: Callable[[], float] = time.time,
+) -> LiveTrack | None:
+    """Parse an arbitrary JSON now-playing payload (Icecast/SHOUTcast, AzuraCast, custom APIs)."""
+    ice = parse_icecast_shoutcast(data, mount=channel if (channel or "").startswith("/") else None, source=source)
+    if ice is not None:
+        return ice
+    entry = feed_discovery.parse_generic_json(
+        data,
+        channel=channel,
+        channel_hints=channel_hints,
+        wall_clock=wall_clock,
+    )
+    return _live_track_from_dict(entry, source=source)
+
+
 def parse_feed_payload(
     spec: FeedSpec,
     data: bytes,
@@ -532,6 +601,17 @@ def parse_feed_payload(
         return parse_icecast_shoutcast(data, mount=spec.channel, source=spec.source)
     if spec.kind == "rss_atom":
         return parse_rss_atom(data, source=spec.source)
+    if spec.kind == "generic_json":
+        return parse_generic_json(
+            data,
+            channel=spec.channel,
+            channel_hints=spec.channel_hints,
+            source=spec.source,
+            wall_clock=wall_clock,
+        )
+    if spec.kind == "html_jsonld":
+        html_text = data.decode("utf-8", errors="replace")
+        return _live_track_from_dict(feed_discovery.parse_html_jsonld(html_text), source=spec.source)
     raise ValueError(f"unsupported feed kind: {spec.kind}")
 
 
@@ -542,6 +622,8 @@ def fetch_feed(
     etag: str | None = None,
     last_modified: str | None = None,
     max_bytes: int = PAGE_MAX_BYTES,
+    allow_truncate: bool = False,
+    accept: str | None = None,
 ) -> _FetchResult:
     """Fetch a metadata feed URL with SSRF checks on every redirect and conditional headers."""
     own_client = client is None
@@ -549,7 +631,7 @@ def fetch_feed(
         client = httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False)
     headers = {
         "User-Agent": USER_AGENT,
-        "Accept": "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1",
+        "Accept": accept or "application/json, application/rss+xml, application/atom+xml, application/xml, text/xml, */*;q=0.1",
     }
     if etag:
         headers["If-None-Match"] = etag
@@ -577,12 +659,15 @@ def fetch_feed(
                         raise FetchFailed(f"status {response.status_code}")
                     media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
                     declared = response.headers.get("content-length")
-                    if declared and declared.isdigit() and int(declared) > max_bytes:
+                    if not allow_truncate and declared and declared.isdigit() and int(declared) > max_bytes:
                         raise FetchFailed("too large")
                     body = bytearray()
                     for chunk in response.iter_bytes():
                         body.extend(chunk)
                         if len(body) > max_bytes:
+                            if allow_truncate:
+                                del body[max_bytes:]
+                                break
                             raise FetchFailed("too large")
                     return _FetchResult(
                         body=bytes(body),
@@ -609,6 +694,7 @@ class _StationPollState:
     last_modified: str | None = None
     track: LiveTrack | None = None
     active_url: str | None = None
+    resolved_kind: str | None = None
     probe_failed: bool = False
 
 
@@ -676,7 +762,16 @@ class MetadataFeedPoller:
                 return state.track
             etag = state.etag
             last_modified = state.last_modified
-            candidate_urls = (state.active_url,) if state.active_url else (spec.url, *spec.fallback_urls)
+            active_url = state.active_url
+            resolved_kind = state.resolved_kind
+            candidate_urls = (active_url,) if active_url else (spec.url, *spec.fallback_urls)
+
+        if active_url is None and spec.kind == "auto_url":
+            discovered = self._discover_from_url(spec.url, spec)
+            if discovered is None:
+                self._record_failure(station_id, spec, None)
+                return self.cached(station_id)
+            return self._commit_success(station_id, *discovered)
 
         result: _FetchResult | None = None
         used_url: str | None = None
@@ -695,6 +790,14 @@ class MetadataFeedPoller:
                 last_error = exc
 
         if result is None:
+            if (
+                active_url is None
+                and spec.kind == "icecast_shoutcast"
+                and spec.discovery_url
+            ):
+                discovered = self._discover_from_url(spec.discovery_url, spec)
+                if discovered is not None:
+                    return self._commit_success(station_id, *discovered)
             self._record_failure(station_id, spec, last_error)
             return self.cached(station_id)
 
@@ -707,22 +810,173 @@ class MetadataFeedPoller:
                 state.next_poll_at = self.clock() + DEFAULT_POLL_SECONDS
                 return state.track
 
+        effective_spec = (
+            FeedSpec(
+                kind=resolved_kind,
+                url=used_url or spec.url,
+                source=spec.source,
+                channel=spec.channel,
+                channel_hints=spec.channel_hints,
+            )
+            if resolved_kind
+            else spec
+        )
         try:
-            track = parse_feed_payload(spec, result.body, wall_clock=self.wall_clock)
+            track = parse_feed_payload(effective_spec, result.body, wall_clock=self.wall_clock)
         except (ValueError, ET.ParseError, UnicodeDecodeError):
             self._record_failure(station_id, spec, None)
             return self.cached(station_id)
 
+        return self._commit_success(
+            station_id,
+            used_url or spec.url,
+            resolved_kind or spec.kind,
+            track,
+            result.etag,
+            result.last_modified,
+        )
+
+    def _commit_success(
+        self,
+        station_id: str,
+        active_url: str,
+        resolved_kind: str,
+        track: LiveTrack | None,
+        etag: str | None,
+        last_modified: str | None,
+    ) -> LiveTrack | None:
         interval = _compute_interval(track)
         with self._lock:
             state = self._states.setdefault(station_id, _StationPollState())
             state.failures = 0
-            state.etag = result.etag
-            state.last_modified = result.last_modified
-            state.active_url = used_url
+            state.etag = etag
+            state.last_modified = last_modified
+            state.active_url = active_url
+            state.resolved_kind = resolved_kind
             state.track = track
             state.next_poll_at = self.clock() + interval
             return state.track
+
+    def _try_parse_discovered(
+        self,
+        result: _FetchResult,
+        spec: FeedSpec,
+    ) -> tuple[str, LiveTrack] | None:
+        if feed_discovery.is_json_response(result.media_type, result.body):
+            try:
+                track = parse_generic_json(
+                    result.body,
+                    channel=spec.channel,
+                    channel_hints=spec.channel_hints,
+                    source=spec.source,
+                    wall_clock=self.wall_clock,
+                )
+            except (ValueError, UnicodeDecodeError):
+                track = None
+            if track is not None:
+                return "generic_json", track
+        if feed_discovery.is_xml_response(result.media_type, result.body):
+            try:
+                track = parse_rss_atom(result.body, source=spec.source)
+            except (ValueError, ET.ParseError, UnicodeDecodeError):
+                track = None
+            if track is not None:
+                return "rss_atom", track
+        return None
+
+    def _probe_candidate_endpoints(
+        self,
+        candidates: list[str],
+        spec: FeedSpec,
+        probed: set[str],
+        budget: list[int],
+    ) -> tuple[str, str, LiveTrack, str | None, str | None] | None:
+        for candidate in candidates:
+            if budget[0] <= 0:
+                return None
+            if candidate in probed:
+                continue
+            probed.add(candidate)
+            budget[0] -= 1
+            try:
+                res = fetch_feed(candidate, client=self._client)
+            except (FetchFailed, UnsafeURL):
+                continue
+            parsed = self._try_parse_discovered(res, spec)
+            if parsed is not None:
+                kind, track = parsed
+                return res.final_url, kind, track, res.etag, res.last_modified
+        return None
+
+    def _discover_from_url(
+        self,
+        url: str,
+        spec: FeedSpec,
+    ) -> tuple[str, str, LiveTrack, str | None, str | None] | None:
+        accept_any = (
+            "application/json, application/rss+xml, application/atom+xml, "
+            "application/xml, text/xml, text/html;q=0.8, */*;q=0.1"
+        )
+        try:
+            initial = fetch_feed(
+                url,
+                client=self._client,
+                allow_truncate=True,
+                accept=accept_any,
+            )
+        except (FetchFailed, UnsafeURL):
+            return None
+
+        direct = self._try_parse_discovered(initial, spec)
+        if direct is not None:
+            kind, track = direct
+            return initial.final_url, kind, track, initial.etag, initial.last_modified
+
+        if not feed_discovery.is_html_response(initial.media_type, initial.body):
+            return None
+
+        html_text = initial.body.decode("utf-8", errors="replace")
+        jsonld_track = _live_track_from_dict(
+            feed_discovery.parse_html_jsonld(html_text),
+            source=spec.source,
+        )
+        if jsonld_track is not None:
+            return initial.final_url, "html_jsonld", jsonld_track, initial.etag, initial.last_modified
+
+        api_urls, subpages = feed_discovery.extract_html_candidates(html_text, initial.final_url)
+        probed: set[str] = {initial.final_url}
+        budget = [MAX_DISCOVERY_PROBES]
+
+        found = self._probe_candidate_endpoints(api_urls, spec, probed, budget)
+        if found is not None:
+            return found
+
+        for subpage in subpages[:MAX_SUBPAGE_HOPS]:
+            if budget[0] <= 0 or subpage in probed:
+                break
+            probed.add(subpage)
+            budget[0] -= 1
+            try:
+                sub_res = fetch_feed(
+                    subpage,
+                    client=self._client,
+                    allow_truncate=True,
+                    accept=accept_any,
+                )
+            except (FetchFailed, UnsafeURL):
+                continue
+            sub_direct = self._try_parse_discovered(sub_res, spec)
+            if sub_direct is not None:
+                kind, track = sub_direct
+                return sub_res.final_url, kind, track, sub_res.etag, sub_res.last_modified
+            if not feed_discovery.is_html_response(sub_res.media_type, sub_res.body):
+                continue
+            sub_html = sub_res.body.decode("utf-8", errors="replace")
+            sub_api_urls, _ = feed_discovery.extract_html_candidates(sub_html, sub_res.final_url)
+            found = self._probe_candidate_endpoints(sub_api_urls, spec, probed, budget)
+            if found is not None:
+                return found
+        return None
 
     def _record_failure(self, station_id: str, spec: FeedSpec, _error: Exception | None) -> None:
         with self._lock:

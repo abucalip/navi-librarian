@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS radio_stations (
     token TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     original_url TEXT NOT NULL,
-    enabled INTEGER NOT NULL DEFAULT 1
+    enabled INTEGER NOT NULL DEFAULT 1,
+    homepage_url TEXT
 );
 CREATE TABLE IF NOT EXISTS radio_plays (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -59,6 +60,9 @@ CREATE TABLE IF NOT EXISTS radio_logo_state (
 
 # Columns added after the first release. A database made before them gets each one with ALTER
 # TABLE; the change is additive, so an older image still opens the file.
+_ADDED_STATION_COLUMNS = {
+    "homepage_url": "TEXT",
+}
 _ADDED_PLAY_COLUMNS = {
     "scrobbled": "INTEGER NOT NULL DEFAULT 0",
     "loved": "INTEGER NOT NULL DEFAULT 0",
@@ -73,6 +77,10 @@ class RadioStore:
         self.path = str(path)
         with self._connect() as db:
             db.executescript(_SCHEMA)
+            station_present = {row["name"] for row in db.execute("PRAGMA table_info(radio_stations)").fetchall()}
+            for column, declaration in _ADDED_STATION_COLUMNS.items():
+                if column not in station_present:
+                    db.execute(f"ALTER TABLE radio_stations ADD COLUMN {column} {declaration}")
             present = {row["name"] for row in db.execute("PRAGMA table_info(radio_plays)").fetchall()}
             for column, declaration in _ADDED_PLAY_COLUMNS.items():
                 if column not in present:
@@ -100,14 +108,26 @@ class RadioStore:
                 "SELECT * FROM radio_stations WHERE token = ? AND enabled = 1", (token,)).fetchone()
         return dict(row) if row else None
 
-    def save_station(self, station_id: str, token: str, name: str, original_url: str) -> None:
+    def save_station(
+        self, station_id: str, token: str, name: str, original_url: str, homepage_url: str = "",
+    ) -> None:
+        cleaned_homepage = (homepage_url or "").strip() or None
         with self._connect() as db:
             db.execute(
-                "INSERT INTO radio_stations (station_id, token, name, original_url, enabled) "
-                "VALUES (?, ?, ?, ?, 1) ON CONFLICT(station_id) DO UPDATE SET "
+                "INSERT INTO radio_stations (station_id, token, name, original_url, enabled, homepage_url) "
+                "VALUES (?, ?, ?, ?, 1, ?) ON CONFLICT(station_id) DO UPDATE SET "
                 "token = excluded.token, name = excluded.name, "
-                "original_url = excluded.original_url, enabled = 1",
-                (station_id, token, name, original_url))
+                "original_url = excluded.original_url, enabled = 1, "
+                "homepage_url = excluded.homepage_url",
+                (station_id, token, name, original_url, cleaned_homepage))
+
+    def set_homepage_url(self, station_id: str, homepage_url: str | None) -> None:
+        cleaned_homepage = (homepage_url or "").strip() or None
+        with self._connect() as db:
+            db.execute(
+                "UPDATE radio_stations SET homepage_url = ? WHERE station_id = ?",
+                (cleaned_homepage, station_id),
+            )
 
     def disable_station(self, station_id: str) -> None:
         with self._connect() as db:

@@ -48,6 +48,7 @@ class StationTests(unittest.TestCase):
         self.assertTrue(listed[0]["proxied"])
         self.assertEqual(listed[0]["stream_url"], "http://rock.example/live")
         self.assertEqual(listed[0]["playable_url"], url)
+        self.assertEqual(self.store.get_station("7")["homepage_url"], "http://rock.example")
         stations.disable(self.api, self.store, "7")
         self.assertEqual(self.api.rows["7"]["streamUrl"], "http://rock.example/live")
         self.assertFalse(stations.list_stations(self.api, self.store)[0]["proxied"])

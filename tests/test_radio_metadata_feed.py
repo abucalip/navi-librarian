@@ -393,3 +393,228 @@ def test_poller_generic_icecast_fallback_and_single_probe():
         poller.touch("st-none")
         assert poller.poll_if_due("st-none", spec) is None
         assert len(fail_hits) == 2
+
+
+def test_parse_generic_json_shapes():
+    wall = _FakeClock(1700000000.0)
+
+    # Channel-keyed map (e.g. Radio Nova /api/tracks)
+    channel_map = json.dumps({
+        "other-channel": {
+            "title": "Wrong Song",
+            "artist": "Wrong Artist",
+            "duration": 200,
+            "played_at_epoch": 1699999900,
+        },
+        "nova": {
+            "title": "SEXUAL HEALING",
+            "artist": "MARVIN GAYE",
+            "duration": 238,
+            "cover_url": "https://medias.nova.fr/radio-media/marvin.jpg",
+            "played_at_epoch": 1699999800,
+        },
+    }).encode()
+    track = metadata_feed.parse_generic_json(
+        channel_map,
+        channel_hints=("radio-nova", "nova"),
+        source="auto",
+        wall_clock=wall,
+    )
+    assert track == metadata_feed.LiveTrack(
+        artist="MARVIN GAYE",
+        title="SEXUAL HEALING",
+        cover_url="https://medias.nova.fr/radio-media/marvin.jpg",
+        next_refresh_seconds=38.0,
+        source="auto",
+    )
+
+    # AzuraCast nested now_playing.song + remaining
+    azuracast = json.dumps({
+        "now_playing": {
+            "remaining": 45,
+            "song": {
+                "artist": "Portishead",
+                "title": "Glory Box",
+                "album": "Dummy",
+                "art": "https://radio.example.org/art/1.jpg",
+            },
+        }
+    }).encode()
+    assert metadata_feed.parse_generic_json(azuracast, source="custom") == metadata_feed.LiveTrack(
+        artist="Portishead",
+        title="Glory Box",
+        album="Dummy",
+        cover_url="https://radio.example.org/art/1.jpg",
+        next_refresh_seconds=45.0,
+        source="custom",
+    )
+
+    # Arbitrary non-track JSON is ignored
+    assert metadata_feed.parse_generic_json(json.dumps({"name": "Home"}).encode()) is None
+
+
+def test_custom_html_page_discovers_same_origin_api_and_locks():
+    mono = _FakeClock(100.0)
+    wall = _FakeClock(1700000000.0)
+    hits: list[str] = []
+
+    html_page = b"""<!doctype html><html><head><title>What was that?</title></head><body>
+    <script>
+      fetch('https://evil.example.net/api/tracks');
+      fetch('/api/tracks');
+    </script>
+    </body></html>"""
+    tracks_json = json.dumps({
+        "nova-lanuit": {"title": "Other", "artist": "Someone", "duration": 200, "played_at_epoch": 1699999900},
+        "nova": {
+            "title": "SEXUAL HEALING",
+            "artist": "MARVIN GAYE",
+            "duration": 238,
+            "cover_url": "https://medias.nova.fr/cover.jpg",
+            "played_at_epoch": 1699999800,
+        },
+    }).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        if request.url.path == "/cetait-quoi-ce-titre":
+            return httpx.Response(200, content=html_page, headers={"Content-Type": "text/html; charset=utf-8"})
+        if request.url.path == "/api/tracks":
+            if request.headers.get("if-none-match") == '"t1"':
+                return httpx.Response(304, headers={"ETag": '"t1"'})
+            return httpx.Response(
+                200,
+                content=tracks_json,
+                headers={"Content-Type": "application/json", "ETag": '"t1"'},
+            )
+        return httpx.Response(404)
+
+    spec = metadata_feed.resolve_custom_metadata_url(
+        "https://www.nova.fr/cetait-quoi-ce-titre?radio=nova&date=&time="
+    )
+    assert spec.kind == "auto_url"
+    assert spec.channel == "nova"
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, wall_clock=wall, client=client)
+        poller.touch("st-nova")
+        track = poller.poll_if_due("st-nova", spec)
+        assert track == metadata_feed.LiveTrack(
+            artist="MARVIN GAYE",
+            title="SEXUAL HEALING",
+            cover_url="https://medias.nova.fr/cover.jpg",
+            next_refresh_seconds=38.0,
+            source="custom",
+        )
+        # Cross-origin URL in script was never fetched; only HTML page + same-origin /api/tracks
+        assert hits == [
+            "https://www.nova.fr/cetait-quoi-ce-titre?radio=nova&date=&time=",
+            "https://www.nova.fr/api/tracks",
+        ]
+
+        # Subsequent poll hits /api/tracks directly with conditional ETag (never re-fetches HTML)
+        mono.advance(40.0)
+        poller.touch("st-nova")
+        assert poller.poll_if_due("st-nova", spec) == track
+        assert hits[-1] == "https://www.nova.fr/api/tracks"
+        assert len(hits) == 3
+
+
+def test_custom_html_discovers_alternate_rss_and_jsonld():
+    mono = _FakeClock(100.0)
+    html_with_rss = (
+        b'<html><head><link rel="alternate" type="application/rss+xml" href="/live/now.xml"></head></html>'
+    )
+    rss_xml = b"<rss><channel><item><title>Khruangbin - White Gloves</title></item></channel></rss>"
+
+    def rss_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/now-playing":
+            return httpx.Response(200, content=html_with_rss, headers={"Content-Type": "text/html"})
+        if request.url.path == "/live/now.xml":
+            return httpx.Response(200, content=rss_xml, headers={"Content-Type": "application/rss+xml"})
+        return httpx.Response(404)
+
+    spec = metadata_feed.resolve_custom_metadata_url("https://station.example.org/now-playing")
+    with httpx.Client(transport=httpx.MockTransport(rss_handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-rss")
+        track = poller.poll_if_due("st-rss", spec)
+        assert track == metadata_feed.LiveTrack(artist="Khruangbin", title="White Gloves", source="custom")
+
+    html_with_jsonld = b"""<html><head>
+    <script type="application/ld+json">
+      {"@context":"https://schema.org","@type":"MusicRecording","name":"Teardrop","byArtist":{"@type":"MusicGroup","name":"Massive Attack"}}
+    </script></head></html>"""
+
+    def jsonld_handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=html_with_jsonld, headers={"Content-Type": "text/html"})
+
+    spec_ld = metadata_feed.resolve_custom_metadata_url("https://station.example.org/live")
+    with httpx.Client(transport=httpx.MockTransport(jsonld_handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-ld")
+        track = poller.poll_if_due("st-ld", spec_ld)
+        assert track == metadata_feed.LiveTrack(artist="Massive Attack", title="Teardrop", source="custom")
+
+
+def test_cdn_stream_falls_back_to_homepage_discovery():
+    mono = _FakeClock(100.0)
+    wall = _FakeClock(1700000000.0)
+    hits: list[str] = []
+
+    # Oversized homepage (> PAGE_MAX_BYTES) with a nav link to the now-playing subpage
+    homepage_html = (
+        b'<!doctype html><html><body><nav><a href="/cetait-quoi-ce-titre">Live</a></nav>'
+        + b" " * (safe_fetch.PAGE_MAX_BYTES + 1024)
+        + b"</body></html>"
+    )
+    subpage_html = b"<html><body><script>fetch('/api/tracks')</script></body></html>"
+    tracks_json = json.dumps({
+        "nova-reggae": {"title": "Other", "artist": "Other Artist"},
+        "nova": {"title": "La Ritournelle", "artist": "Sebastien Tellier", "cover_url": "https://medias.nova.fr/c.jpg"},
+    }).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        if request.url.host == "radionova.ice.infomaniak.ch":
+            return httpx.Response(403)
+        if request.url.host == "www.nova.fr" and request.url.path == "/":
+            return httpx.Response(200, content=homepage_html, headers={"Content-Type": "text/html"})
+        if request.url.host == "www.nova.fr" and request.url.path == "/cetait-quoi-ce-titre":
+            return httpx.Response(200, content=subpage_html, headers={"Content-Type": "text/html"})
+        if request.url.host == "www.nova.fr" and request.url.path == "/api/tracks":
+            return httpx.Response(200, content=tracks_json, headers={"Content-Type": "application/json"})
+        return httpx.Response(404)
+
+    spec = metadata_feed.detect_from_stream_url(
+        "http://radionova.ice.infomaniak.ch/radionova-256.aac",
+        homepage_url="https://www.nova.fr/",
+        station_name="Radio Nova",
+    )
+    assert spec is not None
+    assert spec.kind == "icecast_shoutcast"
+    assert spec.discovery_url == "https://www.nova.fr/"
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, wall_clock=wall, client=client)
+        poller.touch("st-cdn")
+        track = poller.poll_if_due("st-cdn", spec)
+        assert track == metadata_feed.LiveTrack(
+            artist="Sebastien Tellier",
+            title="La Ritournelle",
+            cover_url="https://medias.nova.fr/c.jpg",
+            source="auto",
+        )
+        assert hits == [
+            "http://radionova.ice.infomaniak.ch/status-json.xsl",
+            "http://radionova.ice.infomaniak.ch/stats?json=1",
+            "https://www.nova.fr/",
+            "https://www.nova.fr/cetait-quoi-ce-titre",
+            "https://www.nova.fr/api/tracks",
+        ]
+
+        # Next poll goes straight to /api/tracks without repeating Icecast or HTML discovery
+        mono.advance(25.0)
+        poller.touch("st-cdn")
+        assert poller.poll_if_due("st-cdn", spec) == track
+        assert len(hits) == 6 and hits[-1] == "https://www.nova.fr/api/tracks"
