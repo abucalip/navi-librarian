@@ -44,7 +44,7 @@ class ListenTrackerTests(unittest.TestCase):
         plays = self.store.list_plays()
         self.assertEqual(len(plays), 1)
         self.assertIsNone(plays[0]["artist"])
-        self.assertEqual(plays[0]["title"], "Station jingle")
+        self.assertEqual(plays[0]["title"], "Station Jingle")
 
     def test_nothing_logged_when_the_client_leaves_early(self):
         self.listen("A - Song", 29)

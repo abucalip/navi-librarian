@@ -60,6 +60,16 @@ def _is_preserved_mixed_word(core: str) -> bool:
     return any(ch.isupper() for ch in letters[1:]) and any(ch.islower() for ch in letters)
 
 
+def _is_short_acronym_token(token: str) -> bool:
+    """True for short uppercase acronyms or punctured acronyms like DJ, FIP, AC/DC, R&B, R.E.M."""
+    segments = _ALPHA_RE.findall(token)
+    if not segments:
+        return False
+    if len(segments) == 1:
+        return 1 <= len(segments[0]) <= 3 and segments[0].isupper()
+    return all(1 <= len(seg) <= 2 and seg.isupper() for seg in segments)
+
+
 def normalize_metadata_text(text: str | None) -> str | None:
     """Normalize radio metadata casing: capitalize each word's first letter (except articles)."""
     if text is None:
@@ -72,19 +82,19 @@ def normalize_metadata_text(text: str | None) -> str | None:
     if not letters:
         return cleaned
 
-    all_upper = len(letters) >= 2 and all(ch.isupper() for ch in letters)
     tokens = cleaned.split(" ")
+    all_upper = len(letters) >= 2 and all(ch.isupper() for ch in letters)
 
     out: list[str] = []
     for idx, tok in enumerate(tokens):
         is_first = idx == 0
+        # Preserve punctured short acronyms (AC/DC, R&B, R.E.M.) even in single-token fields,
+        # and plain short acronyms (DJ, MC, UK, FIP, II) in non-ALL-CAPS strings.
+        if len(tokens) == 1 and _is_short_acronym_token(tok):
+            out.append(tok)
+            continue
         if not all_upper:
-            tok_letters = [ch for ch in tok if ch.isalpha()]
-            # Preserve short acronyms (DJ, MC, UK, FIP, II, etc.) in non-ALL-CAPS strings.
-            if 1 <= len(tok_letters) <= 3 and all(ch.isupper() for ch in tok_letters):
-                out.append(tok)
-                continue
-            if _is_preserved_mixed_word(tok):
+            if _is_short_acronym_token(tok) or _is_preserved_mixed_word(tok):
                 out.append(tok)
                 continue
         out.append(_title_word(tok, is_first=is_first))
