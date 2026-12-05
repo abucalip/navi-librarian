@@ -59,6 +59,8 @@ services:
       NAVIDROME_URL: ${NAVIDROME_URL:-}
       NAVIDROME_USER: ${NAVIDROME_USER:-}
       NAVIDROME_PASSWORD: ${NAVIDROME_PASSWORD:-}
+      NAVIDROME_MUSIC_DIR: /music
+      ACOUSTID_API_KEY: ${ACOUSTID_API_KEY:-}
       NAVI_AUTO_FILL_POLL_SECONDS: ${NAVI_AUTO_FILL_POLL_SECONDS:-}
       LISTENBRAINZ_USERNAME: ${LISTENBRAINZ_USERNAME:-}
       # K3 owned prefetch: daily per-provider caps; the default is the owner-approved set (docs/plans/efficiency.md, K3).
@@ -66,6 +68,7 @@ services:
       OWNED_PREFETCH_BUDGETS: ${OWNED_PREFETCH_BUDGETS:-musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300}
     volumes:
       - librarian_data:/data
+      - ${MUSIC_LIBRARY_HOST_PATH:-/media/library/music}:/music:ro
 
 volumes:
   librarian_data:

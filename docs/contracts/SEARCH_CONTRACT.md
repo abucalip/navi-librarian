@@ -953,6 +953,8 @@ All optional; clients that ignore unknown keys are unaffected.
 - Artist page, `albums` section: `owned_count` and `album_count` (ints) beside `items`, counting the albums a provider lists (MusicBrainz studio albums or Last.fm), owned and total, for "Owned 5 of 9". Albums only the library holds are not counted. Absent when no provider listed any album or the section ran out of time.
 - `GET /api/health`: `version` (the build label, as the page rail shows) and `latency_ms` (the Navidrome ping's round trip, whole milliseconds), beside `status`, `service`, `message`.
 
+- The owned album header may include cached `edition_identity` with `status` (`confirmed` or `ambiguous`), optional release MBID, scored candidates, attributed edition fields, and `recordings` keyed by Navidrome song ID. Recordings have distinct MBIDs and can link to the same MusicBrainz work. Each confirmed edition field includes a `value` and `source_url`.
+
 ### 14.6 Missing Essentials on artist pages (LB-30)
 
 - **New section `missing_essentials`** (artist page, network; carried in both the JSON and SSE stream forms like `top_songs`). Reuses the 30-day cached ListenBrainz `GET /1/popularity/top-recordings-for-artist/{mbid}` list (`integrations/listenbrainz/artist_radio.py`) intersected with `OwnedData.songs` through the shared conservative recording matcher (`discovery/recording_match.py`).

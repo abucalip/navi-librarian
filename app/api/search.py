@@ -39,6 +39,7 @@ from intelligence.knowledge.artist_years import read_life_span
 from intelligence.knowledge.influences import read_artist_influences
 from intelligence.store.artist_aliases import load_owned_aliases
 from intelligence.store.artist_crosswalk import load_crosswalk
+from intelligence.store.edition_identity import load_album
 from settings.service import navidrome_generation
 
 router = APIRouter()
@@ -483,6 +484,9 @@ def album(
         network, data, album=owned_entry, artist=shown_artist, artist_key=artist_key,
         name=shown_name, year=year, release_group_mbid=mbid,
         artwork_choice=_artwork_choice(librarian, owned_entry),
+        edition_identity=load_album(
+            librarian.DATA_DIR / STORE_FILE, data.generation, owned_entry,
+        ) if owned_entry else None,
     )
 
     def finish(partial: bool) -> dict:

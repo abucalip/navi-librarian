@@ -14,7 +14,7 @@ WORKDIR /app
 
 # ffmpeg serves optional Library Health checks; ICU builds offline artist lookup keys.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg icu-devtools \
+    && apt-get install -y --no-install-recommends ffmpeg icu-devtools libchromaprint-tools \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1000 librarian \
