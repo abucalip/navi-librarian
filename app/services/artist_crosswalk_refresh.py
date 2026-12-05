@@ -17,6 +17,7 @@ from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import (
     ArtistIdentities, artist_evidence, candidate_mbid, compound_credit, edition_mbids, lookup_basis, only, part_data, root_ids, wikidata_qid,
 )
+from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
 from integrations.artist_crosswalk import LANGUAGES, ArtistCrosswalk, wikidata_artist
 from intelligence.store import open_writer
 from intelligence.store.artist_crosswalk import (
@@ -94,6 +95,7 @@ def _scope(artists, albums, parts):
             "scan", "tag", "credit_check", "musicbrainz", "reverse_musicbrainz", "qid", "wikidata", "viaf", "discogs",
             "portrait",
             *(f"bio:{lang}" for lang in LANGUAGES),
+            *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
         }
     return editions, keep
 
@@ -154,7 +156,7 @@ def _match_qids(run, client, candidates):
     return qids
 
 
-def _enrich(run, client, artist, identity, anchor, editions, qid):
+def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None):
     ident = artist["id"]
     parts = run.parts[ident]
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
@@ -176,7 +178,13 @@ def _enrich(run, client, artist, identity, anchor, editions, qid):
     if portrait and run.due(ident, "portrait", portrait["source_url"]):
         _refresh_portrait(run, client, ident, portrait)
     for lang, title in part_data(parts, "wikidata", qid).get("titles", {}).items():
-        run.fetch(ident, f"bio:{lang}", qid, lambda: client.biography(lang, title, qid))
+        run.fetch(ident, f"bio:{lang}", qid, lambda lang=lang, title=title: client.biography(lang, title, qid))
+    apple_id = only(ids.get("apple", ()))
+    if apple_client is not None and apple_id:
+        for lang in APPLE_BIO_LANGUAGES:
+            if part_data(parts, f"bio:{lang}", qid).get("bio"):
+                continue
+            run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
 
 
 def _refresh_portrait(run, client, ident, portrait):
@@ -228,13 +236,15 @@ def refresh_once(librarian, path, stop, *, now=time.time):
 def _refresh_batch(librarian, run, args):
     token = discogs_token_and_source(librarian._discovery_settings_read, os.environ)[0]
     with httpx.Client() as http:
-        client = ArtistCrosswalk(_BoundedClient(run, http), token)
+        bounded = _BoundedClient(run, http)
+        client = ArtistCrosswalk(bounded, token)
+        apple_client = AppleStorefrontClient(bounded)
         try:
             candidates = [_prepare(run, client, librarian, *item) for item in args]
             qids = _match_qids(run, client, candidates)
             for item in args:
                 ident = item[0]["id"]
-                _enrich(run, client, *item, qids[ident])
+                _enrich(run, client, *item, qids[ident], apple_client=apple_client)
                 run.attended(ident)
         except _BatchEnded:
             # Completed requests have already been committed. The unfinished artist resumes next time.

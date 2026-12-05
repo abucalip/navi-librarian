@@ -355,6 +355,51 @@ def song_queries(client, gold, navidrome):
     return results
 
 
+def enrichment_coverage(client, results, gold):
+    """Count verified offline metadata fields (bios by source, localized names, context links) on gold artists."""
+    seen_ids = set()
+    counts = Counter(
+        artists_checked=0,
+        artists_with_bio=0,
+        wikidata_bios=0,
+        apple_music_bios=0,
+        apple_music_names=0,
+        artists_with_context_links=0,
+        context_links=0,
+    )
+    for row in gold["artists"]:
+        matched = next(
+            (hit for query in row["queries"] for hit in results.get(query, ())
+             if row["mbid"] and hit.get("mbid") == row["mbid"]),
+            None,
+        )
+        if matched is None or matched["id"] in seen_ids:
+            continue
+        seen_ids.add(matched["id"])
+        response = client.get(f"/api/artists/{matched['name']}", params={"id": matched["id"], "offline": "true"})
+        if response.status_code != 200:
+            continue
+        artist = response.json().get("sections", {}).get("artist", {}).get("artist") or {}
+        counts["artists_checked"] += 1
+        bios = artist.get("biographies") or {}
+        if bios:
+            counts["artists_with_bio"] += 1
+        for bio in bios.values():
+            source = bio.get("source") or "wikidata"
+            if source == "apple_music":
+                counts["apple_music_bios"] += 1
+            else:
+                counts["wikidata_bios"] += 1
+        counts["apple_music_names"] += sum(
+            1 for item in artist.get("credited_spellings") or () if item.get("source") == "apple_music"
+        )
+        links = artist.get("context_links") or []
+        if links:
+            counts["artists_with_context_links"] += 1
+            counts["context_links"] += len(links)
+    return dict(counts)
+
+
 def probe(client, gold, repeats, *, navidrome=None, snapshot=False):
     """Measure a stable index snapshot with a consistent set of owned requests."""
     timestamp, artists = inventory(client)
@@ -379,6 +424,7 @@ def probe(client, gold, repeats, *, navidrome=None, snapshot=False):
         "artist_queries": results,
         "song_queries": songs,
         "recording_tags_measured": navidrome is not None,
+        "enrichment_coverage": enrichment_coverage(client, results, gold),
     }
 
 

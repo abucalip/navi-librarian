@@ -48,10 +48,11 @@ def normalize_artist_name(value: str) -> str:
     return "".join(char for char in decomposed if char.isalnum())
 
 
-def _find_page_biography(node: Any, artist_id: str, depth: int = 0) -> str | None:
-    """Find the artist header's full bio in Apple's serialized page data."""
+def _find_page_profile(node: Any, artist_id: str, depth: int = 0) -> tuple[str | None, str | None] | None:
+    """Find the artist header's full bio and localized title in Apple's serialized page data."""
     if depth > 20:
         return None
+    fallback_title: str | None = None
     if isinstance(node, dict):
         descriptor = node.get("contentDescriptor")
         identifiers = descriptor.get("identifiers") if isinstance(descriptor, dict) else None
@@ -63,17 +64,55 @@ def _find_page_biography(node: Any, artist_id: str, depth: int = 0) -> str | Non
             and ("bio" in node or "circleArtwork" in node)
         ):
             bio = node.get("bio")
-            return clean_biography_html(bio) if isinstance(bio, str) else None
+            cleaned_bio = clean_biography_html(bio) if isinstance(bio, str) else None
+            title = str(node.get("title") or "").strip() or None
+            if cleaned_bio:
+                return cleaned_bio, title
+            fallback_title = title
         for value in node.values():
-            found = _find_page_biography(value, artist_id, depth + 1)
-            if found:
-                return found
+            found = _find_page_profile(value, artist_id, depth + 1)
+            if found is not None:
+                if found[0]:
+                    return found
+                if fallback_title is None and found[1]:
+                    fallback_title = found[1]
     elif isinstance(node, list):
         for value in node:
-            found = _find_page_biography(value, artist_id, depth + 1)
-            if found:
-                return found
-    return None
+            found = _find_page_profile(value, artist_id, depth + 1)
+            if found is not None:
+                if found[0]:
+                    return found
+                if fallback_title is None and found[1]:
+                    fallback_title = found[1]
+    return (None, fallback_title) if fallback_title is not None else None
+
+
+def _find_page_biography(node: Any, artist_id: str, depth: int = 0) -> str | None:
+    """Find the artist header's full bio in Apple's serialized page data."""
+    found = _find_page_profile(node, artist_id, depth)
+    return found[0] if found is not None else None
+
+
+def parse_artist_profile(page: str, artist_id: int | str) -> tuple[str | None, str | None]:
+    """Extract (biography, localized_name) from serialized page data matching ``artist_id``."""
+    target_id = str(artist_id or "").strip()
+    if not target_id.isdigit():
+        return None, None
+    fallback_name: str | None = None
+    for match in _SERIALIZED_SERVER_DATA.finditer(page or ""):
+        try:
+            payload = json.loads(match.group(1))
+        except (TypeError, ValueError):
+            continue
+        found = _find_page_profile(payload, target_id)
+        if found is None:
+            continue
+        bio, title = found
+        if bio:
+            return bio, title
+        if fallback_name is None and title:
+            fallback_name = title
+    return None, fallback_name
 
 
 def _is_placeholder(value: str) -> bool:

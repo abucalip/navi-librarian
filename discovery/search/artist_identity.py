@@ -133,13 +133,28 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
         lang: item.data for name, item in parts.items()
         if name.startswith("bio:") and (lang := name.removeprefix("bio:")) and item.basis == qid and item.data
     }
+    apple_spellings = []
+    confirmed_apple = only(ids["apple"])
+    if confirmed_apple:
+        for name, item in parts.items():
+            if not name.startswith("apple_bio:") or item.basis != confirmed_apple or not item.data:
+                continue
+            lang = name.removeprefix("apple_bio:")
+            if not lang:
+                continue
+            if item.data.get("bio") and lang not in biographies:
+                biographies[lang] = {**item.data, "source": item.data.get("source") or "apple_music"}
+            if item.data.get("name"):
+                apple_spellings.append({
+                    "text": item.data["name"], "source": "apple_music", "lang": lang, "credited_release_id": "",
+                })
     portrait = wd.get("portrait")
     if portrait and part_data(parts, "portrait", portrait["source_url"]).get("cached"):
         portrait = {**portrait, "url": f"/api/library/artists/{quote(artist['id'], safe='')}/portrait"}
     return {
         "ids": {key: sorted(values) for key, values in ids.items() if values},
         "mbid": confirmed_mbid, "type": mb.get("type"), "era": mb.get("era", {}),
-        "spellings": [row for detail in details for row in detail.get("spellings", ()) if row["text"]],
+        "spellings": [row for detail in details for row in detail.get("spellings", ()) if row["text"]] + apple_spellings,
         "neighbors": [row for detail in details for row in detail.get("neighbors", ())],
         "portrait": portrait, "biographies": biographies,
     }
