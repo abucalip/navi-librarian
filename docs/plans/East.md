@@ -1,54 +1,82 @@
 # East — Multilingual music identity and metadata
 
-Draft for review · 2026-12-05 · Navi Librarian server
+Draft v2 · 2026-12-05 · Navi Librarian server
 
-## Goal
+**Outcome:** an artist whose name has several spellings or scripts has exactly one page in the library and every client, with as much verified metadata as possible. The background matching method is free to change as long as it serves this outcome without false joins.
 
-Make recordings easier to find across scripts and spelling variants, then add reliable credits and context to African and Arab releases that are sparse in Discair. An artist may have one Discair identity across several Navidrome entries. Each recording, release edition, and credited spelling retains its own identity and history.
+## What stays
 
-## Public source probe · 2026-12-05
+- One Discair artist identity across many Navidrome spellings; recordings, editions, and credited spellings keep their own identity.
+- Read-only baseline probe before any change; negative controls; zero false joins.
+- Owned search works with providers offline. Corrections live in server metadata, never in audio tags.
+- Mulatu Astatke and Oum Kalthoum stay as the seed cases.
 
-| Case | Verified public evidence | Library check |
-| --- | --- | --- |
-| **Mulatu Astatke** | MusicBrainz uses `ሙላቱ አስታጥቄ` and lists `Mulatu Astatke`, `Mulatu Astatqé`, and `Mulatu Astatqe`. The Bibliothèque nationale de France links the Astatke authority record to a Buda Musique edition credited `Mulatu Astatqé`. [MusicBrainz aliases](https://musicbrainz.org/artist/67f0c7ca-14e8-47a3-be0e-bd2f2ffe25bb/aliases) · [Wikidata](https://www.wikidata.org/wiki/Q382901) · [BnF edition](https://catalogue.bnf.fr/ark:/12148/cb38413629g) | Query `Mulato Astatke`, the other spellings as tagged in the library, `Mulatu Astatqé`, `Astatqé`, and `ሙላቱ አስታጥቄ`. Treat `Mulato Astatke` as an owner-reported variant and corroborate it with local release evidence. Test a solo credit and an ensemble credit separately. |
-| **Oum Kalthoum** | MusicBrainz uses `أم كلثوم` and lists `Oum Kalthoum` as the primary French alias and `Umm Kulthum` as the primary English alias. AMAR has a dedicated artist page with archival and editorial material. [MusicBrainz aliases](https://musicbrainz.org/artist/0a354a70-b879-4697-ad9b-60bfe2bd1d63/aliases) · [Wikidata](https://www.wikidata.org/wiki/Q1110560) · [AMAR](https://www.amar-foundation.org/artists/umm-kulthum/) | Query `Oum Kalthoum`, `Umm Kulthum`, `Om Kalthoum`, `أم كلثوم`, and `أمّ كلثوم`. Where present, compare two performances of the same song and check that each remains a separate recording. |
+## What changes (core improvements)
 
-The public probe checked authority and archive pages. The number of distinct library entries, search behavior, and provider coverage on the owner's collection are still to be measured.
+| # | Original approach | Improved approach | Why |
+| --- | --- | --- | --- |
+| 1 | MusicBrainz and Wikidata as two of many sources | **Wikidata as the crosswalk hub.** One QID fans out to MBID (P434), Discogs (P1953), VIAF (P214), BnF (P268), LoC (P244), ISNI (P213), Apple Music (P2850), Deezer (P2722). | One resolved ID unlocks every provider without separate fuzzy searches. Fewer requests and fewer wrong joins. |
+| 2 | Aliases as "attested spellings" | **Credited-as names as first-class evidence.** MusicBrainz artist-credit names and Discogs ANVs (artist name variations) record the exact spelling printed on each release. | This is the source for "this edition says *Mulatu Astatqé*". It links a spelling to an edition, which a flat alias list can't do. |
+| 3 | Fold case, punctuation, diacritics | **A defined, versioned normalization key for each script** (below). | Ad-hoc folding is where Arabic search fails silently. A versioned key lets you rebuild the index safely. |
+| 4 | Transliteration and fuzzy matching produce candidates | **Offline candidate generation** with ICU transliterators (Arabic-Latin, Amharic-Latin) plus a small consonant-skeleton key. Runs in a background job, never at query time. | Keeps search latency flat. `Oum/Umm/Om Kalthoum/Kulthum` share a skeleton. Candidates still need ID or owner confirmation. |
+| 5 | Recording identity from tracklist and durations | **AcoustID fingerprints and ISRC** confirm recording identity. Duration is a tiebreaker only. | Two Umm Kulthum performances of the same song have different fingerprints. This is the strongest guard against merging distinct recordings. |
+| 6 | Paced API lookups | **Scoped local cache, never whole dumps.** Store provider data only for owned artists and their neighbors (group members, collaborators, credited session players, labels). A background worker extends the cache when new artists or albums are acquired and refreshes stale entries. Use paced APIs or streamed dump filtering, whichever is cheaper. | Respects provider pacing, works offline, bounded disk use, and makes the sample cheap to rerun. |
+| 7 | Edition matching by label/cat#/format/tracklist | Same signals, **scored with explicit weights** and a confirm threshold. Barcode is a near-exact signal, cat# + label strong, tracklist + durations corroborating. | Turns `confirmed / ambiguous` into a reproducible number you can test. |
 
-## Current code bottlenecks · verified 2026-12-05
+### Normalization key v1 (lookup only; display keeps credited text)
 
-- **English-only Wikipedia and Wikidata lookups:** `app/services/artist_bio.py` filters Wikidata sitelinks strictly to `enwiki` and fetches `en.wikipedia.org` summaries only; `app/services/album_page_sources.py` searches `en.wikipedia.org` only; `app/services/artist_photo_sources.py` queries Wikidata with `language=en`, `uselang=en`, and `enwiki` sitelinks only. Meanwhile `integrations/critiquebrainz/reviews.py` already defines `ELIGIBLE_LANGUAGES = frozenset({"en", "fr", "ar"})`.
-- **Single-locale streaming bio lookups:** `app/services/apple_artist_bio.py` hardcodes `APPLE_COUNTRIES = ("us",)` and `app/services/deezer_artist_bio.py` sends `Accept-Language: en`, missing French and Arabic editorial bios that exist on regional storefronts/locales.
-- **Premature negative marks:** `app/services/album_page_sources.py` writes `no_match` marks when an English or untransliterated query misses, before any alias or secondary-language fallback runs.
-- **Underused Discogs integration:** `discogs_token` is already configured (`SET-01`) and used in `app/services/similar_precompute.py`, but not yet wired into artist profiles, album liner notes, labels, credits, or regional styles.
+- Unicode NFKC, then casefold.
+- **Arabic:** strip harakat and tatweel; unify alef forms `أ إ آ ٱ → ا`; `ى → ي`; `ة → ه`; drop shadda (so `أمّ` = `أم`); normalize the `ال` prefix as an optional token.
+- **Latin:** strip combining marks (`Astatqé → astatqe`); unify apostrophes and hyphens; treat `el/al/el-/al-` as an optional token.
+- **Ethiopic:** no folding of fidel. Index an ICU Latin transliteration as a secondary key.
+- Store `norm_version` with each key; a version bump triggers a background reindex.
+- Transliteration skeletons are used in every stage: background candidates, merging after confirmation, and low-confidence search fallback. Search ranks exact and alias hits first.
 
-## Read-only library probe
+## Providers
 
-1. **Capture the baseline.** Page through [`/api/library/artists`](../contracts/SEARCH_CONTRACT.md#32-get-apilibraryartists) to inventory local artist IDs, keys, spellings, and any attached MBIDs. Run `GET /api/search` with `scope=owned`, `types=artist,album,song`, and each query above. Capture the returned IDs and timing. Inspect the associated albums and record their credited names, identifiers, label/catalog number, tracklist, and durations where available. Use an authenticated session or a read-only snapshot.
-2. **Review identity and edition separately.** For each local ID, record the expected artist MBID or mark it ambiguous. Compare proposed alias matches with the baseline. Include an ensemble credit, a same-name or near-name control, and a live or reissue pair where available. Record `confirmed`, `ambiguous`, `miss`, or `wrong` for artist identity and again for release or recording identity. A matching artist ID alone cannot resolve an edition.
-3. **Measure enrichment on 30–50 releases.** Start with the two artists, then sample the collection's actual scenes, eras, languages, and formats. For each source, count confirmed artist and edition matches, ambiguous or wrong matches, and new verified fields beyond the current payload. Track language coverage (`en` vs. `fr` vs. `ar`), whether a miss is caused by script/spelling mismatch vs. genuine provider absence, original-script names, credits, label and catalog number, first release vs. edition date, and links to notes or archival context. Record timeouts and inaccessible sources separately from misses. Keep local paths, credentials, and the full inventory out of shared reports.
-4. **Check the result after implementation.** Every confirmed full-name variant should find the same artist and its owned catalog. Short forms may return candidates. The negative controls should produce zero false joins, distinct performances and editions should keep their IDs, and owned search should remain usable with providers offline. Compare warm owned-search latency to the baseline.
+**Tier 1 — identity (automated)**
 
-## Sources to evaluate
-
-| Provider | Use in Discair |
+| Provider | Use |
 | --- | --- |
-| **MusicBrainz and Wikidata** | Use existing integrations for artist and release IDs, `?inc=aliases` and Wikidata multilingual `aliases` as a cross-script alias bridge, release/recording relationship credits (producers, arrangers, session musicians, instruments), and `enwiki` → `frwiki` → `arwiki` sitelink fallback. Prefer the linked article in the chosen language when available. [MusicBrainz API](https://musicbrainz.org/doc/MusicBrainz_API) · [MusicBrainz relationships](https://musicbrainz.org/doc/Artist_Relationship_Guide_for_Artists) · [Wikidata data access](https://www.wikidata.org/wiki/Wikidata:Data_access) |
-| **Discogs and BnF** | Test physical editions using label, catalog number, format, and tracklist. Reuse the existing `discogs_token` integration for artist `profile`, release `notes` (liner notes), `country`, `labels`, regional `styles` (`Raï`, `Chaabi`, `Gnawa`, `Highlife`, `Soukous`, `Ethio-Jazz`, `Malouf`), and `extraartists` credits—reviewing attribution and reuse terms for fields added to the product. Use BnF initially as linked evidence for French/Maghreb/Francophone issues and reissues, with [data.bnf.fr SPARQL/JSON-LD](https://data.bnf.fr/sparql/) (open licence, aligned with Wikidata `P268`) as a structured lookup option if the probe justifies it. [Discogs API](https://www.discogs.com/developers) · [Discogs API terms](https://support.discogs.com/hc/en-us/articles/360009334593-API-Terms-of-Use) · [BnF catalogue](https://catalogue.bnf.fr/) |
-| **Apple Music and Deezer** | Compare a small set of relevant Apple storefronts (`fr`, `eg`, `lb`, `ma`, `ng`, `za`) and Deezer `Accept-Language` fallbacks (`fr`, `ar`) against the current US/English-only lookups (`APPLE_COUNTRIES = ("us",)` and `Accept-Language: en`) to measure what regional queries add for current releases. [Current Apple resolver](../../app/services/apple_artist_bio.py) · [Current Deezer resolver](../../app/services/deezer_artist_bio.py) · [Apple storefronts and localization](https://developer.apple.com/documentation/applemusicapi/storefronts-and-localization) |
-| **Audiomack** | Optional candidate if the library probe shows gaps in contemporary African scenes (Afrobeats, Amapiano, Highlife, Francophone Afropop). Has a documented developer API for artist, album, and genre metadata. [Audiomack API docs](https://audiomack.com/data-api/docs) |
-| **AMAR, ILAM, CREM-CNRS, Music In Africa, and MaqamWorld** | Begin with curated links for historical Arab music, African archival recordings, CNRS/Musée de l'Homme ethnomusicology archives (strong Maghreb and African holdings), contemporary African artist profiles (48,000+ entries in English and French), and explanations of maqam. Add automated ingestion only where access and reuse terms support it. [AMAR](https://www.amar-foundation.org/) · [ILAM](https://www.ru.ac.za/ilam/) · [CREM-CNRS](https://archives.crem-cnrs.fr/) · [Music In Africa](https://musicinafrica.net/directory/) · [MaqamWorld](https://www.maqamworld.com/en/maqam.php) |
-| **Anghami and Boomplay (links only)** | Deepest regional streaming catalogs for MENA and Africa, but neither offers a free public developer API for self-hosted apps. Treat as external `LIB-03` service links only; do not scrape private endpoints. [Anghami overview](https://soundcharts.com/fr/middle-eastern-music-market-anghami-analytics) · [Boomplay overview](https://en.wikipedia.org/wiki/Boomplay) |
-| **Labels and liner notes** | Link exact editions to notes from archival and reissue labels such as Buda Musique, Habibi Funk, Analog Africa, Sahel Sounds, Ostinato Records, Awesome Tapes From Africa, and Smithsonian Folkways. Use them to verify session credits, recording context, and reissue history. [Buda Musique](https://budamusique.bandcamp.com/merch) · [Habibi Funk](https://habibifunkrecords.bandcamp.com/music) · [Analog Africa](https://analogafrica.bandcamp.com/music) · [Sahel Sounds (Discogs)](https://www.discogs.com/label/257251-Sahel-Sounds) · [Smithsonian Folkways](https://folkways.si.edu/) |
+| Wikidata | Crosswalk hub, multilingual labels, sitelinks for bios in the chosen language. |
+| MusicBrainz | Aliases with locale, artist-credit names, release/recording IDs, ISRCs, barcodes. |
+| Discogs (dump + API) | ANVs, label/cat#, format, barcode, credits with roles. Strongest for African and Arab vinyl/cassette reissues. |
+| AcoustID | Recording identity from fingerprints (`fpcalc`); maps to MB recording IDs. |
+| VIAF / ISNI / LoC Name Authority | Cross-library variant forms (LoC records romanize with ALA-LC; useful for Arabic and Amharic). Read-only evidence. |
 
-## Implementation slices
+**Tier 2 — enrichment (measured, then automated where terms allow)**
 
-- **E1 · Inventory, normalization, and identity.** Run the probe and reuse the existing [artist and album identity records and correction API](../contracts/SEARCH_CONTRACT.md#1211-slice-f-branch-search-p2f). Store attested aliases with language, script, and source alongside the resolved artist. Index original-script forms and Latin variants in the owned index. Fold case, punctuation, and script-appropriate diacritics for lookup while preserving credited text for display:
-  - *Arabic:* strip tashkeel/harakat and tatweel; fold alef variants (`أ`/`إ`/`آ`/`ٱ` → `ا`), ta marbuta (`ة` → `ه`), and alef maqsura (`ى` → `ي`).
-  - *French / Latin:* Unicode NFKD accent folding (`é`/`è`/`ê`/`â`/`ç`).
-  - *Amharic / Ge'ez:* keep Ge'ez verbatim and index attested Latin aliases from MusicBrainz/Wikidata (no single standard romanization).
-  - *Transliteration & title variants* (`Al-`/`El-`, `Cheb`/`Chab`, `Oum`/`Umm`): produce candidates for review only—never auto-merge without provider IDs, corroborating credits, or an owner correction.
-  Retry provider lookups with attested aliases before writing `no_match` marks. Keep current URLs and owned items addressable. Cover Arabic marks, French accents, Amharic text, ambiguous names, and ensemble credits with focused fixtures.
-- **E2 · Multilingual fallbacks, edition matching, and local overrides.** Lift the English-only limits in `artist_bio.py`, `album_page_sources.py`, `artist_photo_sources.py`, `deezer_artist_bio.py`, and `apple_artist_bio.py` using a configurable language priority (defaulting to `en`, `fr`, `ar` to match CritiqueBrainz). Match editions by release ID where known, then label/catalog number, format, and tracklist as corroboration; treat a release group as broader than an edition. Store source links and `language` per field, distinguish release dates from recording dates, and expose selected original names, credits, dates, and source links through existing artist and album views. Support **owner-authored local overrides** (artist bio, album liner notes, origin/region, styles) in server SQLite for rare cassettes or local pressings absent from all online databases—taking read-time priority while surviving refreshes and never mutating audio files.
-- **E3 · Add the strongest external source.** Choose the first new metadata provider from the 30–50 release sample's measured gains—most likely a cached Discogs metadata module (reusing `discogs_token` and `provider_gate.py` pacing for profiles, liner notes, labels, styles, and credits) or `data.bnf.fr` / Audiomack if the probe favors them. Populate through cached, paced background lookups with batching where available, start with links for archives and liner notes, and keep API failures from interrupting existing artist and album reads.
-- **E4 · Optional grounded translation (deferred / owner-gated).** If the owner prefers reading all bios and liner notes in one language, allow an optional user-configured translation step (e.g., LibreTranslate or a BYO endpoint) that translates fetched `fr`/`ar` text once and caches it in `persistent_metadata` with original-source and original-language attribution. Never synthesize or invent prose when upstream sources are empty.
+| Provider | Use |
+| --- | --- |
+| Apple Music | Storefront + `l=` locale (e.g. `eg`, `ma`, `fr` with `ar`/`fr`) for localized names and bios; extends the current US-only resolver. |
+| Deezer | Keep as baseline; good coverage for North African and French catalog. |
+| Bandcamp (label pages) | Liner notes and credits for reissue labels. Link only, no scraping at scale. |
+| BnF / Gallica | French issues and digitized period material; linked evidence. |
+
+**Tier 3 — curated context links (no ingestion)**
+
+- **Arab:** AMAR, MaqamWorld, Arab Music Archive and Research collections on Internet Archive.
+- **African:** ILAM, Music In Africa, British Library World and Traditional Music, Internet Archive 78rpm collections.
+- **Reissue labels:** Buda Musique (Éthiopiques), Habibi Funk, Analog Africa, Sahel Sounds, Ostinato, Sublime Frequencies, Strut, Awesome Tapes From Africa, Smithsonian Folkways.
+
+**Not recommended:** Spotify (restricted metadata API and terms), AllMusic and RateYourMusic (no public API), Anghami and Boomplay (no public metadata API; revisit if one appears), Genius (lyrics licensing).
+
+## Probe (tightened)
+
+1. **Baseline:** inventory artists via `/api/library/artists`, then run owned search for each variant. Record IDs, MBIDs, and p50/p95 latency.
+2. **Label a gold set:** about 40 artists and 50 releases with expected QID/MBID, release ID, and recording IDs. Include an ensemble credit, a near-name control (for example another Kalthoum), and a live/studio pair.
+3. **Score each source:** precision and recall for artist, edition, and recording identity, plus new verified fields. Count timeouts separately.
+4. **Acceptance:** recall at 1 ≥ 0.95 for confirmed full-name variants; **zero** false joins on controls; distinct performances keep their IDs; warm owned-search p95 within 10% of baseline; search unchanged with providers offline.
+
+## Slices
+
+- **E1 · Normalization + alias index.** Versioned key v1, alias table `(artist_id, text, script, lang, source, credited_release_id?)`, owned-index integration, fixtures for Arabic marks, French accents, Amharic, ensembles, near-name controls. No provider calls.
+- **E2 · Wikidata crosswalk + credited names + one artist page.** Resolve QID from existing MBIDs, fan out to the provider IDs, import MB aliases/credits and Discogs ANVs into the scoped cache. Merge confirmed Navidrome artist entries into one Discair artist; old IDs redirect to it in server and clients. Owner-correction API wins over everything. Acquisition hook queues new artists/albums for the cache worker.
+- **E3 · Recording and edition identity.** AcoustID (`fpcalc` over the library, approved, read-only, background, paced) and ISRC for recordings; weighted edition scorer; per-field source links; release vs. recording dates.
+- **E4 · Strongest enrichment source.** Pick from measured gains (likely Discogs credits or Apple localized bios); cached, paced, failure-isolated. Tier 3 as static links per artist.
+
+## Owner decisions · 2026-12-05
+
+- `fpcalc` fingerprinting over the library: approved.
+- Local provider data: approved for owned artists and neighbors only, kept current by the worker; no whole dumps.
+- Matching method is flexible; the required outcome is one page per artist across spellings, with maximal verified metadata.
