@@ -36,6 +36,7 @@ from discovery.search.normalize import normalize_key, normalize_query
 from discovery.search.query import SEARCH_TYPES
 from intelligence.knowledge.artist_years import read_life_span
 from intelligence.knowledge.influences import read_artist_influences
+from intelligence.store.artist_aliases import load_owned_aliases
 from settings.service import navidrome_generation
 
 router = APIRouter()
@@ -180,6 +181,9 @@ def owned_index_for(librarian) -> OwnedIndex:
                     lambda prefix: discovery_store.read_prefix(librarian.DISCOVERY_DB, prefix),
                     generation,
                 ),
+                load_aliases=lambda generation, names, keys: load_owned_aliases(
+                    librarian.DATA_DIR / STORE_FILE, generation, names, keys,
+                ),
                 after_build=after_build,
             )
         return _owned_index
@@ -272,6 +276,7 @@ def search(
         for name, payload in search_events(
             view,
             query=query,
+            raw_query=raw_query,
             types=requested_types,
             limit=max_per_type,
             elapsed_ms=lambda: _elapsed_ms(started),

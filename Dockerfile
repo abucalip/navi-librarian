@@ -12,9 +12,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
-# ffmpeg is used read-only by the optional Library Health audio checks (intelligence/health/audio.py).
+# ffmpeg serves optional Library Health checks; ICU builds offline artist lookup keys.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg \
+    && apt-get install -y --no-install-recommends ffmpeg icu-devtools \
     && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 1000 librarian \

@@ -383,6 +383,23 @@ _V10 = (
     "ALTER TABLE radio_mix_previews ADD COLUMN auto_export INTEGER NOT NULL DEFAULT 0",
 )
 
+_V11 = (
+    """CREATE TABLE artist_alias (
+        generation INTEGER NOT NULL,
+        artist_id TEXT NOT NULL,
+        text TEXT NOT NULL,
+        norm_key TEXT NOT NULL,
+        skeleton_key TEXT NOT NULL,
+        norm_version INTEGER NOT NULL,
+        script TEXT NOT NULL,
+        latin_key TEXT NOT NULL,
+        lang TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL,
+        credited_release_id TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (generation, artist_id, text, source, lang, credited_release_id)
+    ) WITHOUT ROWID""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -394,6 +411,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(8, "Navidrome playlist creation intents", _V8),
     Migration(9, "Explicit radio mix previews and saves", _V9),
     Migration(10, "Saved radio mixes with deferred Navidrome export", _V10),
+    Migration(11, "Owned artist aliases", _V11),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

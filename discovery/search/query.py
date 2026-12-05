@@ -127,30 +127,54 @@ def _genre_result(entry: dict[str, Any]) -> dict[str, Any]:
 _SHAPERS = {"genre": _genre_result, "artist": _artist_result, "album": _album_result, "song": _song_result}
 
 
+def _rank_artists(data: OwnedData, query: str, text: str) -> list[tuple[int, str, str, dict]]:
+    lookup = data.artist_lookup
+    exact, aliases, skeletons = lookup.match(text) if lookup else ((), (), ())
+    matches = {}
+    for entry in data.artists:
+        tier = _tier(entry["key"], query)
+        if tier is not None:
+            matches[entry["id"]] = (1 if tier == 0 else tier + 2, entry)
+
+    for rank, ids in ((0, exact), (2, aliases)):
+        for artist_id in ids:
+            if artist_id not in matches or rank < matches[artist_id][0]:
+                matches[artist_id] = (rank, data.artists_by_id[artist_id])
+    if not matches:
+        for artist_id in skeletons:
+            matches[artist_id] = (5, data.artists_by_id[artist_id])
+
+    return [(tier, entry["name"].casefold(), ident, entry) for ident, (tier, entry) in matches.items()]
+
+
 def search_owned(
     data: OwnedData,
     query: str,
     types: Iterable[str],
     limit: int = DEFAULT_LIMIT,
+    *,
+    raw_query: str | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Return up to ``limit`` owned results per requested type, best match first."""
     types = list(types)
     pools = {
-        "artist": (data.artists, "key"),
         "album": (data.albums, "name_key"),
         "song": (data.songs, "name_key"),
         "genre": (owned_genres(data) if "genre" in types else (), "name_key"),
     }
     results: dict[str, list[dict[str, Any]]] = {}
     for kind in types:
-        if kind not in pools:
+        if kind == "artist":
+            ranked = _rank_artists(data, query, raw_query if raw_query is not None else query)
+        elif kind in pools:
+            entries, field = pools[kind]
+            ranked = []
+            for entry in entries:
+                tier = _tier(entry[field], query)
+                if tier is not None:
+                    ranked.append((tier, entry["name"].casefold(), entry["id"], entry))
+        else:
             continue
-        entries, field = pools[kind]
-        ranked = []
-        for entry in entries:
-            tier = _tier(entry[field], query)
-            if tier is not None:
-                ranked.append((tier, entry["name"].casefold(), entry["id"], entry))
         ranked.sort(key=lambda row: row[:3])
         results[kind] = [_SHAPERS[kind](row[3]) for row in ranked[:limit]]
     return results

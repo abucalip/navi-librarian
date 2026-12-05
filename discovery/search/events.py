@@ -78,6 +78,7 @@ def search_events(
     elapsed_ms: Callable[[], int],
     external: Any | None = None,
     started: float | None = None,
+    raw_query: str | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """Yield ``(event, payload)`` pairs for one search, in contract order.
 
@@ -94,7 +95,7 @@ def search_events(
     try:
         if owned_type_available(view):
             owned_requested = [t for t in ordered if t in OWNED_TYPES or t == "genre"]
-            found = search_owned(view.data, query, owned_requested, limit)
+            found = search_owned(view.data, query, owned_requested, limit, raw_query=raw_query)
             for kind in owned_requested:
                 for result in found.get(kind, []):
                     yield "result", result
