@@ -1,6 +1,7 @@
 """Grab the radio routes. HTTP adapter only: relay, logging and matching live in integrations/radio."""
 from __future__ import annotations
 
+import asyncio
 import threading
 
 import httpx
@@ -362,27 +363,40 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
     tracker = ListenTracker(store, station["station_id"], station["name"],
                             holder=radio_now.NOW, has_metadata=bool(metaint),
                             on_logged=lambda play_id: _scrobble_in_background(store, play_id))
-    feed_spec = _resolve_feed_spec(
-        store,
-        station["station_id"],
-        station["original_url"],
-        homepage_url=station.get("homepage_url"),
-        station_name=station.get("name"),
-    )
+    station_id = station["station_id"]
+    feed_spec: metadata_feed.FeedSpec | None = None
+    feed_spec_resolved = False
+    poll_task: asyncio.Task | None = None
+
+    def _poll_once() -> None:
+        nonlocal feed_spec, feed_spec_resolved
+        if not feed_spec_resolved:
+            feed_spec = _resolve_feed_spec(
+                store,
+                station_id,
+                station["original_url"],
+                homepage_url=station.get("homepage_url"),
+                station_name=station.get("name"),
+            )
+            feed_spec_resolved = True
+        if feed_spec is not None:
+            FEED_POLLER.poll_if_due(station_id, feed_spec)
 
     async def poll_external():
-        if feed_spec is None:
-            return None
-        FEED_POLLER.touch(station["station_id"])
-        if not FEED_POLLER.is_due(station["station_id"], feed_spec):
-            return FEED_POLLER.cached(station["station_id"])
-        return await run_in_threadpool(FEED_POLLER.poll_if_due, station["station_id"], feed_spec)
+        nonlocal poll_task
+        FEED_POLLER.touch(station_id)
+        needs_poll = (not feed_spec_resolved) or (
+            feed_spec is not None and FEED_POLLER.is_due(station_id, feed_spec)
+        )
+        if needs_poll and (poll_task is None or poll_task.done()):
+            poll_task = asyncio.create_task(run_in_threadpool(_poll_once))
+        return FEED_POLLER.cached(station_id)
 
     async def body():
         try:
             async for chunk in relay.relay_body(
                 upstream, metaint, wants_metadata, tracker,
-                external_poll=poll_external if feed_spec is not None else None,
+                external_poll=poll_external,
             ):
                 yield chunk
         finally:
