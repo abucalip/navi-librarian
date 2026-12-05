@@ -12,6 +12,7 @@ from app import worker_schedule
 from discovery.library_resync import SETTLE_SECONDS
 from app.services.similar_precompute import snapshot_lists
 from discovery import store as discovery_store
+from discovery.context_links import eligible_context_providers
 from discovery.identity import load_identities
 from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import (
@@ -19,6 +20,7 @@ from discovery.search.artist_identity import (
 )
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
 from integrations.artist_crosswalk import LANGUAGES, ArtistCrosswalk, wikidata_artist
+from integrations.context_links import CONTEXT_LINK_PROVIDERS, ContextLinkResolver, candidate_slugs
 from intelligence.store import open_writer
 from intelligence.store.artist_crosswalk import (
     CachePart, finish_refresh, pending_refresh, read_anchors, read_decisions, read_parts, write_part, write_portrait,
@@ -96,6 +98,7 @@ def _scope(artists, albums, parts):
             "portrait",
             *(f"bio:{lang}" for lang in LANGUAGES),
             *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
+            *(f"context_link:{provider}" for provider in CONTEXT_LINK_PROVIDERS),
         }
     return editions, keep
 
@@ -156,7 +159,7 @@ def _match_qids(run, client, candidates):
     return qids
 
 
-def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None):
+def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None):
     ident = artist["id"]
     parts = run.parts[ident]
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
@@ -185,6 +188,23 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
             if part_data(parts, f"bio:{lang}", qid).get("bio"):
                 continue
             run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
+    if context_resolver is not None:
+        slugs = candidate_slugs(artist["name"], evidence["spellings"])
+        if slugs:
+            slug_basis = "|".join(slugs)
+            providers = eligible_context_providers(
+                artist_name=artist["name"],
+                genre=artist.get("genre"),
+                spellings=evidence["spellings"],
+                biographies=evidence["biographies"],
+            )
+            for provider in providers:
+                run.fetch(
+                    ident,
+                    f"context_link:{provider}",
+                    slug_basis,
+                    lambda provider=provider, slugs=slugs: context_resolver.resolve(provider, slugs),
+                )
 
 
 def _refresh_portrait(run, client, ident, portrait):
@@ -239,12 +259,17 @@ def _refresh_batch(librarian, run, args):
         bounded = _BoundedClient(run, http)
         client = ArtistCrosswalk(bounded, token)
         apple_client = AppleStorefrontClient(bounded)
+        context_resolver = ContextLinkResolver(bounded)
         try:
             candidates = [_prepare(run, client, librarian, *item) for item in args]
             qids = _match_qids(run, client, candidates)
             for item in args:
                 ident = item[0]["id"]
-                _enrich(run, client, *item, qids[ident], apple_client=apple_client)
+                _enrich(
+                    run, client, *item, qids[ident],
+                    apple_client=apple_client,
+                    context_resolver=context_resolver,
+                )
                 run.attended(ident)
         except _BatchEnded:
             # Completed requests have already been committed. The unfinished artist resumes next time.
@@ -258,6 +283,10 @@ class _BoundedClient:
     def get(self, *args, **kwargs):
         self.run.take_request()
         return self.client.get(*args, **kwargs)
+
+    def head(self, *args, **kwargs):
+        self.run.take_request()
+        return self.client.head(*args, **kwargs)
 
     def stream(self, *args, **kwargs):
         self.run.take_request()
