@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 import httpx
 
 from integrations.radio import feed_discovery
-from integrations.radio.icy import split_artist_title
+from integrations.radio.icy import normalize_metadata_text, split_artist_title
 from integrations.radio.safe_fetch import (
     FetchFailed,
     MAX_REDIRECTS,
@@ -98,6 +98,13 @@ class LiveTrack:
     cover_url: str | None = None
     next_refresh_seconds: float | None = None
     source: str = "auto"
+
+    def __post_init__(self) -> None:
+        if self.artist is not None:
+            object.__setattr__(self, "artist", normalize_metadata_text(self.artist))
+        object.__setattr__(self, "title", normalize_metadata_text(self.title) or self.title)
+        if self.album is not None:
+            object.__setattr__(self, "album", normalize_metadata_text(self.album))
 
     @property
     def raw_title(self) -> str:
@@ -313,7 +320,7 @@ def _radio_france_cover_url(now: dict) -> str | None:
     if direct:
         return direct
     if re.fullmatch(r"[0-9a-fA-F-]{8,64}", cover):
-        return f"https://www.radiofrance.fr/s3/cruiser-production/{cover}"
+        return f"https://www.radiofrance.fr/pikapi/images/{cover}/400x400"
     return None
 
 
@@ -566,6 +573,7 @@ def parse_generic_json(
     channel_hints: tuple[str, ...] = (),
     source: str = "custom",
     wall_clock: Callable[[], float] = time.time,
+    base_url: str | None = None,
 ) -> LiveTrack | None:
     """Parse an arbitrary JSON now-playing payload (Icecast/SHOUTcast, AzuraCast, custom APIs)."""
     ice = parse_icecast_shoutcast(data, mount=channel if (channel or "").startswith("/") else None, source=source)
@@ -576,6 +584,7 @@ def parse_generic_json(
         channel=channel,
         channel_hints=channel_hints,
         wall_clock=wall_clock,
+        base_url=base_url,
     )
     return _live_track_from_dict(entry, source=source)
 
@@ -608,10 +617,14 @@ def parse_feed_payload(
             channel_hints=spec.channel_hints,
             source=spec.source,
             wall_clock=wall_clock,
+            base_url=spec.url,
         )
     if spec.kind == "html_jsonld":
         html_text = data.decode("utf-8", errors="replace")
-        return _live_track_from_dict(feed_discovery.parse_html_jsonld(html_text), source=spec.source)
+        return _live_track_from_dict(
+            feed_discovery.parse_html_jsonld(html_text, base_url=spec.url),
+            source=spec.source,
+        )
     raise ValueError(f"unsupported feed kind: {spec.kind}")
 
 
@@ -870,6 +883,7 @@ class MetadataFeedPoller:
                     channel_hints=spec.channel_hints,
                     source=spec.source,
                     wall_clock=self.wall_clock,
+                    base_url=result.final_url,
                 )
             except (ValueError, UnicodeDecodeError):
                 track = None
