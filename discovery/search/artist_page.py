@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from discovery.search.events import (
@@ -13,6 +13,7 @@ from discovery.search.events import (
     owned_type_available,
     source_capabilities,
 )
+from discovery.search.artist_identity import compound_credit, page_identity
 from discovery.search.artist_sections import ArtistNetwork, iter_network_sections, network_sections
 from discovery.search.artist_facts import ActiveYearsReader, InfluencesReader, active_years
 from discovery.search.index import IndexView
@@ -90,6 +91,7 @@ def artist_page(
     defer_network: bool = False,
     life_span: ActiveYearsReader | None = None,
     influences: InfluencesReader | None = None,
+    language: str = "en",
 ) -> ArtistPage:
     """Build every section for one artist key, or report why the key cannot be served.
 
@@ -118,6 +120,14 @@ def artist_page(
     if status != "ok":
         return ArtistPage(status, capabilities, candidates=candidates)
     albums = owned_albums(view.data, artist["id"])
+    identity = page_identity(view.data.artist_identities, artist["id"], view.data.original_artists)
+    if identity:
+        identity["canonical_key"] = artist["key"]
+    if identity and not artist.get("mbid") and compound_credit(artist["name"]):
+        network = None
+        capabilities = artist_capabilities(view)
+    biographies = identity.get("biographies", {})
+    bio = biographies.get(language) or biographies.get("en") or next(iter(biographies.values()), None)
 
     sections = {
         "artist": {
@@ -135,6 +145,7 @@ def artist_page(
                 # Index theme data list: summed song plays and the stored active years (null when unknown).
                 "play_count": artist.get("plays", 0),
                 "active_years": _years(life_span, artist.get("mbid")),
+                **identity,
             },
         },
         "owned_albums": {
@@ -148,6 +159,13 @@ def artist_page(
     if influences is not None:
         sections["influences"] = _influences_section(influences, artist.get("mbid"))
     page = ArtistPage("ok", capabilities, sections)
+    if bio:
+        capabilities["sections"]["bio"] = availability(True)
+        if network is None:
+            sections["bio"] = {"section": "bio", "available": True, "complete": True, "reason": None,
+                               "bio": {"text": bio["bio"], "source": "wikidata"}}
+        else:
+            network = replace(network, bio=lambda _: {**bio, "source": "wikidata"})
     if network is not None:
         network_part = sections_for(
             network, artist["name"], artist["id"], view.data, known_mbid=artist.get("mbid"),

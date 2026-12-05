@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import threading
 import time
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel
 
 from app.api.dependencies import get_librarian
@@ -33,10 +34,11 @@ from discovery.search.genre_page import (
 )
 from discovery.search.network import artist_network, external_search, genre_network
 from discovery.search.normalize import normalize_key, normalize_query
-from discovery.search.query import SEARCH_TYPES
+from discovery.search.query import SEARCH_TYPES, find_artist
 from intelligence.knowledge.artist_years import read_life_span
 from intelligence.knowledge.influences import read_artist_influences
 from intelligence.store.artist_aliases import load_owned_aliases
+from intelligence.store.artist_crosswalk import load_crosswalk
 from settings.service import navidrome_generation
 
 router = APIRouter()
@@ -136,7 +138,7 @@ def correct_identity(kind: str, item_id: str, body: IdentityCorrection, libraria
             status_code=409,
             content={"code": "index_not_ready", "message": "The library index is not ready. Try again shortly."},
         )
-    items = view.data.artists if kind == "artist" else view.data.albums
+    items = (tuple(view.data.original_artists.values()) or view.data.artists) if kind == "artist" else view.data.albums
     if not any(item["id"] == item_id for item in items):
         raise HTTPException(status_code=404, detail="No library item has this ID.")
     discovery_store.write_many(librarian.DISCOVERY_DB, {
@@ -184,6 +186,7 @@ def owned_index_for(librarian) -> OwnedIndex:
                 load_aliases=lambda generation, names, keys: load_owned_aliases(
                     librarian.DATA_DIR / STORE_FILE, generation, names, keys,
                 ),
+                load_crosswalk=lambda generation: load_crosswalk(librarian.DATA_DIR / STORE_FILE, generation),
                 after_build=after_build,
             )
         return _owned_index
@@ -354,6 +357,9 @@ def artist(
     id: str | None = None,
     mbid: str | None = None,
     name: str | None = None,
+    lang: str | None = None,
+    offline: bool = False,
+    redirect: bool = False,
     librarian=Depends(get_librarian),
 ):
     """Artist page. ``mbid`` is accepted for provider lookups; it never selects the owned artist.
@@ -363,14 +369,24 @@ def artist(
     started = time.monotonic()
     try:
         view = owned_view(librarian)
+        normalized = normalize_key(key)
+        requested_language = lang or request.headers.get("accept-language", "en").split(",", 1)[0].split(";", 1)[0]
+        language = requested_language.split("-", 1)[0].lower()
+        if redirect and view.data is not None:
+            status, canonical, _ = find_artist(view.data, normalized, id)
+            if status == "ok" and (canonical["key"] != normalized or id not in (None, canonical["id"])):
+                query = urlencode({"id": canonical["id"], "lang": language, "offline": str(offline).lower()})
+                location = f"/api/artists/{quote(canonical['key'], safe='')}?{query}"
+                return RedirectResponse(location, status_code=301, headers={"Cache-Control": "no-store"})
         page = artist_page(
             view,
-            normalize_key(key),
+            normalized,
             id,
-            network=artist_network_for(librarian),
+            network=None if offline else artist_network_for(librarian),
             name=(name or "").strip()[:200] or None,
             mbid=mbid,
             defer_network=_wants_stream(request),
+            language=language,
             life_span=lambda m: read_life_span(librarian.DATA_DIR / STORE_FILE, m),
             influences=lambda m: read_artist_influences(librarian.DATA_DIR / STORE_FILE, m),
         )

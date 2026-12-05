@@ -400,6 +400,37 @@ _V11 = (
     ) WITHOUT ROWID""",
 )
 
+_V12 = (
+    """CREATE TABLE artist_crosswalk_cache (
+        generation INTEGER NOT NULL,
+        artist_id TEXT NOT NULL,
+        part TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        refreshed_at REAL NOT NULL,
+        retry_at REAL NOT NULL,
+        PRIMARY KEY (generation, artist_id, part)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE artist_crosswalk_portrait (
+        generation INTEGER NOT NULL,
+        artist_id TEXT NOT NULL,
+        source_url TEXT NOT NULL,
+        media_type TEXT NOT NULL,
+        image BLOB NOT NULL,
+        PRIMARY KEY (generation, artist_id)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE artist_identity_link (
+        generation INTEGER NOT NULL,
+        navidrome_id TEXT NOT NULL,
+        canonical_id TEXT NOT NULL,
+        PRIMARY KEY (generation, navidrome_id)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE artist_crosswalk_import (
+        generation INTEGER PRIMARY KEY,
+        requested_at REAL NOT NULL
+    )""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -412,6 +443,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(9, "Explicit radio mix previews and saves", _V9),
     Migration(10, "Saved radio mixes with deferred Navidrome export", _V10),
     Migration(11, "Owned artist aliases", _V11),
+    Migration(12, "Scoped artist crosswalk", _V12),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

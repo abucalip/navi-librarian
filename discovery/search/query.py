@@ -205,10 +205,18 @@ def library_page(
     offset: int,
     limit: int,
     order: str | None = None,
+    raw_query: str | None = None,
 ) -> tuple[list[dict[str, Any]], int | None, int]:
     """Return one page of artists, the next offset (or None), and the filtered total."""
     order = order or ARTIST_SORTS[sort]
-    matching = [a for a in data.artists if not query or query in a["key"]]
+    if query:
+        exact, aliases, skeleton = data.artist_lookup.match(raw_query or query) if data.artist_lookup else ((), (), ())
+        variants = {data.artist_identities.canonical.get(a["id"], a["id"])
+                    for a in data.original_artists.values() if query in a["key"]}
+        matched = set(exact) | set(aliases) | variants
+        matching = [a for a in data.artists if query in a["key"] or a["id"] in (matched or skeleton)]
+    else:
+        matching = list(data.artists)
     matching = _sorted(matching, "key" if sort == "name" else sort, order, ("key", "id"))
     total = len(matching)
     page = matching[offset:offset + limit]
@@ -301,9 +309,15 @@ def find_artist(
     ``status`` is ``ok``, ``unknown`` or ``ambiguous``. The optional Navidrome ID
     selects one artist exactly when two artists share a key (contract section 3.3).
     """
-    matches = [a for a in data.artists if a["key"] == key]
-    if artist_id:
-        matches = [a for a in matches if a["id"] == artist_id]
+    links = data.artist_identities.canonical
+    originals = data.original_artists
+    if artist_id and artist_id in originals:
+        canonical = data.artists_by_id[links.get(artist_id, artist_id)]
+        if key in (originals[artist_id]["key"], canonical["key"]):
+            return "ok", canonical, []
+    matching_ids = {links.get(a["id"], a["id"]) for a in originals.values() if a["key"] == key}
+    matches = [a for a in data.artists if (not artist_id or a["id"] == artist_id)
+               and (a["key"] == key or (artist_id is None and a["id"] in matching_ids))]
     if not matches:
         return "unknown", None, []
     if len(matches) > 1:
@@ -317,8 +331,10 @@ def find_artist(
 
 def owned_albums(data: OwnedData, artist_id: str) -> list[dict[str, Any]]:
     """Albums of one artist, year ascending with unknown years last, then by name."""
+    members = data.artist_identities.groups.get(artist_id, (artist_id,))
+    by_id = {album["id"]: album for member in members for album in data.by_artist_id.get(member, ())}
     albums = sorted(
-        data.by_artist_id.get(artist_id, ()),
+        by_id.values(),
         key=lambda a: (a["year"] is None, a["year"] or 0, a["name"].casefold(), a["id"]),
     )
     return [

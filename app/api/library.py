@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from datetime import datetime, timezone
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 
 from app.api.dependencies import get_librarian
-from app.api.search import owned_view
+from pydantic import BaseModel, Field
+
+from app.api.insights import STORE_FILE
+from app.api.search import owned_index_for, owned_view
 from discovery.search.album_filters import ALBUM_FILTERS
 from discovery.search.normalize import normalize_query
 from discovery.search.query import (
@@ -20,6 +25,9 @@ from discovery.search.query import (
     library_albums_page,
     library_page,
 )
+
+from intelligence.store import open_writer
+from intelligence.store.artist_crosswalk import change_anchor, change_decision, read_portrait, request_refresh
 
 router = APIRouter()
 
@@ -49,6 +57,7 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
     if filter and filter not in filters:
         raise HTTPException(status_code=400, detail="filter must be one of: " + ", ".join(filters) + ".")
     extra = {"filter": filter} if filter else {}
+    page_options = {"raw_query": q} if page_fn is library_page else extra
     page_size = _parse_limit(limit)
     query = normalize_query(q or "")
     # The effective direction goes into the cursor, so a page request cannot change it midway.
@@ -73,7 +82,7 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
             raise HTTPException(status_code=400, detail="cursor is not valid for this request.")
 
     items, next_offset, total = page_fn(
-        view.data, query=query, sort=sort, offset=offset, limit=page_size, order=effective, **extra,
+        view.data, query=query, sort=sort, offset=offset, limit=page_size, order=effective, **page_options,
     )
     return {
         "items": items,
@@ -114,3 +123,70 @@ def library_albums(
         ALBUM_SORTS, library_albums_page, q, sort, order, cursor, limit, librarian,
         filters=ALBUM_FILTERS, filter=filter,
     )
+
+
+class ArtistIdentityDecision(BaseModel):
+    action: Literal["same", "different", "automatic"]
+    canonical_id: str | None = None
+
+
+class ArtistDiscogsAnchor(BaseModel):
+    discogs_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,19}$")
+
+
+def _artist_generation(librarian, *ids):
+    view = owned_view(librarian)
+    if view.data is None:
+        raise HTTPException(409, "The library index is not ready.")
+    artists = view.data.original_artists or view.data.artists_by_id
+    if any(ident not in artists for ident in ids):
+        raise HTTPException(404, "Unknown owned artist ID.")
+    return view.data.generation
+
+
+@router.put("/api/library/artists/{artist_id}/identity/{other_id}")
+def set_artist_identity(
+    artist_id: str, other_id: str, body: ArtistIdentityDecision, librarian=Depends(get_librarian),
+):
+    """Confirm same artist, split and block a pair, or clear its decision."""
+    if artist_id == other_id:
+        raise HTTPException(400, "Provide two distinct artist IDs.")
+    preferred = body.canonical_id
+    if body.action == "same":
+        preferred = preferred or artist_id
+        if preferred not in (artist_id, other_id):
+            raise HTTPException(400, "canonical_id must identify one of the two artists.")
+    elif preferred is not None:
+        raise HTTPException(400, "canonical_id is only allowed for a same-artist decision.")
+    generation = _artist_generation(librarian, artist_id, other_id)
+    with closing(open_writer(librarian.DATA_DIR / STORE_FILE)) as db:
+        action = None if body.action == "automatic" else body.action
+        change_decision(db, generation, artist_id, other_id, action, preferred)
+    owned_index_for(librarian).refresh(generation)
+    return {"artist_id": artist_id, "other_id": other_id, "action": body.action, "canonical_id": preferred}
+
+
+@router.put("/api/library/artists/{artist_id}/discogs-anchor")
+def set_artist_discogs_anchor(artist_id: str, body: ArtistDiscogsAnchor, librarian=Depends(get_librarian)):
+    """Set or clear the owner's verified Discogs artist ID."""
+    generation = _artist_generation(librarian, artist_id)
+    path = librarian.DATA_DIR / STORE_FILE
+    with closing(open_writer(path)) as db:
+        change_anchor(db, generation, artist_id, body.discogs_id)
+    request_refresh(path, generation)
+    owned_index_for(librarian).refresh(generation)
+    return {"artist_id": artist_id, "discogs_id": body.discogs_id}
+
+
+@router.get("/api/library/artists/{artist_id}/portrait")
+def artist_portrait(artist_id: str, librarian=Depends(get_librarian)):
+    """Serve the attributed Commons derivative from the scoped cache."""
+    view = owned_view(librarian)
+    item = view.data.artist_identities.evidence.get(artist_id) if view.data else None
+    portrait = item.get("portrait") if item else None
+    if not portrait:
+        raise HTTPException(404, "No cached artist portrait.")
+    result = read_portrait(librarian.DATA_DIR / STORE_FILE, view.data.generation, artist_id, portrait["source_url"])
+    if result is None:
+        raise HTTPException(404, "No cached artist portrait.")
+    return Response(result["image"], media_type=result["media_type"], headers={"Cache-Control": "private, max-age=300"})

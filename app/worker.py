@@ -27,8 +27,8 @@ import time
 import metadata_cache
 from app.api.insights import STORE_FILE
 from app.api.dependencies import get_librarian
-from app import worker_schedule
-from app.services import (discovery_schedule, insights_refresh, library_enrich, owned_prefetch, prefetch_state,
+from app import library_resync, worker_schedule
+from app.services import (artist_crosswalk_refresh, discovery_schedule, insights_refresh, library_enrich, owned_prefetch, prefetch_state,
                           runtime_metrics, similar_precompute, worker_heartbeat)
 from discovery import refresh_guard
 from intelligence.insights.provider_runtime import JOB as PROVIDER_LENSES_JOB
@@ -154,13 +154,16 @@ def main(librarian=None, stop=None) -> int:
                 signal.signal(sig, lambda *_: stop.set())
         runtime_metrics.install()
         ensure_store(librarian.DATA_DIR / STORE_FILE)
+        library_resync.install_crosswalk_hook(get_librarian)
         _maintain(librarian.DATA_DIR, recover=True)   # before any thread starts, so no run is live
         refresh_guard.set_process("worker")
         refresh_guard.recover_process(librarian.DATA_DIR / STORE_FILE, "worker")
         schedule_thread = worker_schedule.start(schedule_entries(librarian, stop),
                                                 librarian.DATA_DIR / STORE_FILE, stop)
         # The list refreshes get their own thread, so the hours-long precompute cannot delay them (W3).
-        discovery_thread = worker_schedule.start(discovery_schedule.entries(librarian),
+        discovery_entries = (*discovery_schedule.entries(librarian),
+                             artist_crosswalk_refresh.entry(librarian, librarian.DATA_DIR / STORE_FILE, stop))
+        discovery_thread = worker_schedule.start(discovery_entries,
                                                  librarian.DATA_DIR / STORE_FILE, stop,
                                                  name=discovery_schedule.THREAD_NAME)
         # Auto fill runs on its own thread too: switching it off must not end the worker or the other jobs.

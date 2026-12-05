@@ -168,7 +168,7 @@ class ResolveIdentitiesTests(unittest.TestCase):
             f"{identity_prefix(1)}album:al1": {"release_group_mbid": None, "source": "unresolved"},
         }
         loaded = load_identities(lambda prefix: {k: v for k, v in stored.items() if k.startswith(prefix)}, 1)
-        self.assertEqual(loaded, {"artist:ar1": {"mbid": "mb-ash"}, "album:al1": {"release_group_mbid": None}})
+        self.assertEqual(loaded, {"artist:ar1": {"mbid": "mb-ash", "source": "navidrome"}, "album:al1": {"release_group_mbid": None}})
 
 
 class IdentityJobTests(unittest.TestCase):

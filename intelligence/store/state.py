@@ -90,6 +90,24 @@ STATE_MIGRATIONS: tuple[tuple[int, str, tuple[str, ...]], ...] = (
         )
         """,
     )),
+    (5, "artist identity decisions", (
+        """CREATE TABLE state.artist_identity_decision (
+            generation INTEGER NOT NULL,
+            artist_a TEXT NOT NULL,
+            artist_b TEXT NOT NULL,
+            action TEXT NOT NULL CHECK (action IN ('same', 'different')),
+            preferred_id TEXT CHECK (preferred_id IN (artist_a, artist_b)),
+            CHECK (artist_a < artist_b),
+            CHECK ((action = 'same') = (preferred_id IS NOT NULL)),
+            PRIMARY KEY (generation, artist_a, artist_b)
+        ) WITHOUT ROWID""",
+        """CREATE TABLE state.artist_discogs_anchor (
+            generation INTEGER NOT NULL,
+            artist_id TEXT NOT NULL,
+            discogs_id TEXT NOT NULL,
+            PRIMARY KEY (generation, artist_id)
+        ) WITHOUT ROWID""",
+    )),
 )
 STATE_LATEST = STATE_MIGRATIONS[-1][0]
 
@@ -132,6 +150,9 @@ def _apply_pending(db: sqlite3.Connection, version: int) -> None:
                 continue
             db.execute("BEGIN IMMEDIATE")
             try:
+                if int(db.execute("PRAGMA state.user_version").fetchone()[0]) >= number:
+                    db.execute("COMMIT")
+                    continue
                 for statement in statements:
                     db.execute(statement)
                 db.execute(f"PRAGMA state.user_version = {int(number)}")

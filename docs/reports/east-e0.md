@@ -21,6 +21,8 @@ Replay a checkpointed discovery snapshot, or use the authenticated live Libraria
 .venv/bin/python scripts/east_probe.py --navidrome --providers --output east-live.json
 ```
 
+For E2, add `--artist-cache PATH_TO_KNOWLEDGE_SNAPSHOT` and keep the matching state file beside it.
+
 Live mode reads `LIBRARIAN_URL` and an existing `LIBRARIAN_SESSION` cookie value from the environment. `--navidrome` reads `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASSWORD` for recording tags. Use a warm index for comparable numbers. Full reports include private library IDs. Use `--summary` when sharing.
 
 `--providers` measures the current MusicBrainz and configured Discogs artist search once per distinct primary query with an in-memory cache. Discogs uses `DISCOGS_TOKEN` when set. Coverage counts responses with candidates. `--provider-streams` accepts a JSON mapping of query to captured SSE text. `--provider-cache` counts historical successes from a checkpointed discovery database. Provider observation stays outside owned-search timing.

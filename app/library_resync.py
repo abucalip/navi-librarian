@@ -22,4 +22,18 @@ def install(get_librarian) -> library_resync.LibraryResync:
         resync=lambda: resync_library(get_librarian()),
     )
     import_hooks.register(resync.on_imported)
+    install_crosswalk_hook(get_librarian)
     return resync
+
+
+def install_crosswalk_hook(get_librarian):
+    """Schedule evidence refresh after an acquisition completes in this process."""
+    def queue_crosswalk(_artist, _album):
+        from app.api.insights import STORE_FILE
+        from intelligence.store.artist_crosswalk import request_refresh
+
+        librarian = get_librarian()
+        generation = navidrome_generation(librarian._discovery_settings_read)
+        request_refresh(librarian.DATA_DIR / STORE_FILE, generation)
+
+    import_hooks.register(queue_crosswalk)
