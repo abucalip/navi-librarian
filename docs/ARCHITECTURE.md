@@ -57,4 +57,5 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Tests | `tests/` (always run focused `pytest <file>`, never full suite) |
 | Store backup and sizing | `scripts/backup_stores.py`, `scripts/store_size_report.py` |
 | Performance probes | `scripts/efficiency_inventory.py`, `scripts/efficiency_baseline.py`, `scripts/gate_spacing_check.py` |
+| East owned-search baseline | `scripts/east_probe.py`, `tests/fixtures/east_gold_v1.json` | `tests/test_east_probe.py` |
 | Design sources | `docs/design/` |

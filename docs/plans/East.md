@@ -80,6 +80,8 @@ Draft v3 · 2026-12-05 · Navi Librarian server
 All new server code lives in focused modules (no additions to `navidrome_server.py`, D-016); each slice lands as its own small PR with focused `pytest` coverage and updates `docs/ARCHITECTURE.md` when adding modules.
 
 ### E0 · Read-only baseline probe & gold set
+
+See the [E0 baseline and replay instructions](../reports/east-e0.md).
 - **Scope:** Measure current owned search, artist fragmentation, and provider coverage before changing any runtime behavior.
 - **Deliverables:**
   - Read-only probe script (`scripts/east_probe.py`) querying `/api/library/artists` and owned search for spelling variants, recording IDs, MBIDs, p50/p95 latency, and per-provider timeout/coverage counts.
