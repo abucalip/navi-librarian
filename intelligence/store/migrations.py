@@ -431,6 +431,55 @@ _V12 = (
     )""",
 )
 
+_V13 = (
+    """CREATE TABLE owned_edition_identity (
+        generation INTEGER NOT NULL,
+        album_id TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        checked_at REAL NOT NULL,
+        retry_at REAL NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        PRIMARY KEY (generation, album_id)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE owned_fingerprint_match (
+        generation INTEGER NOT NULL,
+        album_id TEXT NOT NULL,
+        song_id TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        checked_at REAL NOT NULL,
+        hits TEXT NOT NULL CHECK (json_valid(hits)),
+        PRIMARY KEY (generation, album_id, song_id)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE music_work (
+        generation INTEGER NOT NULL,
+        work_mbid TEXT NOT NULL,
+        payload TEXT NOT NULL CHECK (json_valid(payload)),
+        PRIMARY KEY (generation, work_mbid)
+    ) WITHOUT ROWID""",
+    """CREATE TABLE owned_recording_identity (
+        generation INTEGER NOT NULL,
+        album_id TEXT NOT NULL,
+        song_id TEXT NOT NULL,
+        recording_mbid TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        release_mbid TEXT NOT NULL,
+        PRIMARY KEY (generation, album_id, song_id),
+        FOREIGN KEY (generation, album_id)
+            REFERENCES owned_edition_identity(generation, album_id) ON DELETE CASCADE
+    ) WITHOUT ROWID""",
+    """CREATE TABLE recording_work (
+        generation INTEGER NOT NULL,
+        album_id TEXT NOT NULL,
+        song_id TEXT NOT NULL,
+        work_mbid TEXT NOT NULL,
+        PRIMARY KEY (generation, album_id, song_id, work_mbid),
+        FOREIGN KEY (generation, album_id, song_id)
+            REFERENCES owned_recording_identity(generation, album_id, song_id) ON DELETE CASCADE,
+        FOREIGN KEY (generation, work_mbid) REFERENCES music_work(generation, work_mbid)
+    ) WITHOUT ROWID""",
+    "CREATE INDEX recording_work_by_work ON recording_work(generation, work_mbid)",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -444,6 +493,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(10, "Saved radio mixes with deferred Navidrome export", _V10),
     Migration(11, "Owned artist aliases", _V11),
     Migration(12, "Scoped artist crosswalk", _V12),
+    Migration(13, "Owned edition, recording and work identities", _V13),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

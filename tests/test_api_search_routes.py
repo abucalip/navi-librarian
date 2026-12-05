@@ -1,6 +1,9 @@
 """Route-level regressions for global search, artist pages and library browsing."""
 import json
 import threading
+import tempfile
+from contextlib import closing
+from pathlib import Path
 import unittest
 
 from fastapi import FastAPI
@@ -11,6 +14,8 @@ from app.api.dependencies import get_librarian
 from app.api.library import router as library_router
 from app.api.search import router as search_router
 from discovery.search.index import OwnedIndex
+from intelligence.store import ensure_store, open_writer
+from intelligence.store.edition_identity import album_basis, save_album
 
 
 def library_lists():
@@ -380,6 +385,13 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         super().setUp()
         from discovery.search.artist_sections import ArtistNetwork
 
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        lib = FakeLibrarian()
+        lib.DATA_DIR = Path(directory.name)
+        self.app.dependency_overrides[get_librarian] = lambda: lib
+        self.knowledge = lib.DATA_DIR / search_routes.STORE_FILE
+
         class Mb:
             def artists(self, query, *, remaining, cancelled):
                 return []
@@ -401,6 +413,18 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         self.assertEqual([(t["title"], t["owned"]) for t in body["sections"]["tracks"]["items"]],
                          [("Found", False), ("Kid A", True)])
         self.assertEqual(set(body["sections"]), {"album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
+
+    def test_album_header_exposes_cached_edition_identity(self):
+        ensure_store(self.knowledge)
+        raw = library_lists()[1][0]
+        decision = {"status": "confirmed", "fields": {
+            "edition_date": {"value": "2016", "source_url": "https://musicbrainz.org/release/example"},
+        }}
+        with closing(open_writer(self.knowledge)) as db:
+            save_album(db, (1, "al1"), album_basis(raw), (1, 2), decision, {})
+        body = self.client.get("/api/albums/radiohead/kid a").json()
+        identity = body["sections"]["album"]["album"]["edition_identity"]
+        self.assertEqual(identity, {**decision, "recordings": {}})
 
     def test_unowned_album_needs_artist_and_name(self):
         response = self.client.get("/api/albums/portishead/dummy")

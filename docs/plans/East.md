@@ -117,6 +117,8 @@ See the [E0 baseline and replay instructions](../reports/east-e0.md).
 - **Out of scope:** Tier 2 enrichment providers beyond MB/Discogs/AcoustID/CAA, audio tag writes.
 - **Exit criteria:** E0 same-work live/studio pair keeps distinct recording IDs under one work ID; long-track/split-LP `fpcalc` control does not mis-assign; audio files remain read-only; edition scorer reproduces expected `confirmed / ambiguous` decisions on the gold set.
 
+- Worker configuration: set `ACOUSTID_API_KEY` to enable fingerprint lookups. The Compose worker mounts the local music library read-only and includes `fpcalc`.
+
 ### E4 · Measured enrichment & curated context links
 - **Scope:** Add the highest-gain Tier 2 enrichment source validated by E0/E3 metrics, plus static Tier 3 archival links.
 - **Deliverables:**

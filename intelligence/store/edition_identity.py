@@ -1,0 +1,134 @@
+"""Store owned edition decisions and the work links of separately identified songs."""
+
+from contextlib import closing
+import json
+import sqlite3
+
+from intelligence.store.db import open_readonly
+
+
+def album_basis(album):
+    """Common version marker for the library snapshot and its owned-index representation."""
+    return json.dumps([album.get("release_mbid") or None, album.get("song_count"),
+                       (album.get("album", album.get("name")) or "").strip(), (album.get("artist") or "").strip()])
+
+
+def schedule(db, generation):
+    return {row["album_id"]: row for row in db.execute(
+        "SELECT album_id, basis, checked_at, retry_at FROM owned_edition_identity WHERE generation = ?",
+        (generation,),
+    )}
+
+
+def defer(db, key, basis, checked, retry):
+    with db:
+        db.execute(
+            """INSERT INTO owned_edition_identity VALUES (?, ?, ?, ?, ?, '{}')
+               ON CONFLICT (generation, album_id) DO UPDATE SET
+                 checked_at = excluded.checked_at, retry_at = excluded.retry_at,
+                 payload = CASE WHEN basis = excluded.basis THEN payload ELSE '{}' END,
+                 basis = excluded.basis""", (*key, basis, checked, retry),
+        )
+
+
+def fingerprint_cache(db, key, now):
+    return {row["song_id"]: (row["basis"], json.loads(row["hits"])) for row in db.execute(
+        """SELECT song_id, basis, hits FROM owned_fingerprint_match
+           WHERE generation = ? AND album_id = ? AND checked_at >= ?""", (*key, now - 30 * 86400),
+    )}
+
+
+def save_fingerprint(db, key, song_id, basis, checked, hits):
+    with db:
+        db.execute(
+            """INSERT INTO owned_fingerprint_match VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT (generation, album_id, song_id) DO UPDATE SET
+                 basis = excluded.basis, checked_at = excluded.checked_at, hits = excluded.hits""",
+            (*key, song_id, basis, checked, json.dumps(hits)),
+        )
+
+
+def save_album(db, key, basis, times, decision, recordings, *, preserve_sleeve=False):
+    """Publish an album's decision and work edges in one transaction."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = db.execute(
+            "SELECT payload, basis FROM owned_edition_identity WHERE generation = ? AND album_id = ?", key,
+        ).fetchone()
+        current = json.loads(previous["payload"]) if previous and previous["basis"] == basis else {}
+        same_edition = (current.get("release_mbid") == decision.get("release_mbid")
+                        and current.get("candidates") == decision.get("candidates"))
+        if recordings is None and not same_edition:
+            recordings = {}
+        if preserve_sleeve and decision.get("release_mbid") == current.get("release_mbid"):
+            sleeve = current.get("fields", {}).get("sleeve")
+            if sleeve and "sleeve" not in decision["fields"]:
+                decision = {**decision, "fields": {**decision["fields"], "sleeve": sleeve}}
+        db.execute(
+            """INSERT INTO owned_edition_identity VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT (generation, album_id) DO UPDATE SET
+                 basis = excluded.basis, checked_at = excluded.checked_at,
+                 retry_at = excluded.retry_at, payload = excluded.payload""",
+            (*key, basis, *times, json.dumps(decision)),
+        )
+        if recordings is None:
+            return
+        db.execute("DELETE FROM owned_recording_identity WHERE generation = ? AND album_id = ?", key)
+        for song_id, (recording, evidence, release, works) in recordings.items():
+            db.execute("INSERT INTO owned_recording_identity VALUES (?, ?, ?, ?, ?, ?)",
+                       (*key, song_id, recording, evidence, release))
+            for work in {work["mbid"]: work for work in works}.values():
+                db.execute(
+                    """INSERT INTO music_work VALUES (?, ?, ?)
+                       ON CONFLICT (generation, work_mbid) DO UPDATE SET payload = excluded.payload""",
+                    (key[0], work["mbid"], json.dumps(work)),
+                )
+                db.execute("INSERT INTO recording_work VALUES (?, ?, ?, ?)", (*key, song_id, work["mbid"]))
+
+
+def prune(db, generation, active):
+    with db:
+        for table in ("owned_edition_identity", "owned_fingerprint_match"):
+            db.execute(f"DELETE FROM {table} WHERE generation != ?", (generation,))
+            rows = db.execute(f"SELECT DISTINCT album_id FROM {table} WHERE generation = ?", (generation,))
+            keys = [(generation, row["album_id"]) for row in rows if row["album_id"] not in active]
+            db.executemany(f"DELETE FROM {table} WHERE generation = ? AND album_id = ?", keys)
+        db.execute(
+            """DELETE FROM music_work WHERE NOT EXISTS (
+                   SELECT 1 FROM recording_work WHERE generation = music_work.generation
+                     AND work_mbid = music_work.work_mbid)""",
+        )
+
+
+def _recordings(db, key):
+    tracks = {row["song_id"]: {
+        "recording_mbid": row["recording_mbid"], "edition_mbid": row["release_mbid"], "evidence": row["evidence"],
+        "source_url": f"https://musicbrainz.org/recording/{row['recording_mbid']}", "works": [],
+    } for row in db.execute(
+        "SELECT * FROM owned_recording_identity WHERE generation = ? AND album_id = ? ORDER BY song_id", key,
+    )}
+    for row in db.execute(
+        """SELECT link.song_id, work.payload FROM recording_work AS link
+           JOIN music_work AS work USING (generation, work_mbid)
+           WHERE link.generation = ? AND link.album_id = ? ORDER BY link.song_id, link.work_mbid""", key,
+    ):
+        tracks[row["song_id"]]["works"].append(json.loads(row["payload"]))
+    return tracks
+
+
+def load_album(path, generation, album):
+    if not album or generation is None:
+        return None
+    key = generation, album["id"]
+    try:
+        with closing(open_readonly(path)) as db:
+            db.execute("BEGIN")
+            row = db.execute(
+                "SELECT payload FROM owned_edition_identity WHERE generation = ? AND album_id = ? AND basis = ?",
+                (*key, album_basis(album)),
+            ).fetchone()
+            if row and (payload := json.loads(row["payload"])):
+                return {**payload, "recordings": _recordings(db, key)}
+    except sqlite3.Error:
+        return None
+    return None

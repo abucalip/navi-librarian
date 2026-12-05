@@ -302,6 +302,7 @@ def album_sections(
     year: int | None,
     release_group_mbid: str | None,
     artwork_choice: int | None = None,
+    edition_identity: dict | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield each section object as it completes. ``album`` is the owned index entry, if any."""
     owned = OwnedKeys(data)
@@ -328,6 +329,7 @@ def album_sections(
         "artwork_choice": artwork_choice if album else None,
         "release_group_mbid": (album or {}).get("release_group_mbid") or release_group_mbid,
         "song_count": album["song_count"] if album else None,
+        **({"edition_identity": edition_identity} if edition_identity else {}),
         # Place in the library by album name, "0418 / 1284" (Index theme); null for an album not owned.
         "library_position": place[0] if place else None,
         "library_total": place[1] if place else None,
