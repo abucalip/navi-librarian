@@ -9,7 +9,7 @@ Draft v3 · 2026-12-05 · Navi Librarian server
 - One Discair artist identity across many Navidrome spellings; works, recordings, editions, and credited spellings keep their own identity.
 - Read-only baseline probe before any change; negative controls; zero false joins; reversible merges.
 - Owned search works with providers offline. Corrections live in server metadata, never in audio tags.
-- Mulatu Astatke and Oum Kalthoum stay as the seed cases.
+- Mulatu Astatke and Oum Kalthoum are illustrative seed examples only; the design, normalization rules, crosswalk, and gold set must cover and generalize across all multilingual and multi-script artists in the library, without special-casing or overfitting to those two.
 
 ## What changes (core improvements)
 
