@@ -130,12 +130,7 @@ def artist_page(
     biographies = identity.get("biographies", {})
     bio = biographies.get(language) or biographies.get("en") or next(iter(biographies.values()), None)
     context_links = artist_context_links(
-        artist_name=artist["name"],
-        genre=artist.get("genre"),
-        spellings=identity.get("credited_spellings", ()),
-        biographies=biographies,
-        neighbors=identity.get("neighbors", ()),
-        owned_albums=albums,
+        resolved_links=identity.get("context_links", {}),
     )
 
     sections = {
@@ -154,8 +149,8 @@ def artist_page(
                 # Index theme data list: summed song plays and the stored active years (null when unknown).
                 "play_count": artist.get("plays", 0),
                 "active_years": _years(life_span, artist.get("mbid")),
-                "context_links": context_links,
                 **identity,
+                "context_links": context_links,
             },
         },
         "owned_albums": {

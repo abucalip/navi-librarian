@@ -151,12 +151,20 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
     portrait = wd.get("portrait")
     if portrait and part_data(parts, "portrait", portrait["source_url"]).get("cached"):
         portrait = {**portrait, "url": f"/api/library/artists/{quote(artist['id'], safe='')}/portrait"}
+    context_links = {
+        provider: item.data["url"]
+        for name, item in parts.items()
+        if name.startswith("context_link:")
+        and (provider := name.removeprefix("context_link:"))
+        and isinstance(item.data, dict)
+        and item.data.get("url")
+    }
     return {
         "ids": {key: sorted(values) for key, values in ids.items() if values},
         "mbid": confirmed_mbid, "type": mb.get("type"), "era": mb.get("era", {}),
         "spellings": [row for detail in details for row in detail.get("spellings", ()) if row["text"]] + apple_spellings,
         "neighbors": [row for detail in details for row in detail.get("neighbors", ())],
-        "portrait": portrait, "biographies": biographies,
+        "portrait": portrait, "biographies": biographies, "context_links": context_links,
     }
 
 
@@ -258,7 +266,7 @@ def page_identity(graph, canonical_id, originals):
     if not members:
         return {}
     ordered = (canonical_id, *(ident for ident in members if ident != canonical_id))
-    spellings, neighbors, biographies, portrait = {}, {}, {}, None
+    spellings, neighbors, biographies, context_links, portrait = {}, {}, {}, {}, None
     for ident in ordered:
         item = graph.evidence[ident]
         local = {"text": originals[ident]["name"], "source": "navidrome", "lang": "", "credited_release_id": ""}
@@ -268,10 +276,13 @@ def page_identity(graph, canonical_id, originals):
             neighbors.setdefault((row["source"], row["kind"], row["id"], row.get("role")), row)
         for lang, value in item["biographies"].items():
             biographies.setdefault(lang, value)
+        for provider, url in item.get("context_links", {}).items():
+            context_links.setdefault(provider, url)
         portrait = portrait or item["portrait"]
     return {
         "canonical_id": canonical_id, "navidrome_ids": list(members),
         "credited_spellings": list(spellings.values()), "biographies": biographies,
+        "context_links": context_links,
         "portrait": portrait, "neighbors": list(neighbors.values()),
         "provider_ids": {kind: sorted(values) for kind, values in
                          combine_ids(*(graph.evidence[ident]["ids"] for ident in ordered)).items() if values},

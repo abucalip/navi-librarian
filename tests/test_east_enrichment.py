@@ -14,7 +14,8 @@ import httpx
 
 from app.api import library, search
 from app.services import artist_crosswalk_refresh as refresh
-from discovery.context_links import artist_context_links
+from discovery.context_links import artist_context_links, eligible_context_providers
+from integrations.context_links import ContextLinkResolver, candidate_slugs
 from discovery.search.index import IndexView, build_owned_data
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
 from integrations.provider_gate import Lane, ProviderGate
@@ -143,6 +144,10 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             if locale == "fr" and request.url.path.startswith("/fr/"):
                 return httpx.Response(200, text=_apple_page(APPLE_ID, "Dahmane El Harrachi", "<p>Bio Apple Music FR.</p>"), request=request)
             return httpx.Response(404, request=request)
+        if host == "www.radiofrance.fr":
+            return httpx.Response(200, request=request)
+        if host == "www.amar-foundation.org":
+            return httpx.Response(404, request=request)
         raise AssertionError(f"Unexpected request: {request.url}")
 
     _, lane, _ = _gate_lane(tmp_path)
@@ -163,6 +168,7 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
     assert "apple_bio:en" not in parts
     assert parts["apple_bio:ar"].data["bio"] == "سيرة من أبل ميوزك."
     assert parts["apple_bio:fr"].data["bio"] == "Bio Apple Music FR."
+    assert parts["context_link:radio_france"].data["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
 
     # Simulate an Apple Music outage after expiry: cached bios remain intact and artist page stays available.
     def outage_handler(request: httpx.Request) -> httpx.Response:
@@ -178,33 +184,56 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
     assert after_outage["apple_bio:ar"].retry_at == 1000.0 + 40 * 86400 + 6 * 3600
 
 
-def test_tier3_context_links_generalize_without_false_matches():
-    arab_links = artist_context_links(
-        artist_name="Dahmane El Harrachi",
-        genre="Chaabi",
-        spellings=[{"text": "دحمان الحراشي", "source": "apple_music"}],
-        neighbors=[{"kind": "label", "name": "Habibi Funk"}],
-    )
-    arab_ids = {item["id"] for item in arab_links}
-    assert {"habibi_funk", "amar", "maqamworld", "qdl", "ia_arab"} <= arab_ids
-    assert "ilam" not in arab_ids
-
-    african_links = artist_context_links(
-        artist_name="Mahmoud Ahmed",
+def test_context_link_resolver_and_eligibility():
+    assert eligible_context_providers(
+        artist_name="Umm Kulthum",
+        genre="Tarab",
+        spellings=[{"text": "أم كلثوم", "source": "apple_music"}],
+    ) == ("amar", "radio_france")
+    assert eligible_context_providers(
+        artist_name="Mulatu Astatke",
         genre="Ethio-Jazz",
-        spellings=[{"text": "ማሕሙድ አሕመድ", "source": "wikidata"}],
-        owned_albums=[{"name": "Éthiopiques 19: Alèmyé"}],
-    )
-    african_ids = {item["id"] for item in african_links}
-    assert {"buda_musique", "ilam", "music_in_africa", "british_library_world", "radio_france_ocora", "ia_78rpm"} <= african_ids
-    assert "amar" not in african_ids
-
-    unrelated = artist_context_links(
+        spellings=[{"text": "ሙላቱ አስታጥቄ", "source": "wikidata"}],
+    ) == ("radio_france", "music_in_africa")
+    assert eligible_context_providers(
         artist_name="Yoko Kanno",
         genre="Soundtrack",
-        spellings=[{"text": "菅野よう子", "source": "wikidata"}],
-    )
-    assert unrelated == []
+    ) == ("radio_france",)
+
+    slugs = candidate_slugs("Oum Koulsoum", [{"text": "Umm Kulthum"}, {"text": "أم كلثوم"}])
+    assert slugs == ("oum-koulsoum", "umm-kulthum")
+
+    class _FakeHeadClient:
+        def __init__(self, responses):
+            self.responses = responses
+            self.calls = []
+
+        def head(self, url, **_kwargs):
+            self.calls.append(url)
+            status = self.responses.get(url, 404)
+            return SimpleNamespace(status_code=status, url=url)
+
+    client = _FakeHeadClient({
+        "https://www.amar-foundation.org/ar/umm-kulthum/": 200,
+        "https://www.radiofrance.fr/personnes/mulatu-astatke": 200,
+        "https://www.musicinafrica.net/directory/mulatu-astatke": 503,
+    })
+    resolver = ContextLinkResolver(client)
+    assert resolver.resolve("amar", slugs) == {"url": "https://www.amar-foundation.org/ar/umm-kulthum/"}
+    assert resolver.resolve("radio_france", ("mulatu-astatke",)) == {
+        "url": "https://www.radiofrance.fr/personnes/mulatu-astatke",
+    }
+    assert resolver.resolve("radio_france", ("unknown-artist",)) == {}
+    assert resolver.resolve("music_in_africa", ("mulatu-astatke",)) is None
+
+    links = artist_context_links(resolved_links={
+        "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
+        "radio_france": "https://www.radiofrance.fr/personnes/oum-kalthoum",
+        "buda_musique": "https://www.budamusique.com/",
+    })
+    assert [item["id"] for item in links] == ["amar", "radio_france"]
+    assert links[0]["url"] == "https://www.amar-foundation.org/ar/umm-kulthum/"
+    assert artist_context_links(resolved_links={}) == []
 
 
 def test_offline_artist_page_serves_apple_bio_and_context_links(tmp_path, monkeypatch):
@@ -219,6 +248,12 @@ def test_offline_artist_page_serves_apple_bio_and_context_links(tmp_path, monkey
             "source": "apple_music",
             "storefront": "eg",
             "locale": "ar",
+        }, 1, 10))
+        write_part(db, 1, "a", "context_link:amar", CachePart("dahmane-el-harrachi", {
+            "url": "https://www.amar-foundation.org/ar/dahmane-el-harrachi/",
+        }, 1, 10))
+        write_part(db, 1, "a", "context_link:radio_france", CachePart("dahmane-el-harrachi", {
+            "url": "https://www.radiofrance.fr/personnes/dahmane-el-harrachi",
         }, 1, 10))
 
     artists = [{"id": "a", "name": "Dahmane El Harrachi", "mbid": ARTIST_MBID, "genre": "Chaabi"}]
@@ -239,8 +274,9 @@ def test_offline_artist_page_serves_apple_bio_and_context_links(tmp_path, monkey
     assert sections["bio"]["bio"] == {"text": "سيرة موثقة من متجر أبل.", "source": "apple_music"}
     artist = sections["artist"]["artist"]
     assert any(row["text"] == "دحمان الحراشي" and row["source"] == "apple_music" for row in artist["credited_spellings"])
-    assert any(link["id"] == "amar" for link in artist["context_links"])
-    assert all(link["url"].startswith("https://") for link in artist["context_links"])
+    assert [link["id"] for link in artist["context_links"]] == ["amar", "radio_france"]
+    assert artist["context_links"][0]["url"] == "https://www.amar-foundation.org/ar/dahmane-el-harrachi/"
+    assert artist["context_links"][1]["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
 
 
 def test_gold_set_measurable_enrichment_gain(tmp_path, monkeypatch):
@@ -253,6 +289,12 @@ def test_gold_set_measurable_enrichment_gain(tmp_path, monkeypatch):
     ]
     path = tmp_path / search.STORE_FILE
     with closing(open_store(path)) as db:
+        for idx, row in enumerate(gold_artists[:8]):
+            aid = f"id-{idx}"
+            slug = f"artist-{idx}"
+            write_part(db, 1, aid, "context_link:radio_france", CachePart(slug, {
+                "url": f"https://www.radiofrance.fr/personnes/{slug}",
+            }, 1, 10))
         for idx, row in enumerate(gold_artists[:6]):
             aid = f"id-{idx}"
             qid = row["qid"] or f"Q{9000 + idx}"
