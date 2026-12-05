@@ -632,10 +632,26 @@ class ArtistPhotoChoiceBody(BaseModel):
     source: str = "Custom"
 
 
+def _owned_artist_portrait(librarian, name):
+    from app.api.search import owned_view
+    from discovery.search.artist_identity import page_identity
+
+    if not hasattr(librarian, "DATA_DIR"):
+        return None
+    data = owned_view(librarian).data
+    if data is None or data.artist_lookup is None:
+        return None
+    exact, _, _ = data.artist_lookup.match(name)
+    if len(exact) != 1:
+        return None
+    return page_identity(data.artist_identities, next(iter(exact)), data.original_artists).get("portrait")
+
+
 @router.get("/api/artist-image")
 def artist_image(
     name: str = "",
     store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
+    librarian=Depends(get_librarian),
 ):
     """Artist photo from owner choice, else Deezer -> Apple Music -> Wikipedia."""
     name = name.strip()[:180]
@@ -650,6 +666,10 @@ def artist_image(
             "matched_artist": name,
             "chosen": True,
         }
+    cached_portrait = _owned_artist_portrait(librarian, name)
+    if cached_portrait:
+        return {"artwork_url": cached_portrait["url"], "image_kind": "artist", "source": "Wikimedia Commons",
+                "matched_artist": name, "source_url": cached_portrait["source_url"]}
     return _artist_image_cache.get_or_load(
         name.casefold(), lambda: _load_artist_image(name), store_key=album_page_sources.artist_image_store_key(name),
         accept_stored=_has_artwork, stored_ttl=_ARTWORK_CACHE_TTL)

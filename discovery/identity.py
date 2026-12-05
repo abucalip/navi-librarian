@@ -69,7 +69,7 @@ def load_identities(read_prefix: Callable[[str], Mapping[str, Any]], generation:
             continue
         item = name[len(prefix):]
         if item.startswith("artist:"):
-            found[item] = {"mbid": record.get("mbid")}
+            found[item] = {"mbid": record.get("mbid"), "source": record.get("source")}
         elif item.startswith("album:"):
             found[item] = {"release_group_mbid": record.get("release_group_mbid")}
     return found
@@ -107,9 +107,10 @@ def resolve_identities(
         counts["unresolved"] += sum(1 for v in records.values() if v["source"] == UNRESOLVED)
 
     # Artists -----------------------------------------------------------------
-    todo = [a for a in data.artists if f"{prefix}artist:{a['id']}" not in stored]
+    artists = tuple(data.original_artists.values()) or data.artists
+    todo = [a for a in artists if f"{prefix}artist:{a['id']}" not in stored]
     key_counts: dict[str, int] = {}
-    for artist in data.artists:
+    for artist in artists:
         key_counts[artist["key"]] = key_counts.get(artist["key"], 0) + 1
 
     untagged: list[dict[str, Any]] = []

@@ -249,7 +249,7 @@ def open_librarian():
 
 
 @contextmanager
-def open_snapshot(path):
+def open_snapshot(path, artist_cache=None):
     """Replay the unchanged HTTP routes over the saved index without touching the store."""
     sys.path.insert(0, str(REPO))
     library = import_module("app.api.library")
@@ -266,7 +266,11 @@ def open_snapshot(path):
         )}
     if snapshot is None:
         raise ValueError("Snapshot has no navidrome0 library inventory")
-    data = index.build_owned_data(generation=0, built_at=timestamp, songs=[], identities=identities,
+    options = {}
+    if artist_cache:
+        crosswalk = import_module("intelligence.store.artist_crosswalk")
+        options["load_crosswalk"] = lambda generation: crosswalk.load_crosswalk(artist_cache, generation)
+    data = index.build_owned_data(generation=0, built_at=timestamp, songs=[], identities=identities, **options,
                                   **json.loads(snapshot))
     view = index.IndexView(state="fresh", data=data, reason=None)
     app.dependency_overrides[search.get_librarian] = lambda: None
@@ -384,6 +388,7 @@ def main():
     parser.add_argument("--fixture", type=Path, default=GOLD)
     parser.add_argument("--validate-only", action="store_true")
     parser.add_argument("--snapshot", type=Path, help="Replay a saved Librarian discovery SQLite snapshot")
+    parser.add_argument("--artist-cache", type=Path, help="Read a matching E2 knowledge/state snapshot with --snapshot")
     parser.add_argument("--navidrome", action="store_true", help="Resolve owned song tags through Subsonic GETs")
     providers = parser.add_mutually_exclusive_group()
     providers.add_argument("--providers", action="store_true",
@@ -396,6 +401,8 @@ def main():
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    if args.artist_cache and (not args.snapshot or not args.artist_cache.is_file()):
+        parser.error("--artist-cache requires --snapshot and an existing knowledge database")
     if not args.validate_only and (args.output is None or args.repeats < 1 or (args.snapshot and args.navidrome)):
         parser.error("A report needs --output and positive --repeats. --navidrome requires live mode.")
     try:
@@ -406,7 +413,7 @@ def main():
             return
         with ExitStack() as stack:
             if args.snapshot:
-                client = stack.enter_context(open_snapshot(args.snapshot))
+                client = stack.enter_context(open_snapshot(args.snapshot, args.artist_cache))
             else:
                 client = stack.enter_context(open_librarian())
             navidrome = stack.enter_context(open_navidrome()) if args.navidrome else None

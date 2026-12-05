@@ -160,6 +160,7 @@ def build_library_snapshot(
         {
             "id": artist.get("id"),
             "name": artist.get("name", "").strip(),
+            **({"mbid": artist["musicBrainzId"]} if artist.get("musicBrainzId") else {}),
             "album_count": int(artist.get("albumCount") or 0),
         }
         for index in indexes

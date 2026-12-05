@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from discovery.recommendations import is_various_artists
+from discovery.search.artist_identity import ArtistIdentities, aggregate_artist, artist_evidence, compound_credit, edition_mbids
 from discovery.search.artist_lookup import ArtistLookup
 from discovery.search.multilingual_norm import LookupKeys, index_keys
 from discovery.search.normalize import normalize_key, normalize_mbid
@@ -50,6 +51,9 @@ class OwnedData:
 
     artist_lookup: ArtistLookup | None = None
     artists_by_id: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+
+    artist_identities: ArtistIdentities = field(default_factory=ArtistIdentities)
+    original_artists: Mapping[str, dict[str, Any]] = field(default_factory=dict)
 
     @property
     def song_count(self) -> int:
@@ -101,7 +105,7 @@ def _artist_entry(artist: Mapping[str, Any]) -> dict[str, Any]:
         "name": name,
         "key": normalize_key(name),
         "album_count": int(artist.get("album_count") or 0),
-        "mbid": None,
+        "mbid": normalize_mbid(artist.get("mbid")),
     }
 
 
@@ -220,6 +224,7 @@ def build_owned_data(
     songs: Iterable[Mapping[str, Any]],
     identities: Mapping[str, Mapping[str, Any]] | None = None,
     load_aliases: AliasLoader | None = None,
+    load_crosswalk: Callable | None = None,
 ) -> OwnedData:
     """Assemble a normalized index from raw snapshot and song records.
 
@@ -234,6 +239,7 @@ def build_owned_data(
         if entry["id"] and entry["name"] and not is_various_artists(entry["name"])
     )
     artist_keys = {entry["id"]: entry["key"] for entry in artist_entries}
+    raw_tags = {entry["id"]: entry["mbid"] for entry in artist_entries}
     album_entries = tuple(
         _album_entry(a, artist_keys) for a in albums if a.get("id") and a.get("album")
     )
@@ -250,7 +256,11 @@ def build_owned_data(
         # The newest album's date added, so a recently added album brings its artist forward.
         added = [a["added"] for a in by_artist.get(artist["id"], ()) if a["added"]]
         artist["added"] = max(added) if added else None
-        artist["mbid"] = (identities.get(f"artist:{artist['id']}") or {}).get("mbid") or None
+        record = identities.get(f"artist:{artist['id']}") or {}
+        if record.get("source") == "manual":
+            artist["mbid"] = record.get("mbid")
+        else:
+            artist["mbid"] = record.get("mbid") or artist["mbid"]
         # Owner play count across the artist's songs (contract 4.1 owned data; used by the similar boost).
         artist["plays"] = plays_by_artist.get(artist["id"], 0)
     plays_by_album: dict[str, int] = {}
@@ -265,10 +275,33 @@ def build_owned_data(
         album["release_group_mbid"] = (
             (identities.get(f"album:{album['id']}") or {}).get("release_group_mbid") or None
         )
-    artists_by_id = {entry["id"]: entry for entry in artist_entries}
-    names = {artist_id: entry["name"] for artist_id, entry in artists_by_id.items()}
+    originals = {entry["id"]: entry for entry in artist_entries}
+    names = {artist_id: entry["name"] for artist_id, entry in originals.items()}
     canonical = index_keys(names.values())
-    aliases = load_aliases(generation, names, canonical) if load_aliases else ()
+    aliases = list(load_aliases(generation, names, canonical)) if load_aliases else []
+    graph = ArtistIdentities()
+    if load_crosswalk:
+        parts, anchors, decisions = load_crosswalk(generation)
+        evidence = {
+            ident: artist_evidence(
+                {**entry, "mbid": raw_tags.get(ident)}, identities.get(f"artist:{ident}", {}),
+                anchors.get(ident), edition_mbids(by_artist.get(ident, ())), parts.get(ident, {}),
+            )
+            for ident, entry in originals.items()
+        }
+        graph = ArtistIdentities.resolve(evidence, decisions)
+        for ident, entry in originals.items():
+            confirmed = evidence[ident]["mbid"]
+            if confirmed or compound_credit(entry["name"]):
+                entry["mbid"] = confirmed
+        spellings = [(ident, spelling["text"]) for ident, item in evidence.items() for spelling in item["spellings"]]
+        keys = index_keys(text for _, text in spellings)
+        aliases.extend((ident, keys[text]) for ident, text in spellings)
+        artist_entries = tuple(
+            aggregate_artist(entry, graph.groups[ident], originals, by_artist, _artist_genre)
+            for ident, entry in originals.items() if graph.canonical[ident] == ident
+        )
+    artists_by_id = {entry["id"]: entry for entry in artist_entries}
     return OwnedData(
         generation=generation,
         built_at=built_at,
@@ -276,8 +309,10 @@ def build_owned_data(
         albums=album_entries,
         songs=song_entries,
         by_artist_id={key: tuple(value) for key, value in by_artist.items()},
-        artist_lookup=ArtistLookup.build(names, canonical, aliases),
+        artist_lookup=ArtistLookup.build(names, canonical, aliases, graph.canonical),
         artists_by_id=artists_by_id,
+        artist_identities=graph,
+        original_artists=originals,
     )
 
 
@@ -312,6 +347,7 @@ class OwnedIndex:
         load_songs: Callable[[], list[dict[str, Any]]],
         load_identities: Callable[[Any], Mapping[str, Mapping[str, Any]]] | None = None,
         load_aliases: AliasLoader | None = None,
+        load_crosswalk: Callable | None = None,
         after_build: Callable[[OwnedData], None] | None = None,
         now: Callable[[], float] = time.time,
         ttl_seconds: float = INDEX_TTL_SECONDS,
@@ -321,6 +357,7 @@ class OwnedIndex:
         self._load_songs = load_songs
         self._load_identities = load_identities
         self._load_aliases = load_aliases
+        self._load_crosswalk = load_crosswalk
         self._after_build = after_build
         self._now = now
         self._ttl = ttl_seconds
@@ -435,6 +472,7 @@ class OwnedIndex:
             songs=songs,
             identities=identities,
             load_aliases=self._load_aliases,
+            load_crosswalk=self._load_crosswalk,
         )
         with self._lock:
             previous = self._data

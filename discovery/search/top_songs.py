@@ -76,7 +76,8 @@ def _dedupe(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _owned_titles(data: OwnedData | None, artist_id: str | None) -> set[str]:
     if data is None or not artist_id:
         return set()
-    return {song["name_key"] for song in data.songs if song["artist_id"] == artist_id}
+    members = set(data.artist_identities.groups.get(artist_id, (artist_id,)))
+    return {song["name_key"] for song in data.songs if song["artist_id"] in members}
 
 
 def _source_records(network, key: str, fetch, *, remaining, cancelled):

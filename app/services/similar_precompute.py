@@ -35,12 +35,12 @@ CURSOR = "similar-precompute-cursor"
 RETRY_SECONDS = 1800.0           # the old web loop's check interval: an unusable library is retried this often
 
 
-def snapshot_lists(librarian, generation):
+def snapshot_lists(librarian, generation, *, force=False):
     """Artists and albums from the library snapshot, keyed by Navidrome generation (SEARCH_CONTRACT 5.2)."""
     suffix = f":navidrome{generation}"
 
     def read(name):
-        return librarian._discovery_read_list(name + suffix)
+        return None if force else librarian._discovery_read_list(name + suffix)
 
     def write(name, payload):
         librarian._discovery_write_list(name + suffix, payload)

@@ -20,17 +20,20 @@ class ArtistLookup:
         names: Mapping[str, str],
         canonical: Mapping[str, LookupKeys],
         aliases: Iterable[tuple[str, LookupKeys]],
+        redirects: Mapping[str, str] | None = None,
     ) -> "ArtistLookup":
         """Publish only keys for artists present in the same owned snapshot."""
         exact: dict[str, set[str]] = {}
         normalized: dict[str, set[str]] = {}
         skeletons: dict[str, set[str]] = {}
+        redirects = redirects or {}
         for artist_id, name in names.items():
-            exact.setdefault(exact_key(name), set()).add(artist_id)
-            _add_spelling(normalized, skeletons, artist_id, canonical[name])
+            target = redirects.get(artist_id, artist_id)
+            exact.setdefault(exact_key(name), set()).add(target)
+            _add_spelling(normalized, skeletons, target, canonical[name])
         for artist_id, keys in aliases:
             if artist_id in names:
-                _add_spelling(normalized, skeletons, artist_id, keys)
+                _add_spelling(normalized, skeletons, redirects.get(artist_id, artist_id), keys)
         return cls(_freeze(exact), _freeze(normalized), _freeze(skeletons))
 
     def match(self, text: str) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
