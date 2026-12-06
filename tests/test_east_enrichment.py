@@ -309,6 +309,9 @@ def test_context_link_resolver_and_eligibility():
         "https://www.treccani.it/enciclopedia/lucio-battisti/": 200,
         "https://www.treccani.it/enciclopedia/unknown-artist/": (200, "https://www.treccani.it/"),
         "https://imslp.org/wiki/Category:Debussy,_Claude": (200, "https://imslp.org/wiki/Category:Debussy%2C_Claude"),
+        "https://thequietus.com/artist/sade/": 200,
+        "https://thequietus.com/tag/sade/": 200,
+        "https://thequietus.com/tag/rare-artist/": 200,
     })
     resolver = ContextLinkResolver(client)
     assert resolver.resolve("amar", slugs) == {"url": "https://www.amar-foundation.org/ar/umm-kulthum/"}
@@ -343,13 +346,16 @@ def test_context_link_resolver_and_eligibility():
         "url": "https://imslp.org/wiki/Category:Debussy%2C_Claude",
     }
     assert resolver.resolve("imslp", ("claude-debussy",), artist_type="Group") == {}
+    # The Quietus prefers /artist/{slug}/ and falls back to /tag/{slug}/.
+    assert resolver.resolve("the_quietus", ("sade",)) == {"url": "https://thequietus.com/artist/sade/"}
+    assert resolver.resolve("the_quietus", ("rare-artist",)) == {"url": "https://thequietus.com/tag/rare-artist/"}
 
     links = artist_context_links(resolved_links={
         "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
         "radio_france": "https://www.radiofrance.fr/personnes/oum-kalthoum",
         "britannica": "https://www.britannica.com/biography/Miles-Davis",
         "genius": "https://genius.com/artists/Miles-Davis",
-        "the_quietus": "https://thequietus.com/tag/miles-davis/",
+        "the_quietus": "https://thequietus.com/artist/miles-davis/",
         "buda_musique": "https://www.budamusique.com/",
     })
     assert [item["id"] for item in links] == ["amar", "radio_france", "britannica", "genius", "the_quietus"]
