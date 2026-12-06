@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,11 +38,37 @@ class OwnedArtworkRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.content, b"png-bytes")
         self.assertEqual(response.headers["content-type"], "image/png")
-        self.assertEqual(response.headers["cache-control"], "private, max-age=3600")
+        self.assertEqual(response.headers["cache-control"], "private, max-age=3600, immutable")
         self.assertEqual(response.headers["x-content-type-options"], "nosniff")
         fetch.assert_called_once()
         self.assertEqual(fetch.call_args.args[1:], ("al-1",))
         self.assertEqual(fetch.call_args.kwargs["size"], 128)
+
+    def test_disk_hit_and_conditional_request_do_not_call_navidrome(self):
+        url = "/api/owned/artwork/al-1"
+        with mock.patch.object(navidrome_client, "cover_art", return_value=("image/png", b"first")) as fetch:
+            first = self.client.get(url)
+            cached = self.client.get(url, params={"size": "300"})
+            unchanged = self.client.get(url, headers={"If-None-Match": f'W/{first.headers["etag"]}'})
+            self.assertEqual((cached.content, cached.headers["etag"]), (first.content, first.headers["etag"]))
+            self.assertEqual((unchanged.status_code, unchanged.content), (304, b""))
+            self.assertEqual(unchanged.headers["etag"], first.headers["etag"])
+            fetch.assert_called_once()
+            self.client.get(url, params={"size": "128"})
+            self.assertEqual(fetch.call_count, 2)
+
+    def test_expired_disk_entry_fetches_new_bytes_and_etag(self):
+        url = "/api/owned/artwork/al-1"
+        with mock.patch.object(navidrome_client, "cover_art", return_value=("image/png", b"first")) as fetch:
+            first = self.client.get(url)
+            cached = next(self.service.store.files.glob("nav-*-owned.png"))
+            os.utime(cached, (1, 1))
+            fetch.return_value = ("image/jpeg", b"updated")
+            refreshed = self.client.get(url, headers={"If-None-Match": first.headers["etag"]})
+            self.assertEqual((refreshed.status_code, refreshed.content), (200, b"updated"))
+            self.assertNotEqual(refreshed.headers["etag"], first.headers["etag"])
+            self.assertFalse(cached.exists())
+            self.assertEqual(fetch.call_count, 2)
 
     def test_default_size_is_300(self):
         with mock.patch.object(navidrome_client, "cover_art", return_value=("image/jpeg", b"x")) as fetch:

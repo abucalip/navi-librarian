@@ -71,6 +71,21 @@ def _album_result(entry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def playback_fields(song: dict[str, Any]) -> dict[str, Any]:
+    """Local metadata and the handle clients can pass directly to Navidrome playback."""
+    return {
+        "navidrome_id": song["id"],
+        "duration": song.get("duration"),
+        "bit_rate": song.get("bit_rate"),
+        "suffix": song.get("suffix"),
+        "sampling_rate": song.get("sampling_rate"),
+        "bit_depth": song.get("bit_depth"),
+        "track_number": song.get("track_number"),
+        "disc_number": song.get("disc_number") or 1,
+        "artwork_url": artwork_url(song.get("album_id") or None),
+    }
+
+
 def _song_result(entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "song",

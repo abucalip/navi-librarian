@@ -79,7 +79,10 @@ class TopSongsTests(unittest.TestCase):
         self.assertEqual([i["source"] for i in section["items"]], ["listenbrainz", "listenbrainz"])
         self.assertEqual([i["owned"] for i in section["items"]], [True, False])
         self.assertEqual(section["items"][0]["album"], "OK Computer")
-        self.assertEqual(set(section["items"][0]), {"rank", "name", "listen_count", "source", "recording_mbid", "owned", "album"})
+        self.assertEqual(section["items"][0]["navidrome_id"], "s1")
+        self.assertEqual(section["items"][0]["artwork_url"], "/api/owned/artwork/al1")
+        self.assertIsNone(section["items"][0]["bit_rate"])
+        self.assertNotIn("navidrome_id", section["items"][1])
 
     def test_another_artists_song_with_the_same_title_is_not_owned(self):
         section = run(make_network(listenbrainz=FakeListenBrainz([song("Karma Police", 1)])), owned(), artist_id="ar3")

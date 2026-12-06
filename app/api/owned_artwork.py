@@ -4,9 +4,11 @@ The browser asks this app, and the app signs the request to Navidrome, so the
 Navidrome credential never reaches the page or its URLs.
 """
 
+import hashlib
 import re
+from contextlib import suppress
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 
 from app.api.artwork import get_service
@@ -22,6 +24,9 @@ _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 DEFAULT_SIZE = 300
 MIN_SIZE = 64
 MAX_SIZE = 1000
+_PROXY_MAX_AGE = 3600
+_EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
+_CONTENT_TYPES = {extension: mime for mime, extension in _EXTENSIONS.items()}
 
 
 def _parse_size(raw: str | None) -> int:
@@ -36,8 +41,32 @@ def _parse_size(raw: str | None) -> int:
     return value
 
 
-def _headers(max_age: int) -> dict:
-    return {"Cache-Control": f"private, max-age={max_age}", "X-Content-Type-Options": "nosniff"}
+def _image_response(request: Request, body: bytes, content_type: str, *, from_library: bool = False) -> Response:
+    etag = f'"{hashlib.sha256(body).hexdigest()}"'
+    headers = {
+        "Cache-Control": f"private, max-age={_PROXY_MAX_AGE}, immutable" if from_library else "private, max-age=300",
+        "ETag": etag,
+        "X-Content-Type-Options": "nosniff",
+    }
+    validators = request.headers.get("if-none-match", "").split(",")
+    if any(tag.strip().removeprefix("W/") in (etag, "*") for tag in validators):
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type=content_type, headers=headers)
+
+
+def _library_image(librarian, service: ArtworkService, cover_id: str, pixels: int):
+    config = librarian._navidrome_config()
+    key = repr((*config[:2], cover_id, pixels))
+    cache_id = "nav-" + hashlib.sha256(key.encode()).hexdigest()
+    cached = service.store.get_file(cache_id, "owned", max_age=_PROXY_MAX_AGE)
+    if cached:
+        body, ext = cached
+        return _CONTENT_TYPES[ext], body
+    content_type, body = navidrome_client.cover_art(lambda: config, cover_id, size=pixels)
+    if body and content_type in _EXTENSIONS:
+        with suppress(OSError):
+            service.store.put_file(cache_id, "owned", _EXTENSIONS[content_type], body)
+    return content_type, body
 
 
 def _alternate(service: ArtworkService, image_id: int, pixels: int):
@@ -59,7 +88,7 @@ def _album_group(librarian, album_id: str):
 
 
 @router.get(ARTWORK_PATH + "{cover_id}")
-def owned_artwork(cover_id: str, size: str | None = None, librarian=Depends(get_librarian),
+def owned_artwork(cover_id: str, request: Request, size: str | None = None, librarian=Depends(get_librarian),
                   service: ArtworkService = Depends(get_service)):
     if not _ID_PATTERN.fullmatch(cover_id):
         raise HTTPException(status_code=400, detail="artwork ID is not valid.")
@@ -69,12 +98,10 @@ def owned_artwork(cover_id: str, size: str | None = None, librarian=Depends(get_
     if chosen is not None:
         picked = _alternate(service, chosen, pixels)
         if picked:
-            return Response(content=picked[0], media_type=picked[1], headers=_headers(300))
+            return _image_response(request, *picked)
     content_type, body = None, None
     try:
-        content_type, body = navidrome_client.cover_art(
-            librarian._navidrome_config, cover_id, size=pixels,
-        )
+        content_type, body = _library_image(librarian, service, cover_id, pixels)
     except navidrome_client.CoverArtUnavailable:
         pass
     except ValueError:
@@ -89,7 +116,7 @@ def owned_artwork(cover_id: str, size: str | None = None, librarian=Depends(get_
         better = cover.larger_front(service, group[0], group[1], have) if group else None
         alt = _alternate(service, better, pixels) if better is not None else None
         if alt:
-            return Response(content=alt[0], media_type=alt[1], headers=_headers(300))
+            return _image_response(request, *alt)
     if body is None:
         raise HTTPException(status_code=404, detail="No artwork for this item.")
-    return Response(content=body, media_type=content_type, headers=_headers(3600))
+    return _image_response(request, body, content_type, from_library=True)

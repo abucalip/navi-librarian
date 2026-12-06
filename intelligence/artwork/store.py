@@ -172,10 +172,10 @@ class ArtworkStore:
         return cur.rowcount > 0
 
     # ---- image files -------------------------------------------------------------------------
-    def _path(self, image_id: int, size: str, ext: str) -> Path:
-        return self.files / f"{int(image_id)}-{size}.{ext}"
+    def _path(self, image_id: int | str, size: str, ext: str) -> Path:
+        return self.files / f"{image_id}-{size}.{ext}"
 
-    def get_file(self, image_id: int, size: str) -> tuple[bytes, str] | None:
+    def get_file(self, image_id: int | str, size: str, *, max_age: int | None = None) -> tuple[bytes, str] | None:
         """(bytes, extension) of a stored file, marking it as used; ``None`` on a miss."""
         with self._lock:
             row = self._db.execute(
@@ -183,7 +183,10 @@ class ArtworkStore:
             if row is None:
                 return None
             try:
-                body = self._path(image_id, size, row[0]).read_bytes()
+                path = self._path(image_id, size, row[0])
+                if max_age is not None and time.time() - path.stat().st_mtime >= max_age:
+                    return None
+                body = path.read_bytes()
             except OSError:
                 self._db.execute("DELETE FROM image_file WHERE image_id=? AND size=?", (image_id, size))
                 self._db.commit()
@@ -193,13 +196,15 @@ class ArtworkStore:
             self._db.commit()
         return body, row[0]
 
-    def put_file(self, image_id: int, size: str, ext: str, body: bytes, *, protected: bool = False) -> bool:
+    def put_file(self, image_id: int | str, size: str, ext: str, body: bytes, *, protected: bool = False) -> bool:
         """Store a file and evict to stay within the budget. ``False`` when it can never fit."""
-        if size not in SIZES or len(body) > self.budget:
+        if size not in (*SIZES, "owned") or len(body) > self.budget:
             return False
         path = self._path(image_id, size, ext)
         tmp = path.with_name(path.name + ".tmp")
         with self._lock:
+            previous = self._db.execute(
+                "SELECT ext FROM image_file WHERE image_id=? AND size=?", (image_id, size)).fetchone()
             tmp.write_bytes(body)
             os.replace(tmp, path)
             protected = protected or self._db.execute(
@@ -207,6 +212,8 @@ class ArtworkStore:
             self._db.execute("INSERT OR REPLACE INTO image_file VALUES (?,?,?,?,?,?)",
                              (image_id, size, ext, len(body), self._clock(), 1 if protected else 0))
             self._db.commit()
+            if previous and previous[0] != ext:
+                self._path(image_id, size, previous[0]).unlink(missing_ok=True)
             self._evict(keep=(image_id, size))
         return True
 
@@ -221,7 +228,7 @@ class ArtworkStore:
         with self._lock:
             return self._db.execute("SELECT COALESCE(SUM(bytes),0) FROM image_file").fetchone()[0]
 
-    def _evict(self, *, keep: tuple[int, str]) -> None:
+    def _evict(self, *, keep: tuple[int | str, str]) -> None:
         total = self.total_bytes()
         if total <= self.budget:
             return

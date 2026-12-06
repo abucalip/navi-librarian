@@ -4,7 +4,7 @@ Navidrome numbers a song within its disc (``discNumber`` plus ``track``), while 
 tracklist providers number tracks straight through the whole album. For an album whose library
 songs span several discs, owned tracks keep their own disc and number, and a track the library
 lacks takes the disc implied by its neighbours in the provider's straight-through order.
-Single-disc albums are left exactly as they were (no ``disc_number`` key).
+Owned tracks always include their disc number, defaulting to one when untagged.
 """
 
 from __future__ import annotations

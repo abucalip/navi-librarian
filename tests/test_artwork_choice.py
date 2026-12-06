@@ -124,7 +124,7 @@ class ChoiceTests(unittest.TestCase):
             self.assertEqual(self.client.get("/api/owned/artwork/al-1").content, JPEG)
         with mock.patch.object(self.service, "index", return_value=view), self._group(), \
                 mock.patch.object(navidrome_client, "cover_art", return_value=("image/jpeg", big)):
-            self.assertEqual(self.client.get("/api/owned/artwork/al-1").content, big)       # big enough: keep
+            self.assertEqual(self.client.get("/api/owned/artwork/al-1", params={"size": 301}).content, big)       # big enough: keep
 
     def test_album_payload_carries_the_pick(self):
         from discovery.search.album_page import album_sections

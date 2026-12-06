@@ -7,12 +7,14 @@ ListenBrainz has none or no MBID is known. Missing Essentials can supplement the
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 from typing import Any
 
 from discovery.search.cache import provider_cache_key, read_or_revalidate, write_cached
 from discovery.search.index import OwnedData
 from discovery.search.normalize import normalize_key
 from discovery.search.providers import DEEZER, LISTENBRAINZ, ProviderError
+from discovery.search.query import playback_fields
 
 TOP_SONGS_LIMIT = 10
 
@@ -73,11 +75,33 @@ def _dedupe(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return output[:TOP_SONGS_LIMIT]
 
 
-def _owned_titles(data: OwnedData | None, artist_id: str | None) -> set[str]:
+def _owned_songs(data: OwnedData | None, artist_id: str | None) -> dict[str, list[dict[str, Any]]]:
     if data is None or not artist_id:
-        return set()
+        return {}
     members = set(data.artist_identities.groups.get(artist_id, (artist_id,)))
-    return {song["name_key"] for song in data.songs if song["artist_id"] in members}
+    songs = defaultdict(list)
+    for song in data.songs:
+        if song["artist_id"] in members:
+            songs[song["name_key"]].append(song)
+    return songs
+
+
+def _top_song(record, position, source, songs):
+    candidates = songs.get(normalize_key(record["name"]), ())
+    item = {
+        "rank": position, "name": record["name"], "listen_count": record["listen_count"],
+        "source": source, "recording_mbid": record["recording_mbid"],
+        "owned": bool(candidates), "album": record["album"],
+    }
+    if candidates:
+        album_key = normalize_key(record["album"] or "")
+        choice = min(candidates, key=lambda song: (
+            not (record["recording_mbid"] and song.get("recording_mbid") == record["recording_mbid"]),
+            normalize_key(song["album"]) != album_key,
+            song["id"],
+        ))
+        item.update(playback_fields(choice))
+    return item
 
 
 def _source_records(network, key: str, fetch, *, remaining, cancelled):
@@ -151,17 +175,7 @@ def top_songs(
     if source is None and records is None:
         return {"section": "top_songs", "available": False, "complete": False,
                 "reason": "source_disabled", "items": []}
-    owned = _owned_titles(owned_data, artist_id)
-    items = [
-        {
-            "rank": position,
-            "name": record["name"],
-            "listen_count": record["listen_count"],
-            "source": source,
-            "recording_mbid": record["recording_mbid"],
-            "owned": normalize_key(record["name"]) in owned,
-            "album": record["album"],
-        }
-        for position, record in enumerate(records or [], start=1)
-    ]
+    owned = _owned_songs(owned_data, artist_id)
+    items = [_top_song(record, position, source, owned)
+             for position, record in enumerate(records or [], start=1)]
     return {"section": "top_songs", "available": True, "complete": True, "reason": None, "items": items}

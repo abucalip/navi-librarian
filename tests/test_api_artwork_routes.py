@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.api.artwork as routes
+from app.api.owned_artwork import router as owned_artwork_router
 from app.api.dependencies import get_librarian
 from app.security.app_login_middleware import create_app_login_middleware
 from intelligence.artwork import ArtworkService, ArtworkStore
@@ -27,6 +28,7 @@ class ArtworkRoutes(unittest.TestCase):
         self.addCleanup(self.service._pool.shutdown)
         api = FastAPI()
         api.include_router(routes.router)
+        api.include_router(owned_artwork_router)
         api.dependency_overrides[get_librarian] = lambda: FakeLibrarian(self.tmp.name)
         api.dependency_overrides[routes.get_service] = lambda: self.service
         self.api = api
@@ -62,12 +64,13 @@ class ArtworkRoutes(unittest.TestCase):
         self.assertEqual((r.status_code, r.headers["content-type"]), (200, "application/pdf"))
         self.assertIn("sandbox", r.headers["content-security-policy"])
 
-    def test_both_routes_need_the_session(self):
+    def test_artwork_routes_need_the_session(self):
         self.api.middleware("http")(create_app_login_middleware(
             auth_configured=lambda: True, session_username=lambda token: None, cookie_name="c"))
         client = TestClient(self.api)
         self.assertEqual(client.get("/api/artwork/index", params={"rgid": RG}).status_code, 401)
         self.assertEqual(client.get("/api/artwork/image/10").status_code, 401)
+        self.assertEqual(client.get("/api/owned/artwork/al-1").status_code, 401)
         self.assertEqual(self.fetch.release_calls, 0)
 
 

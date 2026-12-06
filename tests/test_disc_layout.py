@@ -55,11 +55,11 @@ class OwnedTracksTests(unittest.TestCase):
         self.assertEqual([(t["disc_number"], t["title"]) for t in owned_tracks(data, "al1")],
                          [(1, "Untagged"), (2, "Second Disc")])
 
-    def test_a_single_disc_album_is_unchanged_and_has_no_disc_key(self):
+    def test_a_single_disc_album_has_explicit_disc_one(self):
         for songs in ([_song("s1", "One", 1), _song("s2", "Two", 2)], [_song("s1", "One", 1, 1), _song("s2", "Two", 2, 1)]):
             tracks = owned_tracks(_data(songs), "al1")
             self.assertEqual([t["track_number"] for t in tracks], [1, 2])
-            self.assertTrue(all("disc_number" not in t for t in tracks))
+            self.assertEqual([t["disc_number"] for t in tracks], [1, 1])
 
 
 class MarkedTracksTests(unittest.TestCase):
@@ -89,10 +89,10 @@ class MarkedTracksTests(unittest.TestCase):
         self.assertEqual([(t["title"], t["disc_number"], t["track_number"]) for t in marked],
                          [("Opening Remastered", 1, 1), ("Disc Two Opener", 2, 1)])
 
-    def test_single_disc_marking_is_unchanged(self):
+    def test_single_disc_marking_adds_disc_one_to_owned_tracks(self):
         songs = _data([_song("s1", "A", 1), _song("s2", "B", 2)]).songs
         marked = mark_owned_tracks(_provider("A", "B", "C"), songs)
-        self.assertTrue(all("disc_number" not in t for t in marked))
+        self.assertEqual([t.get("disc_number") for t in marked], [1, 1, None])
         self.assertEqual([t["owned"] for t in marked], [True, True, False])
 
 

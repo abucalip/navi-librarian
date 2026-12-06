@@ -35,7 +35,7 @@ from discovery.search.index import OwnedData
 from discovery.search.merge import OwnedKeys
 from discovery.search.normalize import normalize_key
 from discovery.search.quality_label import album_quality_label
-from discovery.search.query import artwork_url
+from discovery.search.query import artwork_url, playback_fields
 
 ALBUM_SECTION_ORDER = ("album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums")
 # A provider track and a library song with the same number and a length within this many seconds are one track.
@@ -65,16 +65,13 @@ def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
         (s for s in data.songs if s["album_id"] == album_id),
         key=lambda s: (disc_of(s), s["track_number"] is None, s["track_number"] or 0, s["name"].casefold()),
     )
-    multi = is_multi_disc(songs)
     seen_on_disc: dict[int, int] = {}
     tracks = []
     for s in songs:
         disc = disc_of(s)
         seen_on_disc[disc] = seen_on_disc.get(disc, 0) + 1
-        track = {"track_number": s["track_number"] or seen_on_disc[disc], "title": s["name"],
+        track = {**playback_fields(s), "track_number": s["track_number"] or seen_on_disc[disc], "title": s["name"],
                  "duration_seconds": s["duration"] or 0, "owned": True}
-        if multi:
-            track["disc_number"] = disc
         tracks.append(track)
     return tracks
 
@@ -141,7 +138,10 @@ def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]
             unmatched.remove(song)
             matched[index] = song
     items = [
-        {**track, "owned": True} if index in matched else {**track, "owned": False}
+        {
+            **track, **playback_fields(matched[index]), "owned": True,
+            "track_number": matched[index]["track_number"] or track["track_number"],
+        } if index in matched else {**track, "owned": False}
         for index, track in enumerate(provider)
     ]
     if multi and matched:
@@ -151,11 +151,10 @@ def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]
     extras = sorted(unmatched, key=lambda s: (disc_of(s), s["track_number"] is None, s["track_number"] or 0, s["name"].casefold()))
     for song in extras:
         extra = {
+            **playback_fields(song),
             "track_number": song["track_number"] or len(items) + 1,
             "title": song["name"], "duration_seconds": song["duration"] or 0, "owned": True,
         }
-        if multi:
-            extra["disc_number"] = disc_of(song)
         items.append(extra)
     if multi and matched:
         items.sort(key=lambda t: (t["disc_number"], t["track_number"]))
