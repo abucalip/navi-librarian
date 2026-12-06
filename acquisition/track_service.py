@@ -375,14 +375,21 @@ def watch_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], se
                 clock: Any = time, poll_seconds: float = 2) -> None:
     """Poll one queued song; import it when it is complete and verified on disk."""
     artist, job_album = ctx["artist"], ctx["job_album"]
-    download_root = Path(str(settings.get("slskd_downloads_path")
-                             or runtime.settings_defaults["slskd_downloads_path"])).expanduser().resolve()
     file = candidate["track_file"]
     job = _find_job(runtime, artist, job_album)
     done = (job or {}).get("status") == "download_complete_waiting_for_folder"
-    if not done:
-        base_url, api_key, _ = runtime.slskd_config()
+    current_settings: dict[str, Any] = {}
+    try:
+        base_url, api_key, current_settings = runtime.slskd_config()
         headers = {"X-API-KEY": api_key}
+    except ValueError:
+        if not done:
+            raise
+    download_root = Path(str(
+        (current_settings or {}).get("slskd_downloads_path")
+        or settings.get("slskd_downloads_path")
+        or runtime.settings_defaults["slskd_downloads_path"]
+    )).expanduser().resolve()
     deadline = clock.monotonic() + WATCH_SECONDS
     last_bytes, last_progress_at = 0, clock.monotonic()
     retries, last_retry_at, failed_since = 0, None, None

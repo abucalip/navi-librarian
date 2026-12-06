@@ -136,6 +136,22 @@ class AcquisitionWatcherTests(unittest.TestCase):
         self.assertEqual(len(self.calls["imports"]), 1)
         self.assertEqual(self.calls["imports"][0][2], verified)
 
+    def test_current_slskd_downloads_path_overrides_stale_saved_settings(self):
+        current_downloads = self.root / "current-downloads"
+        seen_roots = []
+        self.services["slskd_config"] = lambda: (
+            "http://slskd", "secret", {"slskd_downloads_path": str(current_downloads)}
+        )
+        self.services["locate_completed_album"] = lambda root, _cand: (
+            seen_roots.append(root) or (current_downloads / "Album")
+        )
+        watch_and_import_album(
+            "Artist", "Album", dict(self.candidate),
+            {"slskd_downloads_path": str(self.root / "stale-downloads")},
+            services=self.services,
+        )
+        self.assertEqual(seen_roots, [current_downloads])
+
 
 
 class FakeThread:

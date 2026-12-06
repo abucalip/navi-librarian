@@ -500,6 +500,28 @@ class WatchTests(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertTrue(self.lib.downloads.is_dir())
 
+    def test_a_flat_collision_suffixed_download_is_imported(self):
+        source = self.lib.downloads / "04 Time_1.flac"
+        (self.folder / "04 Time.flac").rename(source)
+        self.folder.rmdir()
+        self.lib.transfers = [self.done_record()]
+        self.watch()
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertFalse(source.exists())
+        self.assertEqual(Path(self.job()["details"]["destination"]).read_bytes(), b"audio")
+
+    def test_waiting_song_uses_current_downloads_path_over_stale_job_settings(self):
+        moved_root = self.lib.root / "moved-downloads"
+        moved_root.mkdir()
+        (self.folder / "04 Time.flac").rename(moved_root / "04 Time.flac")
+        self.folder.rmdir()
+        self.settings = {"slskd_downloads_path": str(self.lib.root / "stale-downloads")}
+        self.lib.slskd_config = lambda: ("http://slskd", "key", {"slskd_downloads_path": str(moved_root)})
+        self.lib.update_status(self.ctx["artist"], self.ctx["job_album"], "download_complete_waiting_for_folder")
+        self.watch()
+        self.assertEqual(self.job()["status"], "imported")
+        self.assertEqual(Path(self.job()["details"]["destination"]).read_bytes(), b"audio")
+
     def test_a_waiting_song_resumes_in_a_custom_folder_after_slskd_clears_the_record(self):
         self.folder.rename(self.lib.downloads / "custom")
         self.lib.update_status(self.ctx["artist"], self.ctx["job_album"], "download_complete_waiting_for_folder")
