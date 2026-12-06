@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -93,6 +93,7 @@ def artist_page(
     life_span: ActiveYearsReader | None = None,
     influences: InfluencesReader | None = None,
     language: str = "en",
+    cached_bio: Callable[[str], dict | None] | None = None,
 ) -> ArtistPage:
     """Build every section for one artist key, or report why the key cannot be served.
 
@@ -164,7 +165,9 @@ def artist_page(
     if influences is not None:
         sections["influences"] = _influences_section(influences, artist.get("mbid"))
     page = ArtistPage("ok", capabilities, sections)
-    if bio:
+    if not bio and cached_bio is not None:
+        bio = cached_bio(artist["name"])
+    if bio and bio.get("bio"):
         capabilities["sections"]["bio"] = availability(True)
         bio_source = bio.get("source") or "wikidata"
         if network is None:

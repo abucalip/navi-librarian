@@ -203,6 +203,13 @@ class AlbumYearsRequest(BaseModel):
     items: list[AlbumYearItem] = Field(max_length=60)
 
 
+def cached_artist_bio(name: str):
+    """Read the existing biography caches without loading or refreshing providers."""
+    key = name.casefold()
+    return (_artist_bio_cache.peek(key + ":library")
+            or persistent_metadata.read("artist-bio:v8:" + key, _ARTIST_BIO_CACHE_TTL))
+
+
 # A found release year does not change, so it is kept in the app's persistent metadata cache and
 # survives restarts (the in-memory catalog cache does not). Only found years are stored: an album
 # with no match may be matched later. `librarian` is the route dependency; called without it
@@ -219,6 +226,11 @@ def _stored_year(librarian, artist, album):
         return int(value) if value else None
     except Exception:
         return None
+
+
+def cached_album_year(librarian, artist: str, album: str):
+    """Read a stored release year without calling the provider."""
+    return _stored_year(librarian, artist, album)
 
 
 def _store_year(librarian, artist, album, year):
@@ -405,6 +417,13 @@ def album_description(artist: str, album: str) -> dict:
         stored_ttl=album_page_sources.DESCRIPTION_TTL)
 
 
+def cached_album_description(artist: str, album: str):
+    """Read the existing description caches without loading or refreshing providers."""
+    return (_album_description_cache.peek((artist.casefold(), album.casefold()))
+            or persistent_metadata.read(album_page_sources.description_store_key(artist, album),
+                                        album_page_sources.DESCRIPTION_TTL))
+
+
 @router.get("/api/album-description")
 def album_description_route(artist: str = "", album: str = ""):
     artist, album = artist.strip()[:180], album.strip()[:180]
@@ -513,6 +532,14 @@ def _review_sources(artist: str, album: str, allow_stale=False, stale=None):
     asks += [(name, lambda n=name, site=site: _wordpress_review(n, site, artist, album))
              for name, site in _WORDPRESS_REVIEW_SITES]
     return [lambda n=name, ask=ask: _outlet_review(n, artist, album, ask, allow_stale, stale) for name, ask in asks]
+
+
+def cached_album_reviews(artist: str, album: str, mbid: str):
+    """Read the assembled reviews without scheduling a refresh."""
+    key = (artist.casefold(), album.casefold(), mbid)
+    return (_review_cache.peek(key)
+            or persistent_metadata.read(album_review_sources.list_store_key(artist, album, mbid),
+                                        _REVIEWS_MAX_STALE))
 
 
 def album_reviews_for(artist: str, album: str, mbid: str = "") -> dict:

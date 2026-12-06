@@ -19,6 +19,9 @@ from app.services.similar_precompute import network_kwargs
 from app.services.similar_precompute import snapshot_lists as _snapshot_lists
 from app.services.stale_refresh import DISCOVERY_REFRESHER
 from app.api.insights import STORE_FILE
+from app.api.metadata import (
+    cached_album_description, cached_album_reviews, cached_album_year, cached_artist_bio,
+)
 from discovery import store as discovery_store
 from discovery.identity import IdentityJob, load_identities
 from discovery.search.album_page import ALBUM_SECTION_ORDER, album_sections, find_album
@@ -207,8 +210,15 @@ def _artwork_choice(librarian, album) -> int | None:
 def owned_view(librarian):
     """Trigger a background refresh if needed, then read the last known-good state."""
     index = owned_index_for(librarian)
-    index.ensure(navidrome_generation(librarian._discovery_settings_read))
-    return index.view()
+    generation = navidrome_generation(librarian._discovery_settings_read)
+    index.ensure(generation)
+    return index.view(generation=generation)
+
+
+def _local_owned_view(librarian):
+    return owned_index_for(librarian).view(
+        generation=navidrome_generation(librarian._discovery_settings_read),
+    )
 
 
 def _wants_stream(request: Request) -> bool:
@@ -361,6 +371,7 @@ def artist(
     lang: str | None = None,
     offline: bool = False,
     redirect: bool = False,
+    enrich: bool = True,
     librarian=Depends(get_librarian),
 ):
     """Artist page. ``mbid`` is accepted for provider lookups; it never selects the owned artist.
@@ -369,21 +380,23 @@ def artist(
     """
     started = time.monotonic()
     try:
-        view = owned_view(librarian)
+        view = owned_view(librarian) if enrich else _local_owned_view(librarian)
         normalized = normalize_key(key)
         requested_language = lang or request.headers.get("accept-language", "en").split(",", 1)[0].split(";", 1)[0]
         language = requested_language.split("-", 1)[0].lower()
         if redirect and view.data is not None:
             status, canonical, _ = find_artist(view.data, normalized, id)
             if status == "ok" and (canonical["key"] != normalized or id not in (None, canonical["id"])):
-                query = urlencode({"id": canonical["id"], "lang": language, "offline": str(offline).lower()})
+                query = urlencode({"id": canonical["id"], "lang": language, "offline": str(offline).lower(),
+                                   "enrich": str(enrich).lower()})
                 location = f"/api/artists/{quote(canonical['key'], safe='')}?{query}"
                 return RedirectResponse(location, status_code=301, headers={"Cache-Control": "no-store"})
         page = artist_page(
             view,
             normalized,
             id,
-            network=None if offline else artist_network_for(librarian),
+            network=artist_network_for(librarian) if enrich and not offline else None,
+            cached_bio=None if enrich else cached_artist_bio,
             name=(name or "").strip()[:200] or None,
             mbid=mbid,
             defer_network=_wants_stream(request),
@@ -456,6 +469,7 @@ def album(
     name: str | None = None,
     year: int | None = None,
     mbid: str | None = None,
+    enrich: bool = True,
     librarian=Depends(get_librarian),
 ):
     """Album page: header, tracklist, similar artists and similar unowned albums.
@@ -465,19 +479,24 @@ def album(
     """
     started = time.monotonic()
     artist_key, album_key = normalize_key(artist_key), normalize_key(album_key)
-    view = owned_view(librarian)
+    view = owned_view(librarian) if enrich else _local_owned_view(librarian)
     data = view.data if view.state in (STATE_FRESH, STATE_STALE) else None
     owned_entry = find_album(data, artist_key, album_key, id) if data else None
     shown_artist, shown_name = (artist or "").strip()[:200], (name or "").strip()[:200]
-    if owned_entry is None and not (shown_artist and shown_name):
+    if not enrich and data is None:
+        return JSONResponse(
+            status_code=503,
+            content={"code": view.reason, "message": "The owned index is not ready."},
+        )
+    if owned_entry is None and (not enrich or not (shown_artist and shown_name)):
         return JSONResponse(
             status_code=404,
             content={"code": "unknown_album", "message": "No album matches this key."},
         )
-    network = artist_network_for(librarian)
+    network = artist_network_for(librarian) if enrich else None
     capabilities = {
         "sections": {section: {"available": True, "reason": None} for section in ALBUM_SECTION_ORDER},
-        "sources": dict(network.sources),
+        "sources": dict(network.sources) if network else {},
         "owned_index": {"available": data is not None, "reason": view.reason, "state": view.state},
     }
     sections_iter = album_sections(
@@ -487,7 +506,28 @@ def album(
         edition_identity=load_album(
             librarian.DATA_DIR / STORE_FILE, data.generation, owned_entry,
         ) if owned_entry else None,
+        cached_description=cached_album_description(owned_entry["artist"], owned_entry["name"])
+        if not enrich and owned_entry else None,
+        cached_year=cached_album_year(librarian, owned_entry["artist"], owned_entry["name"])
+        if not enrich and owned_entry and owned_entry["year"] is None else None,
     )
+    section_order = ALBUM_SECTION_ORDER
+    if not enrich:
+        local_sections = list(sections_iter)
+        reviews = cached_album_reviews(
+            owned_entry["artist"], owned_entry["name"], owned_entry.get("release_group_mbid") or mbid or "",
+        )
+        if reviews:
+            section_order += ("reviews",)
+            local_sections.append({
+                "section": "reviews", "available": True, "complete": True, "reason": None, "reviews": reviews,
+            })
+        available = {section["section"] for section in local_sections}
+        capabilities["sections"] = {
+            section: {"available": section in available, "reason": None if section in available else NOT_IN_BUILD}
+            for section in section_order
+        }
+        sections_iter = iter(local_sections)
 
     def finish(partial: bool) -> dict:
         return {"elapsed_ms": _elapsed_ms(started), "deadline_hit": partial, "partial": partial}
@@ -504,9 +544,9 @@ def album(
         return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-store"})
     collected = {section["section"]: section for section in sections_iter}
     sections = {}
-    for section_name in ALBUM_SECTION_ORDER:
+    for section_name in section_order:
         entry = collected.get(section_name) or {
-            "available": False, "complete": False, "reason": "deadline", "items": []}
+            "available": False, "complete": False, "reason": "deadline" if enrich else NOT_IN_BUILD, "items": []}
         sections[section_name] = {k: v for k, v in entry.items() if k != "section"}
     partial = any(s["reason"] in ("deadline", "source_failed") for s in sections.values())
     return {"capabilities": capabilities, "sections": sections, "done": finish(partial)}

@@ -292,7 +292,7 @@ def similar_albums(
 
 
 def album_sections(
-    network: ArtistNetwork,
+    network: ArtistNetwork | None,
     data: OwnedData | None,
     *,
     album: dict[str, Any] | None,
@@ -303,17 +303,12 @@ def album_sections(
     release_group_mbid: str | None,
     artwork_choice: int | None = None,
     edition_identity: dict | None = None,
+    cached_description: dict | None = None,
+    cached_year: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield each section object as it completes. ``album`` is the owned index entry, if any."""
-    owned = OwnedKeys(data)
     owned_artist = next((a for a in (data.artists if data else ()) if a["key"] == artist_key), None)
-    artist_id = owned_artist["id"] if owned_artist else None
-    cancelled = threading.Event()
-    deadline_at = network.clock() + network.deadline_seconds
-
-    def remaining() -> float:
-        return deadline_at - network.clock()
-
+    library_genre = (album or {}).get("genre") or (owned_artist or {}).get("genre")
     place = library_position(data, album)
     yield _available("album", "album", {
         "name": album["name"] if album else name,
@@ -345,11 +340,29 @@ def album_sections(
     if early_tracks:
         yield _available("tracks", "items", early_tracks)
 
+    known_year = album["year"] if album else year
+    if network is None:
+        if not early_tracks:
+            yield _available("tracks", "items", [])
+        if library_genre:
+            yield _available("genre", "genre", library_genre.casefold())
+        if known_year is not None or cached_year is not None:
+            yield _available("year", "year", known_year if known_year is not None else cached_year)
+        if cached_description:
+            yield _available("description", "description", cached_description)
+        return
+
+    owned = OwnedKeys(data)
+    artist_id = owned_artist["id"] if owned_artist else None
+    cancelled = threading.Event()
+    deadline_at = network.clock() + network.deadline_seconds
+
+    def remaining() -> float:
+        return deadline_at - network.clock()
+
     shown_artist = album["artist"] if album else artist
     shown_name = album["name"] if album else name
     rg_mbid = (album or {}).get("release_group_mbid") or release_group_mbid
-
-    known_year = album["year"] if album else year
 
     def year_job() -> dict[str, Any]:
         found = network.album_year(shown_artist, shown_name) if network.album_year else None
@@ -403,7 +416,6 @@ def album_sections(
             submit(similar_job): "similar_artists",
             submit(description_job): "description",
         }
-        library_genre = (album or {}).get("genre") or (owned_artist or {}).get("genre")
         if library_genre:
             yield _available("genre", "genre", library_genre.casefold())
         else:

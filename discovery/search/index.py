@@ -370,9 +370,11 @@ class OwnedIndex:
         self._refresh_requested = False
         self._retry_at = 0.0
 
-    def view(self) -> IndexView:
+    def view(self, *, generation: Any = None) -> IndexView:
         """Return the current state without triggering or waiting for a build."""
         with self._lock:
+            if generation is not None and generation != self._generation:
+                return IndexView(STATE_BUILDING, None, _UNAVAILABLE_REASON[STATE_BUILDING])
             reason = None
             if self._state in _UNAVAILABLE_REASON:
                 reason = _UNAVAILABLE_REASON[self._state]

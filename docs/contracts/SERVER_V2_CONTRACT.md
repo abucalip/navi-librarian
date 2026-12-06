@@ -302,3 +302,14 @@ Authenticated `GET /api/discovery/cover-color?color=3b82f6` with `Cache-Control:
 - Each item includes `release_mbid`, `artist`, `album`, `rgb` (three integers or null), `distance`, `cover_url` (Cover Art Archive thumbnail or null), `owned`, `album_id`, `artist_key`, and `album_key`. Results sort by increasing ListenBrainz distance, with source order on ties. Each release MBID appears once.
 - Ownership uses the current index, including on cache hits. Exact release MBID wins, then a unique normalized artist/title pair with no local release MBID. Without index data, `owned` is null. For album navigation, use `/api/albums/{artist_key}/{album_key}` with `id=album_id` for owned entries or `artist` and `name=album` for other entries.
 - The public source read requires configured ListenBrainz settings in Discair and uses shared pacing. The server caches up to 256 colors per process (24 hours for results, one hour for empty responses). Upstream failures return `unavailable` and can be retried.
+
+
+### Local-first artist and album detail
+
+Send `enrich=false` to `GET /api/artists/{key}` or `GET /api/albums/{artist_key}/{album_key}`
+for owned detail from the current index and local caches. This mode makes no provider requests.
+The JSON envelope is unchanged. Stored album reviews, when present, appear in the optional
+`sections.reviews.reviews` object. Unloaded enrichment uses `not_in_build`. An unavailable index
+is reported in artist capabilities and as HTTP 503 for album detail. Send a second request with
+`enrich=true` to load provider sections, optionally as SSE. Omission retains the enriched
+response for existing web, macOS and Android clients.
