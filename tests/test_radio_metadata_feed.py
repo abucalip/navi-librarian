@@ -883,3 +883,133 @@ def test_poller_deduplicates_in_flight_polls():
     assert calls == 1
     assert poller.cached("s1") is not None
     assert poller.cached("s1").raw_title == "Boards Of Canada - Roygbiv"
+
+
+def test_store_discovered_feed_crud(tmp_path):
+    from integrations.radio.store import RadioStore
+
+    store = RadioStore(tmp_path / "radio.sqlite3")
+    assert store.get_discovered_feed("s1") is None
+
+    store.save_discovered_feed("s1", "https://station.example.org/api/now.json", "generic_json", 1234.0)
+    saved = store.get_discovered_feed("s1")
+    assert saved == {
+        "active_url": "https://station.example.org/api/now.json",
+        "resolved_kind": "generic_json",
+        "discovered_at": 1234.0,
+    }
+
+    store.save_discovered_feed("s1", "https://station.example.org/api/v2/now.json", "generic_json", 2000.0)
+    assert store.get_discovered_feed("s1")["active_url"] == "https://station.example.org/api/v2/now.json"
+
+    store.delete_discovered_feed("s1")
+    assert store.get_discovered_feed("s1") is None
+
+
+def test_poller_persists_discovered_feed_across_restart(tmp_path):
+    from integrations.radio.store import RadioStore
+
+    store = RadioStore(tmp_path / "radio.sqlite3")
+    requested_urls: list[str] = []
+    current_track = {"artist": "Artist B", "title": "Track B", "cover_url": "https://cdn.example.org/b.jpg"}
+
+    def handler(request):
+        url = str(request.url)
+        requested_urls.append(url)
+        if url == "https://station.example.org/":
+            return httpx.Response(
+                200,
+                text='<html><head><link rel="alternate" type="application/json" href="/api/now.json"></head></html>',
+                headers={"content-type": "text/html"},
+            )
+        if url == "https://station.example.org/api/now.json":
+            return httpx.Response(200, json=current_track, headers={"content-type": "application/json"})
+        return httpx.Response(404)
+
+    spec = metadata_feed.FeedSpec(kind="auto_url", url="https://station.example.org/", source="auto")
+
+    # First run: discovers /api/now.json from homepage and persists it.
+    poller1 = metadata_feed.MetadataFeedPoller(
+        clock=_FakeClock(1000.0),
+        wall_clock=lambda: 5000.0,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    poller1.touch("s1")
+    track1 = poller1.poll_if_due("s1", spec, store=store)
+    assert track1 is not None
+    assert track1.raw_title == "Artist B - Track B"
+    assert track1.cover_url == "https://cdn.example.org/b.jpg"
+    assert requested_urls == [
+        "https://station.example.org/",
+        "https://station.example.org/api/now.json",
+    ]
+    assert store.get_discovered_feed("s1") == {
+        "active_url": "https://station.example.org/api/now.json",
+        "resolved_kind": "generic_json",
+        "discovered_at": 5000.0,
+    }
+
+    # Simulate server restart with a brand-new poller and a new track C.
+    requested_urls.clear()
+    current_track.update({"artist": "Artist C", "title": "Track C", "cover_url": "https://cdn.example.org/c.jpg"})
+    poller2 = metadata_feed.MetadataFeedPoller(
+        clock=_FakeClock(2000.0),
+        wall_clock=lambda: 6000.0,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    poller2.touch("s1")
+    track2 = poller2.poll_if_due("s1", spec, store=store)
+    assert track2 is not None
+    assert track2.raw_title == "Artist C - Track C"
+    assert track2.cover_url == "https://cdn.example.org/c.jpg"
+    # Went straight to the persisted API URL without re-fetching the homepage.
+    assert requested_urls == ["https://station.example.org/api/now.json"]
+
+
+def test_poller_invalidates_stale_persisted_feed_and_rediscovers(tmp_path):
+    from integrations.radio.store import RadioStore
+
+    store = RadioStore(tmp_path / "radio.sqlite3")
+    store.save_discovered_feed("s1", "https://station.example.org/api/old.json", "generic_json", 1000.0)
+    clock = _FakeClock(1000.0)
+    requested_urls: list[str] = []
+
+    def handler(request):
+        url = str(request.url)
+        requested_urls.append(url)
+        if url == "https://station.example.org/api/old.json":
+            return httpx.Response(404)
+        if url == "https://station.example.org/":
+            return httpx.Response(
+                200,
+                text='<html><head><link rel="alternate" type="application/json" href="/api/new.json"></head></html>',
+                headers={"content-type": "text/html"},
+            )
+        if url == "https://station.example.org/api/new.json":
+            return httpx.Response(
+                200,
+                json={"artist": "Artist D", "title": "Track D", "cover_url": "https://cdn.example.org/d.jpg"},
+                headers={"content-type": "application/json"},
+            )
+        return httpx.Response(404)
+
+    poller = metadata_feed.MetadataFeedPoller(
+        clock=clock,
+        wall_clock=lambda: 7000.0,
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    spec = metadata_feed.FeedSpec(kind="auto_url", url="https://station.example.org/", source="auto")
+    poller.touch("s1")
+
+    # First poll hits the stale persisted URL, fails, and invalidates it in the store.
+    assert poller.poll_if_due("s1", spec, store=store) is None
+    assert store.get_discovered_feed("s1") is None
+    assert requested_urls == ["https://station.example.org/api/old.json"]
+
+    # After backoff, the next poll rediscovers /api/new.json and persists it.
+    clock.advance(60.0)
+    poller.touch("s1")
+    track = poller.poll_if_due("s1", spec, store=store)
+    assert track is not None
+    assert track.raw_title == "Artist D - Track D"
+    assert store.get_discovered_feed("s1")["active_url"] == "https://station.example.org/api/new.json"
