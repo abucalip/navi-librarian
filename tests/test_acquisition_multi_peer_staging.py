@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 
 from acquisition import completion, multi_peer_staging, status_service
 from acquisition.progress_snapshots import ProgressSnapshots
