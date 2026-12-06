@@ -3,7 +3,10 @@
 from urllib.parse import quote
 
 
-FAILED_TOKENS = {"failed", "errored", "cancelled", "canceled", "timedout"}
+FAILED_TOKENS = {
+    "failed", "errored", "cancelled", "canceled", "timedout",
+    "rejected", "aborted",
+}
 
 
 def state_tokens(value):
