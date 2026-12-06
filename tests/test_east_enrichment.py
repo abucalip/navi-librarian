@@ -297,18 +297,27 @@ def test_context_link_resolver_and_eligibility():
 
     client = _FakeHeadClient({
         "https://www.amar-foundation.org/ar/umm-kulthum/": 200,
+        "https://www.amar-foundation.org/ar/archive/": (200, "https://www.amar-foundation.org/contact/archive-request/"),
         "https://www.radiofrance.fr/personnes/mulatu-astatke": 200,
         "https://www.musicinafrica.net/directory/mulatu-astatke": 503,
+        "https://www.musicinafrica.net/directory/bach": (200, "https://musicinafrica.net/fr/directory/bachirou-diagne/"),
+        "https://www.musicinafrica.net/directory/cheb-khaled": (200, "https://musicinafrica.net/fr/directory/cheb-khaled/"),
         "https://www.britannica.com/biography/miles-davis": (200, "https://www.britannica.com/biography/Miles-Davis"),
         "https://www.britannica.com/topic/radiohead": (200, "https://www.britannica.com/topic/Radiohead"),
         "https://trouserpress.com/reviews/radiohead/": 200,
         "https://trouserpress.com/reviews/unknown-artist/": (200, "https://trouserpress.com/reviews/"),
         "https://www.treccani.it/enciclopedia/lucio-battisti/": 200,
         "https://www.treccani.it/enciclopedia/unknown-artist/": (200, "https://www.treccani.it/"),
-        "https://imslp.org/wiki/Category:Debussy,_Claude": 200,
+        "https://imslp.org/wiki/Category:Debussy,_Claude": (200, "https://imslp.org/wiki/Category:Debussy%2C_Claude"),
     })
     resolver = ContextLinkResolver(client)
     assert resolver.resolve("amar", slugs) == {"url": "https://www.amar-foundation.org/ar/umm-kulthum/"}
+    # Fuzzy/prefix CMS redirects are rejected when the final path segment does not match the slug.
+    assert resolver.resolve("amar", ("archive",)) == {}
+    assert resolver.resolve("music_in_africa", ("bach",)) == {}
+    assert resolver.resolve("music_in_africa", ("cheb-khaled",)) == {
+        "url": "https://musicinafrica.net/fr/directory/cheb-khaled/",
+    }
     assert resolver.resolve("radio_france", ("mulatu-astatke",)) == {
         "url": "https://www.radiofrance.fr/personnes/mulatu-astatke",
     }
@@ -331,7 +340,7 @@ def test_context_link_resolver_and_eligibility():
     assert resolver.resolve("treccani", ("unknown-artist",)) == {}
     # IMSLP formats Last,_First and skips groups.
     assert resolver.resolve("imslp", ("claude-debussy",), artist_type="Person") == {
-        "url": "https://imslp.org/wiki/Category:Debussy,_Claude",
+        "url": "https://imslp.org/wiki/Category:Debussy%2C_Claude",
     }
     assert resolver.resolve("imslp", ("claude-debussy",), artist_type="Group") == {}
 
