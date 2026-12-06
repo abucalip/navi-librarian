@@ -10,6 +10,7 @@ from discovery.search.multilingual_norm import exact_key
 from discovery.search.normalize import normalize_mbid
 
 _ID_KINDS = ("mbid", "discogs", "qid", "isni", "viaf")
+_BIO_LANGUAGES = frozenset(("ar", "fr", "en"))
 _COMPOUND_CREDIT = re.compile(r"[&+×]|\b(?:and|et|with|feat\.?|ft\.?|featuring|meets)\s", re.IGNORECASE)
 _VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 
@@ -131,7 +132,9 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
             details.append(part_data(parts, f"discogs_release:{discogs_release}", confirmed_discogs))
     biographies = {
         lang: item.data for name, item in parts.items()
-        if name.startswith("bio:") and (lang := name.removeprefix("bio:")) and item.basis == qid and item.data
+        if name.startswith("bio:")
+        and (lang := name.removeprefix("bio:")) in _BIO_LANGUAGES
+        and item.basis == qid and item.data
     }
     apple_spellings = []
     confirmed_apple = only(ids["apple"])
@@ -140,9 +143,9 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
             if not name.startswith("apple_bio:") or item.basis != confirmed_apple or not item.data:
                 continue
             lang = name.removeprefix("apple_bio:")
-            if not lang:
+            if lang not in _BIO_LANGUAGES:
                 continue
-            if item.data.get("bio") and lang not in biographies:
+            if item.data.get("bio"):
                 biographies[lang] = {**item.data, "source": item.data.get("source") or "apple_music"}
             if item.data.get("name"):
                 apple_spellings.append({

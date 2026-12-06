@@ -16,8 +16,9 @@ from app.api import library, search
 from app.services import artist_crosswalk_refresh as refresh
 from discovery.context_links import artist_context_links, eligible_context_providers
 from integrations.context_links import ContextLinkResolver, candidate_slugs
+from discovery.search.artist_identity import artist_evidence
 from discovery.search.index import IndexView, build_owned_data
-from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
+from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient, bio_matches_language
 from integrations.provider_gate import Lane, ProviderGate
 from intelligence.store import open_store
 from intelligence.store.artist_crosswalk import CachePart, load_crosswalk, read_parts, write_part
@@ -142,7 +143,9 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             if locale == "ar" and request.url.path.startswith("/eg/"):
                 return httpx.Response(200, text=_apple_page(APPLE_ID, "دحمان الحراشي", "<p>سيرة من أبل ميوزك.</p>"), request=request)
             if locale == "fr" and request.url.path.startswith("/fr/"):
-                return httpx.Response(200, text=_apple_page(APPLE_ID, "Dahmane El Harrachi", "<p>Bio Apple Music FR.</p>"), request=request)
+                return httpx.Response(200, text=_apple_page(APPLE_ID, "Dahmane El Harrachi", "<p>Biographie de l'artiste en français.</p>"), request=request)
+            if locale == "en" and request.url.path.startswith("/us/"):
+                return httpx.Response(200, text=_apple_page(APPLE_ID, "Dahmane El Harrachi", "<p>He was a famous Algerian chaabi singer and songwriter.</p>"), request=request)
             return httpx.Response(404, request=request)
         if host == "www.radiofrance.fr":
             return httpx.Response(200, request=request)
@@ -163,25 +166,72 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
     assert refresh.refresh_once(librarian, path, Event(), now=lambda: 1000.0) is None
     with closing(open_store(path)) as db:
         parts = read_parts(db, 1)["a"]
-    # Wikipedia covered 'en', so Apple Music filled 'ar' and 'fr' without duplicating 'en'.
+    # Apple Music fetches all supported locales (ar/fr/en) even when Wikipedia already has 'en', with a 180-day TTL.
     assert parts["bio:en"].data["bio"] == "English Wikipedia bio."
-    assert "apple_bio:en" not in parts
+    assert parts["bio:en"].retry_at == 1000.0 + 180 * 86400
+    assert parts["apple_bio:en"].data["bio"] == "He was a famous Algerian chaabi singer and songwriter."
     assert parts["apple_bio:ar"].data["bio"] == "سيرة من أبل ميوزك."
-    assert parts["apple_bio:fr"].data["bio"] == "Bio Apple Music FR."
+    assert parts["apple_bio:fr"].data["bio"] == "Biographie de l'artiste en français."
     assert parts["context_link:radio_france"].data["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
 
-    # Simulate an Apple Music outage after expiry: cached bios remain intact and artist page stays available.
+    # Simulate an Apple Music outage after 180-day expiry: cached bios remain intact and artist page stays available.
     def outage_handler(request: httpx.Request) -> httpx.Response:
         if request.url.host == "music.apple.com":
             raise httpx.ConnectError("Apple storefront unreachable", request=request)
         return ok_handler(request)
 
     monkeypatch.setattr(refresh.httpx, "Client", lambda: real_client(transport=httpx.MockTransport(outage_handler)))
-    assert refresh.refresh_once(librarian, path, Event(), now=lambda: 1000.0 + 40 * 86400) is None
+    assert refresh.refresh_once(librarian, path, Event(), now=lambda: 1000.0 + 190 * 86400) is None
     with closing(open_store(path)) as db:
         after_outage = read_parts(db, 1)["a"]
     assert after_outage["apple_bio:ar"].data["bio"] == "سيرة من أبل ميوزك."
-    assert after_outage["apple_bio:ar"].retry_at == 1000.0 + 40 * 86400 + 6 * 3600
+    assert after_outage["apple_bio:ar"].retry_at == 1000.0 + 190 * 86400 + 6 * 3600
+
+
+def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
+    assert bio_matches_language("سيرة فنية عربية عن المغني.", "ar") is True
+    assert bio_matches_language("He was born in Cairo and became a famous singer.", "ar") is False
+    assert bio_matches_language("Il est un chanteur célèbre de la musique algérienne.", "fr") is True
+    assert bio_matches_language("He was born in Algiers and became a famous singer of chaabi music.", "fr") is False
+    assert bio_matches_language("He was born in Algiers and became a famous singer.", "en") is True
+    assert bio_matches_language("Il est un chanteur célèbre de la musique algérienne.", "en") is False
+    assert bio_matches_language("ሙላቱ አስታጥቄ ኢትዮጵያዊ ሙዚቀኛ ነው።", "am") is False
+
+    _, lane, _ = _gate_lane(tmp_path)
+
+    def mismatch_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/eg/"):
+            return httpx.Response(200, text=_apple_page(APPLE_ID, "دحمان الحراشي", "<p>He was a famous singer from Algiers.</p>"), request=request)
+        if request.url.path.startswith("/ma/") and request.url.params.get("l") == "ar":
+            return httpx.Response(200, text=_apple_page(APPLE_ID, "دحمان الحراشي", "<p>سيرة فنية عربية موثقة.</p>"), request=request)
+        if request.url.path.startswith("/fr/") or request.url.path.startswith("/ma/"):
+            return httpx.Response(200, text=_apple_page(APPLE_ID, "Dahmane El Harrachi", "<p>He was a famous singer and songwriter from Algiers.</p>"), request=request)
+        return httpx.Response(404, request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(mismatch_handler)) as http:
+        client = AppleStorefrontClient(http, lane=lane)
+        ar = client.biography(APPLE_ID, "ar")
+        fr = client.biography(APPLE_ID, "fr")
+
+    assert ar["bio"] == "سيرة فنية عربية موثقة."
+    assert ar["storefront"] == "ma"
+    assert "bio" not in fr
+    assert fr["name"] == "Dahmane El Harrachi"
+
+    # Apple Music bio takes priority over Wikipedia; Amharic bios are excluded.
+    parts = {
+        "qid": CachePart(ARTIST_MBID + "|", {"qid": ["Q3011965"]}, 1, 10),
+        "wikidata": CachePart("Q3011965", {"ids": {"qid": ["Q3011965"], "apple": [APPLE_ID]}}, 1, 10),
+        "bio:en": CachePart("Q3011965", {"bio": "Wikipedia EN bio.", "source": "wikidata"}, 1, 10),
+        "bio:fr": CachePart("Q3011965", {"bio": "Biographie Wikipédia FR.", "source": "wikidata"}, 1, 10),
+        "bio:am": CachePart("Q3011965", {"bio": "የአማርኛ ታሪክ።", "source": "wikidata"}, 1, 10),
+        "apple_bio:en": CachePart(APPLE_ID, {"bio": "Apple Music EN bio.", "source": "apple_music"}, 1, 10),
+    }
+    evidence = artist_evidence({"id": "a", "name": "Dahmane El Harrachi", "mbid": ARTIST_MBID}, {}, None, [], parts)
+    assert evidence["biographies"]["en"]["bio"] == "Apple Music EN bio."
+    assert evidence["biographies"]["en"]["source"] == "apple_music"
+    assert evidence["biographies"]["fr"]["bio"] == "Biographie Wikipédia FR."
+    assert "am" not in evidence["biographies"]
 
 
 def test_context_link_resolver_and_eligibility():

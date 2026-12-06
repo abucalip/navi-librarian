@@ -11,7 +11,7 @@ from integrations.provider_gate import musicbrainz_lane
 MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 QID = re.compile(r"Q[1-9][0-9]*")
 NUMBER = re.compile(r"[1-9][0-9]*")
-LANGUAGES = ("ar", "fr", "en", "am")
+LANGUAGES = ("ar", "fr", "en")
 PROPERTIES = {
     "mbid": "P434", "discogs": "P1953", "viaf": "P214", "bnf": "P268",
     "loc": "P244", "isni": "P213", "apple": "P2850", "deezer": "P2722",

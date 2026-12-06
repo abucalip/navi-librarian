@@ -18,6 +18,48 @@ STOREFRONTS: dict[str, tuple[tuple[str, str], ...]] = {
 }
 _BIO_LIMIT = 4000
 _TIMEOUT = 6.0
+_ARABIC_LETTER = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]")
+_LATIN_LETTER = re.compile(r"[A-Za-z\u00C0-\u024F]")
+_WORD = re.compile(r"[A-Za-z\u00C0-\u024F]+")
+_FRENCH_CONTRACTION = re.compile(r"\b(?:l|d|qu|c|s|n|j|m|t)['’][a-z\u00C0-\u024F]", re.IGNORECASE)
+_FRENCH_DIACRITIC = re.compile(r"[éèêëàâäîïôöùûüçœæ]", re.IGNORECASE)
+_FRENCH_WORDS = frozenset({
+    "le", "la", "les", "des", "du", "de", "un", "une", "et", "est", "sont", "dans", "pour", "par",
+    "avec", "sur", "qui", "que", "aux", "au", "son", "sa", "ses", "en", "plus", "comme", "ce",
+    "cette", "ces", "mais", "ou", "où", "il", "elle", "ils", "elles", "biographie", "musique",
+    "chanteur", "chanteuse", "groupe", "français", "française", "né", "née",
+})
+_ENGLISH_WORDS = frozenset({
+    "the", "and", "of", "to", "in", "is", "was", "were", "for", "with", "his", "her", "their",
+    "from", "that", "this", "has", "have", "had", "are", "as", "by", "on", "at", "an", "who",
+    "which", "but", "not", "he", "she", "they", "born", "music", "singer", "band", "artist",
+})
+
+
+def bio_matches_language(text: str, lang: str) -> bool:
+    """Verify that a storefront biography matches the requested language and script."""
+    value = str(text or "").strip()
+    if not value:
+        return False
+    alpha_count = sum(1 for ch in value if ch.isalpha())
+    if alpha_count == 0:
+        return False
+    if lang == "ar":
+        arabic_count = len(_ARABIC_LETTER.findall(value))
+        return arabic_count >= 3 and (arabic_count / alpha_count) >= 0.5
+    if lang not in ("fr", "en"):
+        return False
+    latin_count = len(_LATIN_LETTER.findall(value))
+    if (latin_count / alpha_count) < 0.5:
+        return False
+    words = [word.casefold() for word in _WORD.findall(value)]
+    fr_score = sum(1 for word in words if word in _FRENCH_WORDS) + len(_FRENCH_CONTRACTION.findall(value))
+    if _FRENCH_DIACRITIC.search(value):
+        fr_score += 1
+    en_score = sum(1 for word in words if word in _ENGLISH_WORDS)
+    if lang == "fr":
+        return en_score <= fr_score
+    return fr_score <= en_score
 
 
 class AppleStorefrontClient:
@@ -65,7 +107,7 @@ class AppleStorefrontClient:
 
             answered = True
             bio, localized_name = parse_artist_profile(response.text, ident)
-            if bio:
+            if bio and bio_matches_language(bio, lang):
                 result = {
                     "bio": bio[:_BIO_LIMIT],
                     "url": str(response.url),

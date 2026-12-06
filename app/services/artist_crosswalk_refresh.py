@@ -28,7 +28,7 @@ from intelligence.store.artist_crosswalk import (
 from settings.service import discogs_token_and_source, navidrome_generation
 
 _LOG = logging.getLogger(__name__)
-_REFRESH = 30 * 86400
+_REFRESH = 180 * 86400
 _RETRY = 6 * 3600
 _BATCH = 12
 _REQUEST_LIMIT = 64
@@ -185,8 +185,6 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
     apple_id = only(ids.get("apple", ()))
     if apple_client is not None and apple_id:
         for lang in APPLE_BIO_LANGUAGES:
-            if part_data(parts, f"bio:{lang}", qid).get("bio"):
-                continue
             run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
     if context_resolver is not None:
         slugs = candidate_slugs(artist["name"], evidence["spellings"])
