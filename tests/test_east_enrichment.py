@@ -14,8 +14,13 @@ import httpx
 
 from app.api import library, search
 from app.services import artist_crosswalk_refresh as refresh
-from discovery.context_links import artist_context_links, eligible_context_providers
-from integrations.context_links import ContextLinkResolver, candidate_slugs
+from discovery.context_links import CONTEXT_LINK_SPECS, artist_context_links, eligible_context_providers
+from integrations.context_links import (
+    CONTEXT_LINK_PROVIDERS,
+    ContextLinkResolver,
+    candidate_slugs,
+    format_imslp_slug,
+)
 from discovery.search.artist_identity import artist_evidence
 from discovery.search.index import IndexView, build_owned_data
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient, bio_matches_language
@@ -149,7 +154,7 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             return httpx.Response(404, request=request)
         if host == "www.radiofrance.fr":
             return httpx.Response(200, request=request)
-        if host == "www.amar-foundation.org":
+        if request.method == "HEAD":
             return httpx.Response(404, request=request)
         raise AssertionError(f"Unexpected request: {request.url}")
 
@@ -235,23 +240,46 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 
 def test_context_link_resolver_and_eligibility():
-    assert eligible_context_providers(
+    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS)
+    assert len(CONTEXT_LINK_PROVIDERS) == 28
+    assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
+        "archive", "encyclopedia", "database", "editorial",
+    }
+
+    arab = eligible_context_providers(
         artist_name="Umm Kulthum",
         genre="Tarab",
         spellings=[{"text": "أم كلثوم", "source": "apple_music"}],
-    ) == ("amar", "radio_france")
-    assert eligible_context_providers(
+    )
+    assert "amar" in arab and "radio_france" in arab and "music_in_africa" not in arab
+
+    african_jazz = eligible_context_providers(
         artist_name="Mulatu Astatke",
         genre="Ethio-Jazz",
         spellings=[{"text": "ሙላቱ አስታጥቄ", "source": "wikidata"}],
-    ) == ("radio_france", "music_in_africa")
-    assert eligible_context_providers(
-        artist_name="Yoko Kanno",
-        genre="Soundtrack",
-    ) == ("radio_france",)
+    )
+    assert {"radio_france", "music_in_africa", "pan_african_music", "all_about_jazz", "jazztimes"} <= set(african_jazz)
+    assert "amar" not in african_jazz
+
+    classical_person = eligible_context_providers(artist_name="Claude Debussy", genre="Classical", artist_type="Person")
+    classical_group = eligible_context_providers(artist_name="Kronos Quartet", genre="Classical", artist_type="Group")
+    assert "imslp" in classical_person
+    assert "imslp" not in classical_group
+
+    brazil = eligible_context_providers(artist_name="Caetano Veloso", genre="MPB")
+    assert "cravo_albin" in brazil
+    country = eligible_context_providers(artist_name="Dolly Parton", genre="Country")
+    assert "cmhof" in country
+    latin = eligible_context_providers(artist_name="Soda Stereo", genre="Rock en Español")
+    assert {"musica_popular_cl", "rock_com_ar"} <= set(latin)
+    soundtrack = eligible_context_providers(artist_name="Yoko Kanno", genre="Soundtrack")
+    assert "radio_france" in soundtrack and "amar" not in soundtrack and "imslp" not in soundtrack
 
     slugs = candidate_slugs("Oum Koulsoum", [{"text": "Umm Kulthum"}, {"text": "أم كلثوم"}])
     assert slugs == ("oum-koulsoum", "umm-kulthum")
+    assert format_imslp_slug("claude-debussy") == "Debussy,_Claude"
+    assert format_imslp_slug("johann-sebastian-bach") == "Bach,_Johann_Sebastian"
+    assert format_imslp_slug("madonna") is None
 
     class _FakeHeadClient:
         def __init__(self, responses):
@@ -260,13 +288,24 @@ def test_context_link_resolver_and_eligibility():
 
         def head(self, url, **_kwargs):
             self.calls.append(url)
-            status = self.responses.get(url, 404)
-            return SimpleNamespace(status_code=status, url=url)
+            entry = self.responses.get(url, 404)
+            if isinstance(entry, tuple):
+                status, final_url = entry
+            else:
+                status, final_url = entry, url
+            return SimpleNamespace(status_code=status, url=final_url)
 
     client = _FakeHeadClient({
         "https://www.amar-foundation.org/ar/umm-kulthum/": 200,
         "https://www.radiofrance.fr/personnes/mulatu-astatke": 200,
         "https://www.musicinafrica.net/directory/mulatu-astatke": 503,
+        "https://www.britannica.com/biography/miles-davis": (200, "https://www.britannica.com/biography/Miles-Davis"),
+        "https://www.britannica.com/topic/radiohead": (200, "https://www.britannica.com/topic/Radiohead"),
+        "https://trouserpress.com/reviews/radiohead/": 200,
+        "https://trouserpress.com/reviews/unknown-artist/": (200, "https://trouserpress.com/reviews/"),
+        "https://www.treccani.it/enciclopedia/lucio-battisti/": 200,
+        "https://www.treccani.it/enciclopedia/unknown-artist/": (200, "https://www.treccani.it/"),
+        "https://imslp.org/wiki/Category:Debussy,_Claude": 200,
     })
     resolver = ContextLinkResolver(client)
     assert resolver.resolve("amar", slugs) == {"url": "https://www.amar-foundation.org/ar/umm-kulthum/"}
@@ -275,13 +314,37 @@ def test_context_link_resolver_and_eligibility():
     }
     assert resolver.resolve("radio_france", ("unknown-artist",)) == {}
     assert resolver.resolve("music_in_africa", ("mulatu-astatke",)) is None
+    # Britannica routes Person -> /biography/, Group -> /topic/, unknown -> tries both.
+    assert resolver.resolve("britannica", ("miles-davis",), artist_type="Person") == {
+        "url": "https://www.britannica.com/biography/Miles-Davis",
+    }
+    assert resolver.resolve("britannica", ("radiohead",), artist_type="Group") == {
+        "url": "https://www.britannica.com/topic/Radiohead",
+    }
+    assert resolver.resolve("britannica", ("radiohead",)) == {
+        "url": "https://www.britannica.com/topic/Radiohead",
+    }
+    # Trouser Press & Treccani reject redirects to parent index pages.
+    assert resolver.resolve("trouser_press", ("radiohead",)) == {"url": "https://trouserpress.com/reviews/radiohead/"}
+    assert resolver.resolve("trouser_press", ("unknown-artist",)) == {}
+    assert resolver.resolve("treccani", ("lucio-battisti",)) == {"url": "https://www.treccani.it/enciclopedia/lucio-battisti/"}
+    assert resolver.resolve("treccani", ("unknown-artist",)) == {}
+    # IMSLP formats Last,_First and skips groups.
+    assert resolver.resolve("imslp", ("claude-debussy",), artist_type="Person") == {
+        "url": "https://imslp.org/wiki/Category:Debussy,_Claude",
+    }
+    assert resolver.resolve("imslp", ("claude-debussy",), artist_type="Group") == {}
 
     links = artist_context_links(resolved_links={
         "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
         "radio_france": "https://www.radiofrance.fr/personnes/oum-kalthoum",
+        "britannica": "https://www.britannica.com/biography/Miles-Davis",
+        "genius": "https://genius.com/artists/Miles-Davis",
+        "the_quietus": "https://thequietus.com/tag/miles-davis/",
         "buda_musique": "https://www.budamusique.com/",
     })
-    assert [item["id"] for item in links] == ["amar", "radio_france"]
+    assert [item["id"] for item in links] == ["amar", "radio_france", "britannica", "genius", "the_quietus"]
+    assert [item["category"] for item in links] == ["archive", "archive", "encyclopedia", "database", "editorial"]
     assert links[0]["url"] == "https://www.amar-foundation.org/ar/umm-kulthum/"
     assert artist_context_links(resolved_links={}) == []
 

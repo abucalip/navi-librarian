@@ -190,18 +190,22 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
         slugs = candidate_slugs(artist["name"], evidence["spellings"])
         if slugs:
             slug_basis = "|".join(slugs)
+            artist_type = evidence.get("type")
             providers = eligible_context_providers(
                 artist_name=artist["name"],
                 genre=artist.get("genre"),
                 spellings=evidence["spellings"],
                 biographies=evidence["biographies"],
+                artist_type=artist_type,
             )
             for provider in providers:
                 run.fetch(
                     ident,
                     f"context_link:{provider}",
                     slug_basis,
-                    lambda provider=provider, slugs=slugs: context_resolver.resolve(provider, slugs),
+                    lambda provider=provider, slugs=slugs, artist_type=artist_type: (
+                        context_resolver.resolve(provider, slugs, artist_type=artist_type)
+                    ),
                 )
 
 
