@@ -319,3 +319,25 @@ carry `navidrome_id` for streaming and scrobbling, `duration` in seconds, `bit_r
 `suffix`, `sampling_rate` in Hz, `bit_depth`, `track_number`, `disc_number` (defaults to 1),
 and `artwork_url`. Unavailable metadata is null. Album tracks retain `duration_seconds` for
 existing clients. The local artist section is also emitted in the SSE response.
+
+## GET /api/library/songs
+
+Authenticated browse of the owned song index. Optional `q` matches a normalized substring of the
+track title, credited artist, or album title. `sort` accepts `title` (default), `artist`, `album`,
+`added`, and `year`. The text sorts default to ascending and the date and year sorts to descending.
+Set `order=asc|desc` to override the direction. Missing dates and years sort last in either
+direction. Ties use normalized title, artist, album, then song ID in ascending order.
+
+`limit` defaults to 60 and accepts 1–200. Use the previous page's opaque `next_cursor` with the
+same normalized query, sort, and effective order. Invalid parameters or a mismatched cursor
+return HTTP 400. The response contains `items`, `next_cursor`, `total` (after filtering),
+`index_state`, and `snapshot_at` (UTC). Restart pagination if the snapshot changes.
+For `building` or `unavailable`, `items` is empty and the cursor, total, and snapshot are null.
+A completed snapshot with no matches returns `total: 0`.
+
+Each item includes `id`, `title`, `artist`, `artist_key`, `album`, `album_id`, `album_key`,
+`album_artist_key`, `year`, and `added` (the track's Navidrome creation timestamp in UTC, or null).
+Use `album_artist_key` and `album_key` with `id=album_id` for indexed album detail.
+`artist_key` resolves to the canonical owned artist when indexed. Items carry the same playback
+fields and units as local detail tracks above, including `navidrome_id` for streaming and
+scrobbling. Missing metadata is null, with `disc_number` defaulting to 1.

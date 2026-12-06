@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from typing import Any
 
 from discovery.search.album_filters import apply_filter
@@ -198,6 +199,7 @@ def search_owned(
 # The direction each sort starts in; the caller's ``order`` overrides it.
 ARTIST_SORTS = {"name": "asc", "album_count": "desc", "added": "desc"}
 ALBUM_SORTS = {"name": "asc", "artist": "asc", "year": "desc", "added": "desc", "song_count": "desc"}
+SONG_SORTS = {"title": "asc", "artist": "asc", "album": "asc", "added": "desc", "year": "desc"}
 LIBRARY_ORDERS = ("asc", "desc")
 
 
@@ -292,24 +294,64 @@ def library_albums_page(
     return items, next_offset, total
 
 
-def encode_cursor(*, offset: int, query: str, sort: str, order: str = "", filter: str = "") -> str:
+def library_songs_page(
+    data: OwnedData, *, query: str, sort: str, offset: int, limit: int, order: str,
+) -> tuple[list[dict[str, Any]], int | None, int]:
+    """Browse the owned track inventory without fetching playback metadata."""
+    fields = {"title": "name_key", "artist": "artist_key", "album": "album_key"}
+    matching = [song for song in data.songs if not query or any(query in song[key] for key in fields.values())]
+    matching = _sorted(matching, fields.get(sort, sort), order, ("name_key", "artist_key", "album_key", "id"))
+    total = len(matching)
+    end = offset + limit
+    albums = {album["id"]: album for album in data.albums}
+    items = [_library_song(song, data, albums.get(song["album_id"])) for song in matching[offset:end]]
+    return items, end if end < total else None, total
+
+
+def _library_song(song: dict, data: OwnedData, album: dict | None) -> dict[str, Any]:
+    artist_id = data.artist_identities.canonical.get(song["artist_id"], song["artist_id"])
+    artist = data.artists_by_id.get(artist_id)
+    added = song.get("added")
+    return {
+        **playback_fields(song),
+        "id": song["id"],
+        "title": song["name"],
+        "artist": song["artist"],
+        "artist_key": artist["key"] if artist else song["artist_key"],
+        "album": song["album"],
+        "album_id": song["album_id"] or None,
+        "album_key": (album["name_key"] if album else song["album_key"]) or None,
+        "album_artist_key": album["key"].partition("/")[0] if album else None,
+        "year": song["year"],
+        "added": datetime.fromtimestamp(added, tz=timezone.utc).isoformat() if added is not None else None,
+    }
+
+
+def encode_cursor(*, offset: int, query: str, sort: str, order: str = "", filter: str = "", collection: str = "") -> str:
     payload = {"o": offset, "q": query, "s": sort, "r": order}
     if filter:
         payload["f"] = filter
+    if collection:
+        payload["c"] = collection
     raw = json.dumps(payload, separators=(",", ":"))
     return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
 
 
-def decode_cursor(cursor: str, *, query: str, sort: str, order: str = "", filter: str = "") -> int:
-    """Return the offset stored in ``cursor``; refuse one issued for another query, sort, order or filter."""
+def decode_cursor(
+    cursor: str, *, query: str, sort: str, order: str = "", filter: str = "", collection: str = "",
+) -> int:
+    """Return the offset stored in ``cursor`` when it matches the request."""
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
-        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        payload = json.loads(base64.b64decode(padded, altchars=b"-_", validate=True))
         offset = payload["o"]
-        matches = payload["q"] == query and payload["s"] == sort and payload.get("r", "") == order and payload.get("f", "") == filter
+        matches = (
+            payload["q"] == query and payload["s"] == sort and payload.get("r", "") == order
+            and payload.get("f", "") == filter and payload.get("c", "") == collection
+        )
     except (ValueError, KeyError, TypeError):
         raise CursorError("cursor is not valid")
-    if not isinstance(offset, int) or offset < 0 or not matches:
+    if type(offset) is not int or offset < 0 or not matches:
         raise CursorError("cursor does not match this query")
     return offset
 
