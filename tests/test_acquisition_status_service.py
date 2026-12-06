@@ -117,11 +117,15 @@ def test_live_progress_counts_retained_tracks_without_inflating_speed():
         "http://slskd", {"X-API-KEY": "test-key"}, "Peer"
     )
 
-    assert live_download_progress(job, services=services) == {
+    second = live_download_progress(job, services=services)
+    for key, expected in {
         "available": True, "total_tracks": 2, "completed_tracks": 1, "remaining_tracks": 1,
         "percent": 80.0, "total_size_bytes": 200, "remaining_size_bytes": 40,
-        "speed_bytes_per_second": 20,
-    }
+        "speed_bytes_per_second": 20, "main_peer": "Peer", "fallback_count": 0,
+        "auto_switch_enabled": True,
+    }.items():
+        assert second[key] == expected
+    assert len(second["tracks"]) == 2
     assert live_download_progress(job, services=services) == {
         "available": False, "total_tracks": 2, "completed_tracks": 1, "remaining_tracks": 1,
         "percent": None, "speed_bytes_per_second": None,

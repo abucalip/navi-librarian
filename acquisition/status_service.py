@@ -3,7 +3,7 @@
 import json
 import threading
 
-from acquisition import lifecycle
+from acquisition import lifecycle, track_controls
 from integrations.slskd import transfers
 
 
@@ -17,9 +17,19 @@ def live_download_progress(job, *, services):
 
     try:
         base_url, api_key, _ = services["slskd_config"]()
-        tracked = services["download_transfer_files"](
-            base_url, {"X-API-KEY": api_key}, username
-        )
+        headers = {"X-API-KEY": api_key}
+        peers = {str(username)}
+        for item in expected_files:
+            override = str(item.get("peer_override") or "").strip()
+            if override:
+                peers.add(override)
+        tracked_by_peer = {}
+        tracked = []
+        for peer in peers:
+            peer_files = services["download_transfer_files"](base_url, headers, peer)
+            tracked_by_peer[peer] = peer_files
+            if peer.casefold() == str(username).casefold():
+                tracked = peer_files
     except Exception:
         retained = sum(1 for item in expected_files if item.get("retained"))
         return {
@@ -59,6 +69,16 @@ def live_download_progress(job, *, services):
 
     percent = round(min(100.0, max(0.0, transferred_bytes / total_bytes * 100.0)), 1) if total_bytes else None
     total_tracks = len(expected_by_name)
+    auto_switch_enabled = bool(services.get("auto_switch_enabled", True))
+    tracks = track_controls.build_track_progress_list(
+        job,
+        expected_files,
+        tracked_by_peer,
+        now=now,
+        tracker=services.get("slow_track_tracker"),
+        auto_switch_enabled=auto_switch_enabled,
+        on_auto_switch=services.get("on_auto_switch"),
+    )
     return {
         "available": True,
         "total_tracks": total_tracks,
@@ -68,6 +88,12 @@ def live_download_progress(job, *, services):
         "total_size_bytes": total_bytes if total_bytes else None,
         "remaining_size_bytes": max(0, total_bytes - transferred_bytes) if total_bytes else None,
         "speed_bytes_per_second": speed,
+        "main_peer": str(username),
+        "fallback_count": len(candidate.get("fallback_candidates") or []),
+        "auto_switch_enabled": auto_switch_enabled,
+        "auto_switch_threshold_bps": track_controls.AUTO_SWITCH_SPEED_THRESHOLD_BPS,
+        "auto_switch_duration_seconds": int(track_controls.AUTO_SWITCH_SLOW_DURATION_SECONDS),
+        "tracks": tracks,
     }
 
 

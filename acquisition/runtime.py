@@ -8,7 +8,7 @@ from functools import partial
 
 import httpx
 
-from acquisition import completion, lifecycle, orchestration, state
+from acquisition import completion, lifecycle, orchestration, state, track_controls
 from acquisition.candidate_start import candidate_start_state
 from acquisition.cleanup import clean_acquisition_source
 from acquisition.import_files import import_matched_album_files
@@ -34,6 +34,29 @@ class AcquisitionRuntime:
         self.transition_lock = threading.RLock()
         self.active_requests = set()
         self.progress_snapshots = ProgressSnapshots()
+        self.slow_track_tracker = track_controls.SlowTrackTracker()
+        self.auto_switch_enabled = True
+
+    def trigger_auto_switch_async(self, artist, album, track_id):
+        def _run():
+            key_artist = music_key(artist)
+            key_album = music_key(album)
+            succeeded = False
+            try:
+                res = track_controls.swap_track_source(
+                    self, artist, album, track_id, auto=True,
+                )
+                succeeded = bool(res.get("ok"))
+            finally:
+                self.slow_track_tracker.finish_auto_switch(
+                    key_artist, key_album, track_id, succeeded=succeeded,
+                )
+
+        threading.Thread(
+            target=_run,
+            name="slskd-slow-track-autoswitch",
+            daemon=True,
+        ).start()
 
     @property
     def music_dir(self):
