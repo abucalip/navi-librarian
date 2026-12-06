@@ -794,7 +794,13 @@ class MetadataFeedPoller:
         with self._lock:
             self._states.pop(station_id, None)
 
-    def poll_if_due(self, station_id: str, spec: FeedSpec) -> LiveTrack | None:
+    def poll_if_due(
+        self,
+        station_id: str,
+        spec: FeedSpec,
+        *,
+        store=None,
+    ) -> LiveTrack | None:
         """Poll ``spec`` for ``station_id`` only when active and due; returns latest known track."""
         now = self.clock()
         with self._lock:
@@ -815,6 +821,14 @@ class MetadataFeedPoller:
             candidate_urls = (active_url,) if active_url else (spec.url, *spec.fallback_urls)
 
         try:
+            loaded_from_store = False
+            if active_url is None and store is not None:
+                saved = store.get_discovered_feed(station_id)
+                if saved and saved.get("active_url") and saved.get("resolved_kind"):
+                    active_url = saved["active_url"]
+                    resolved_kind = saved["resolved_kind"]
+                    candidate_urls = (active_url,)
+                    loaded_from_store = True
             return self._execute_poll(
                 station_id,
                 spec,
@@ -823,12 +837,27 @@ class MetadataFeedPoller:
                 active_url=active_url,
                 resolved_kind=resolved_kind,
                 candidate_urls=candidate_urls,
+                store=store,
+                loaded_from_store=loaded_from_store,
             )
         finally:
             with self._lock:
                 state = self._states.get(station_id)
                 if state is not None:
                     state.in_flight = False
+
+    def _invalidate_discovered(self, station_id: str, spec: FeedSpec, store) -> None:
+        if spec.kind not in ("auto_url", "icecast_shoutcast"):
+            return
+        with self._lock:
+            state = self._states.get(station_id)
+            if state is not None:
+                state.active_url = None
+                state.resolved_kind = None
+                state.etag = None
+                state.last_modified = None
+        if store is not None:
+            store.delete_discovered_feed(station_id)
 
     def _execute_poll(
         self,
@@ -840,6 +869,8 @@ class MetadataFeedPoller:
         active_url: str | None,
         resolved_kind: str | None,
         candidate_urls: tuple[str, ...],
+        store=None,
+        loaded_from_store: bool = False,
     ) -> LiveTrack | None:
 
         if active_url is None and spec.kind == "auto_url":
@@ -847,7 +878,7 @@ class MetadataFeedPoller:
             if discovered is None:
                 self._record_failure(station_id, spec, None)
                 return self.cached(station_id)
-            return self._commit_success(station_id, *discovered)
+            return self._commit_success(station_id, *discovered, store=store)
 
         result: _FetchResult | None = None
         used_url: str | None = None
@@ -866,6 +897,8 @@ class MetadataFeedPoller:
                 last_error = exc
 
         if result is None:
+            if active_url is not None and loaded_from_store:
+                self._invalidate_discovered(station_id, spec, store)
             if (
                 active_url is None
                 and spec.kind == "icecast_shoutcast"
@@ -873,7 +906,7 @@ class MetadataFeedPoller:
             ):
                 discovered = self._discover_from_url(spec.discovery_url, spec)
                 if discovered is not None:
-                    return self._commit_success(station_id, *discovered)
+                    return self._commit_success(station_id, *discovered, store=store)
             self._record_failure(station_id, spec, last_error)
             return self.cached(station_id)
 
@@ -900,6 +933,8 @@ class MetadataFeedPoller:
         try:
             track = parse_feed_payload(effective_spec, result.body, wall_clock=self.wall_clock)
         except (ValueError, ET.ParseError, UnicodeDecodeError):
+            if active_url is not None and loaded_from_store:
+                self._invalidate_discovered(station_id, spec, store)
             self._record_failure(station_id, spec, None)
             return self.cached(station_id)
 
@@ -910,6 +945,7 @@ class MetadataFeedPoller:
             track,
             result.etag,
             result.last_modified,
+            store=None if loaded_from_store else store,
         )
 
     def _commit_success(
@@ -920,10 +956,14 @@ class MetadataFeedPoller:
         track: LiveTrack | None,
         etag: str | None,
         last_modified: str | None,
+        *,
+        store=None,
     ) -> LiveTrack | None:
         interval = _compute_interval(track)
+        changed = False
         with self._lock:
             state = self._states.setdefault(station_id, _StationPollState())
+            changed = state.active_url != active_url or state.resolved_kind != resolved_kind
             state.failures = 0
             state.etag = etag
             state.last_modified = last_modified
@@ -931,7 +971,10 @@ class MetadataFeedPoller:
             state.resolved_kind = resolved_kind
             state.track = track
             state.next_poll_at = self.clock() + interval
-            return state.track
+            result = state.track
+        if store is not None and changed:
+            store.save_discovered_feed(station_id, active_url, resolved_kind, self.wall_clock())
+        return result
 
     def _try_parse_discovered(
         self,

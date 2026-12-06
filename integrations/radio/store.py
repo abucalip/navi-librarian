@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS radio_logo_state (
     checked_at REAL NOT NULL,
     expires_at REAL
 );
+CREATE TABLE IF NOT EXISTS radio_discovered_feeds (
+    station_id TEXT PRIMARY KEY,
+    active_url TEXT NOT NULL,
+    resolved_kind TEXT NOT NULL,
+    discovered_at REAL NOT NULL
+);
 """
 
 
@@ -207,6 +213,38 @@ class RadioStore:
     def delete_logo_state(self, station_id: str) -> None:
         with self._connect() as db:
             db.execute("DELETE FROM radio_logo_state WHERE station_id = ?", (station_id,))
+
+    # ---- discovered metadata feeds -----------------------------------------------------
+
+    def get_discovered_feed(self, station_id: str) -> dict[str, Any] | None:
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT active_url, resolved_kind, discovered_at "
+                "FROM radio_discovered_feeds WHERE station_id = ?",
+                (station_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_discovered_feed(
+        self,
+        station_id: str,
+        active_url: str,
+        resolved_kind: str,
+        discovered_at: float | None = None,
+    ) -> None:
+        when = time.time() if discovered_at is None else discovered_at
+        with self._connect() as db:
+            db.execute(
+                "INSERT INTO radio_discovered_feeds (station_id, active_url, resolved_kind, discovered_at) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(station_id) DO UPDATE SET "
+                "active_url = excluded.active_url, resolved_kind = excluded.resolved_kind, "
+                "discovered_at = excluded.discovered_at",
+                (station_id, active_url, resolved_kind, when),
+            )
+
+    def delete_discovered_feed(self, station_id: str) -> None:
+        with self._connect() as db:
+            db.execute("DELETE FROM radio_discovered_feeds WHERE station_id = ?", (station_id,))
 
     # ---- settings ----------------------------------------------------------------------
 

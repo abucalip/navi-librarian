@@ -65,6 +65,7 @@ def radio_update_station(station_id: str, payload: dict, librarian=Depends(get_l
             librarian.api_call, store, station_id, payload.get("name"), payload.get("stream_url"),
             payload.get("homepage_url", ""), **metadata_kwarg))
     FEED_POLLER.clear(station_id)
+    store.delete_discovered_feed(station_id)
     radio_now.LIVE_COVERS.clear(station_id)
     return result
 
@@ -72,7 +73,11 @@ def radio_update_station(station_id: str, payload: dict, librarian=Depends(get_l
 @router.delete("/api/radio/stations/{station_id}")
 def radio_delete_station(station_id: str, librarian=Depends(get_librarian), store=Depends(get_store)):
     with _STATION_WRITE_LOCK:
-        return _station_call(lambda: stations.delete_station(librarian.api_call, store, station_id))
+        result = _station_call(lambda: stations.delete_station(librarian.api_call, store, station_id))
+    FEED_POLLER.clear(station_id)
+    store.delete_discovered_feed(station_id)
+    radio_now.LIVE_COVERS.clear(station_id)
+    return result
 
 
 @router.get("/api/radio/settings")
@@ -380,7 +385,7 @@ async def radio_stream(token: str, request: Request, store=Depends(get_store)):
             )
             feed_spec_resolved = True
         if feed_spec is not None:
-            FEED_POLLER.poll_if_due(station_id, feed_spec)
+            FEED_POLLER.poll_if_due(station_id, feed_spec, store=store)
 
     async def poll_external():
         nonlocal poll_task
