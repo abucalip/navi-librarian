@@ -19,11 +19,13 @@ from discovery.search.query import (
     ALBUM_SORTS,
     ARTIST_SORTS,
     LIBRARY_ORDERS,
+    SONG_SORTS,
     CursorError,
     decode_cursor,
     encode_cursor,
     library_albums_page,
     library_page,
+    library_songs_page,
 )
 
 from intelligence.store import open_writer
@@ -49,7 +51,7 @@ def _parse_limit(raw: str | None) -> int:
 
 
 def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, filters=(), filter=None):
-    """Shared body of the artist and album library routes."""
+    """Shared body of the library browsing routes."""
     if sort not in sorts:
         raise HTTPException(status_code=400, detail="sort must be one of: " + ", ".join(sorts) + ".")
     if order is not None and order not in LIBRARY_ORDERS:
@@ -58,6 +60,7 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
         raise HTTPException(status_code=400, detail="filter must be one of: " + ", ".join(filters) + ".")
     extra = {"filter": filter} if filter else {}
     page_options = {"raw_query": q} if page_fn is library_page else extra
+    cursor_options = {"collection": "songs"} if page_fn is library_songs_page else extra
     page_size = _parse_limit(limit)
     query = normalize_query(q or "")
     # The effective direction goes into the cursor, so a page request cannot change it midway.
@@ -77,7 +80,7 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
     offset = 0
     if cursor:
         try:
-            offset = decode_cursor(cursor, query=query, sort=sort, order=effective, **extra)
+            offset = decode_cursor(cursor, query=query, sort=sort, order=effective, **cursor_options)
         except CursorError:
             raise HTTPException(status_code=400, detail="cursor is not valid for this request.")
 
@@ -87,7 +90,7 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
     return {
         "items": items,
         "next_cursor": None if next_offset is None else encode_cursor(
-            offset=next_offset, query=query, sort=sort, order=effective, **extra,
+            offset=next_offset, query=query, sort=sort, order=effective, **cursor_options,
         ),
         "total": total,
         "index_state": view.state,
@@ -122,6 +125,21 @@ def library_albums(
     return _library_response(
         ALBUM_SORTS, library_albums_page, q, sort, order, cursor, limit, librarian,
         filters=ALBUM_FILTERS, filter=filter,
+    )
+
+
+@router.get("/api/library/songs")
+def library_songs(
+    q: str | None = None,
+    sort: str = "title",
+    order: str | None = None,
+    cursor: str | None = None,
+    limit: str | None = None,
+    librarian=Depends(get_librarian),
+):
+    """List owned songs with the metadata needed to play them."""
+    return _library_response(
+        SONG_SORTS, library_songs_page, q, sort, order, cursor, limit, librarian,
     )
 
 

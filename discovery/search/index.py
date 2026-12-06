@@ -164,6 +164,7 @@ def _album_entry(album: Mapping[str, Any], artist_keys: Mapping[str, str]) -> di
 def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
     artist_name = str(song.get("artist") or "").strip()
     title = str(song.get("title") or "").strip()
+    album = str(song.get("album") or "").strip()
     duration = song.get("duration")
     track = song.get("track")
     return {
@@ -173,7 +174,8 @@ def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "artist_key": normalize_key(artist_name),
         "name": title,
         "name_key": normalize_key(title),
-        "album": str(song.get("album") or "").strip(),
+        "album": album,
+        "album_key": normalize_key(album),
         "album_id": str(song.get("albumId") or ""),
         "recording_mbid": normalize_mbid(song.get("musicBrainzId")),
         "key": f"{normalize_key(artist_name)}/{normalize_key(title)}",
@@ -183,6 +185,7 @@ def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "disc_number": int(song["discNumber"]) if isinstance(song.get("discNumber"), int) and song["discNumber"] >= 1 else None,
         # The song's own year (Subsonic ``year``), when the library gives one.
         "year": _year(song.get("year")),
+        "added": _timestamp_epoch(song.get("created")),
         # The file's own format fields (Subsonic ``suffix``, ``bitRate`` kbps, ``bitDepth``, ``samplingRate`` Hz).
         "suffix": str(song.get("suffix") or "").strip() or None,
         "bit_rate": song.get("bitRate") if isinstance(song.get("bitRate"), (int, float)) else None,
@@ -190,13 +193,13 @@ def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "sampling_rate": song.get("samplingRate") if isinstance(song.get("samplingRate"), (int, float)) else None,
         # Navidrome's play count for the song (Subsonic ``playCount``); zero when absent.
         "plays": _count(song.get("playCount")),
-        "last_played": _played_epoch(song.get("played")),
+        "last_played": _timestamp_epoch(song.get("played")),
         "starred": bool(song.get("starred")),
         "rating": _count(song.get("userRating")) or None,
     }
 
 
-def _played_epoch(value: Any) -> float | None:
+def _timestamp_epoch(value: Any) -> float | None:
     if not isinstance(value, str) or value.startswith("0001"):
         return None
     try:
