@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 import re
 from typing import Any
 import unicodedata
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
@@ -49,7 +49,6 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
 }
 
 _BRITANNICA_TOPIC_TEMPLATE = "https://www.britannica.com/topic/{slug}"
-_REQUIRE_SLUG_IN_FINAL: frozenset[str] = frozenset({"treccani", "trouser_press"})
 
 CONTEXT_LINK_PROVIDERS: tuple[str, ...] = tuple(PROVIDER_URL_TEMPLATES.keys())
 
@@ -128,6 +127,18 @@ def _probe_targets(
     return targets
 
 
+def _final_url_matches(provider_id: str, expected_slug: str, final_url: str) -> bool:
+    """Reject CMS fuzzy/prefix redirects whose final path segment is not the exact probed slug."""
+    segments = [seg for seg in unquote(urlsplit(final_url).path).split("/") if seg]
+    if not segments:
+        return False
+    last = segments[-1].casefold()
+    expected = expected_slug.casefold()
+    if provider_id == "imslp":
+        return last == f"category:{expected}"
+    return last == expected
+
+
 class ContextLinkResolver:
     """Verify artist-specific reference pages with lightweight HEAD requests."""
 
@@ -146,7 +157,6 @@ class ContextLinkResolver:
         targets = _probe_targets(provider_id, slugs, artist_type)
         if not targets:
             return {}
-        require_slug = provider_id in _REQUIRE_SLUG_IN_FINAL
         had_error = False
         for expected_slug, url in targets:
             try:
@@ -161,10 +171,8 @@ class ContextLinkResolver:
                 continue
             if response.status_code == 200:
                 final_url = str(response.url)
-                if require_slug:
-                    final_path = urlsplit(final_url).path.casefold()
-                    if expected_slug.casefold() not in final_path:
-                        continue
+                if not _final_url_matches(provider_id, expected_slug, final_url):
+                    continue
                 return {"url": final_url}
             if response.status_code not in (404, 410):
                 had_error = True
