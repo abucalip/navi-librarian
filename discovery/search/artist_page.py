@@ -18,7 +18,7 @@ from discovery.search.artist_identity import compound_credit, page_identity
 from discovery.search.artist_sections import ArtistNetwork, iter_network_sections, network_sections
 from discovery.search.artist_facts import ActiveYearsReader, InfluencesReader, active_years
 from discovery.search.index import IndexView
-from discovery.search.query import find_artist, owned_albums
+from discovery.search.query import find_artist, owned_albums, playback_fields
 from discovery.search.top_songs import with_missing_essentials
 
 SECTION_ORDER = (
@@ -94,6 +94,7 @@ def artist_page(
     influences: InfluencesReader | None = None,
     language: str = "en",
     cached_bio: Callable[[str], dict | None] | None = None,
+    include_owned_tracks: bool = False,
 ) -> ArtistPage:
     """Build every section for one artist key, or report why the key cannot be served.
 
@@ -162,6 +163,17 @@ def artist_page(
             "items": albums,
         },
     }
+    if include_owned_tracks:
+        members = set(view.data.artist_identities.groups.get(artist["id"], (artist["id"],)))
+        sections["owned_tracks"] = {
+            "section": "owned_tracks", "available": True, "complete": True, "reason": None,
+            "items": [
+                {**playback_fields(song), "title": song["name"], "album": song["album"],
+                 "album_id": song["album_id"], "owned": True}
+                for song in view.data.songs if song["artist_id"] in members
+            ],
+        }
+        capabilities["sections"]["owned_tracks"] = availability(True)
     if influences is not None:
         sections["influences"] = _influences_section(influences, artist.get("mbid"))
     page = ArtistPage("ok", capabilities, sections)
@@ -281,8 +293,9 @@ def _finish(page: ArtistPage, view: IndexView) -> ArtistPage:
         if name not in page.sections:
             page.sections[name] = _unavailable(name, NOT_IN_BUILD)
     ordered = {name: page.sections[name] for name in SECTION_ORDER}
-    if "influences" in page.sections:
-        ordered["influences"] = page.sections["influences"]
+    for name in ("influences", "owned_tracks"):
+        if name in page.sections:
+            ordered[name] = page.sections[name]
     page.sections = ordered
     # Contract section 3.8: a section that ended early or failed makes the page partial.
     page.partial = not owned_type_available(view) or any(

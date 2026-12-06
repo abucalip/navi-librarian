@@ -397,6 +397,7 @@ def artist(
             id,
             network=artist_network_for(librarian) if enrich and not offline else None,
             cached_bio=None if enrich else cached_artist_bio,
+            include_owned_tracks=not enrich,
             name=(name or "").strip()[:200] or None,
             mbid=mbid,
             defer_network=_wants_stream(request),
@@ -434,7 +435,7 @@ def artist(
         def stream():
             yield sse("capabilities", page.capabilities)
             # Owned sections go out at once; each network section follows as it finishes.
-            for section in [page.sections[n] for n in ("artist", "owned_albums") if n in page.sections]:
+            for section in [page.sections[n] for n in ("artist", "owned_albums", "owned_tracks") if n in page.sections]:
                 yield sse("section", section)
             if page.deferred is not None:
                 for section in drain_deferred(page, view):

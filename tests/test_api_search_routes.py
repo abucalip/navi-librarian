@@ -76,7 +76,8 @@ class FakeLoaders:
         if self.fail:
             raise RuntimeError("boom")
         return [{"id": "s1", "title": "Kid A", "artist": "Radiohead", "artistId": "ar3",
-                 "album": "Kid A", "albumId": "al1", "duration": 284, "track": 1}]
+                 "album": "Kid A", "albumId": "al1", "duration": 284, "track": 1,
+                 "bitRate": 1411, "suffix": "flac", "samplingRate": 44100, "bitDepth": 16}]
 
 
 def parse_sse(body):
@@ -425,8 +426,22 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         self.assertEqual(artist_sections["bio"]["bio"]["text"], "Stored bio.")
         self.assertEqual(album_sections["description"]["description"]["paragraphs"], ["Stored notes."])
         self.assertEqual([track["title"] for track in album_sections["tracks"]["items"]], ["Kid A"])
+        expected = {
+            "navidrome_id": "s1", "duration": 284, "bit_rate": 1411, "suffix": "flac",
+            "sampling_rate": 44100, "bit_depth": 16, "track_number": 1, "disc_number": 1,
+            "artwork_url": "/api/owned/artwork/al1",
+        }
+        for track in (album_sections["tracks"]["items"][0], artist_sections["owned_tracks"]["items"][0]):
+            self.assertEqual({key: track[key] for key in expected}, expected)
         self.assertFalse(album_sections["similar_artists"]["available"])
         self.assertFalse(album.json()["done"]["partial"])
+
+    def test_local_artist_stream_emits_playback_tracks(self):
+        response = self.client.get("/api/artists/radiohead", params={"enrich": "false"},
+                                   headers={"Accept": "text/event-stream"})
+        sections = [data for name, data in parse_sse(response.text) if name == "section"]
+        self.assertEqual([section["section"] for section in sections[:3]], ["artist", "owned_albums", "owned_tracks"])
+        self.assertEqual(sections[2]["items"][0]["navidrome_id"], "s1")
 
     def test_owned_album_page_uses_the_index_tracks(self):
         body = self.client.get("/api/albums/radiohead/kid a").json()
@@ -435,7 +450,17 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         # The provider lists "Found"; the library's song "Kid A" matches no track and is appended as owned.
         self.assertEqual([(t["title"], t["owned"]) for t in body["sections"]["tracks"]["items"]],
                          [("Found", False), ("Kid A", True)])
+        self.assertNotIn("navidrome_id", body["sections"]["tracks"]["items"][0])
+        self.assertEqual(body["sections"]["tracks"]["items"][1]["navidrome_id"], "s1")
         self.assertEqual(set(body["sections"]), {"album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
+
+    def test_provider_matched_track_uses_local_playback_metadata(self):
+        self.network.deezer_tracks = lambda *_: [
+            {"title": "Kid A", "track_number": 4, "duration_seconds": 280},
+        ]
+        track = self.client.get("/api/albums/radiohead/kid a").json()["sections"]["tracks"]["items"][0]
+        self.assertEqual((track["navidrome_id"], track["duration"], track["track_number"]), ("s1", 284, 1))
+        self.assertEqual(track["duration_seconds"], 280)
 
     def test_album_header_exposes_cached_edition_identity(self):
         ensure_store(self.knowledge)
