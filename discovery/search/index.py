@@ -161,7 +161,8 @@ def _album_entry(album: Mapping[str, Any], artist_keys: Mapping[str, str]) -> di
     }
 
 
-def _song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
+def song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize one Subsonic song into the owned track representation."""
     artist_name = str(song.get("artist") or "").strip()
     title = str(song.get("title") or "").strip()
     album = str(song.get("album") or "").strip()
@@ -246,7 +247,7 @@ def build_owned_data(
     album_entries = tuple(
         _album_entry(a, artist_keys) for a in albums if a.get("id") and a.get("album")
     )
-    song_entries = tuple(_song_entry(s) for s in songs if s.get("id") and s.get("title"))
+    song_entries = tuple(song_entry(s) for s in songs if s.get("id") and s.get("title"))
 
     by_artist: dict[str, list[dict[str, Any]]] = {}
     for album in album_entries:

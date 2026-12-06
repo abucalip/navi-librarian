@@ -93,9 +93,27 @@ Served by `app/api/smart_playlists.py`; body builders `intelligence/api/smart_pl
 - `GET /api/playlists/smart/{rule_id}`: one rule set, `404` if absent. `DELETE` answers `{deleted: true}`, `404` if absent.
 - `GET /api/playlists/smart/{rule_id}/result?seed=<int>`: evaluates now over the whole Navidrome song list (paged `search3`, up to 50,000 songs) and returns `{rule_id, song_ids[], matched, returned, unfinished[], missing_data[], evaluated_at, songs_considered, stored: false}`. `unfinished` holds rule indexes that match every song (empty or non-numeric value, or missing insight data); `missing_data` names the missing lookups. Neither is an error. `seed` fixes the `random` order. A Navidrome failure is `502` with a fixed message.
 
+## General playlists: `/api/playlists` (client migration S3)
+
+Authenticated endpoints backed by the configured Navidrome account. Playlist summaries contain `id`, `name`, `owner`, `comment`, `public`, `track_count`, `duration` (seconds), `changed` (Navidrome timestamp), and `artwork_url` (owned artwork proxy). Unavailable duration, timestamp or artwork is null.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| GET | `/api/playlists` | `200 {items: [summary, ...]}` for all playlists visible to the account |
+| GET | `/api/playlists/{id}` | `200` summary with `tracks` in playlist order |
+| POST | `/api/playlists` | `201` detail. Body has `name` and optional `track_ids` (default empty) |
+| PATCH | `/api/playlists/{id}` | `200` detail. Body has `name`, `track_ids`, or both |
+| DELETE | `/api/playlists/{id}` | `204` |
+
+Each track includes `id` (same as `navidrome_id`), `title`, `artist`, `album`, `album_id`, `duration`, `bit_rate`, `suffix`, `sampling_rate`, `bit_depth`, `track_number`, `disc_number`, and `artwork_url`. Optional metadata may be null. Downloading or streaming uses the original `navidrome_id`.
+
+Names are trimmed and must be nonblank. `track_ids` is the full desired sequence of Navidrome song IDs, including repeats. Omit it to preserve tracks or send `[]` to clear them. A combined PATCH applies tracks before renaming in separate Navidrome calls. If the second call fails, the track changes may already be saved. After a provider error, reload to check the saved state before retrying a write.
+
+Missing playlists return `404`, edits or deletion of another account's playlist return `403`, invalid bodies return `422`, unconfigured Navidrome returns `503`, and provider errors return `502`. Existing Inbox and smart-playlist routes take precedence.
+
 ## Taste playlist: `POST /api/playlists/taste` (docs/plans/redesign.md A8b item 1)
 
-Served by `app/api/taste_playlist.py`; logic in `intelligence/api/taste_playlist.py`. Authenticated like every `/api` route. Body: `{"genre": "<value>"}` (non-empty, at most 100 characters). The server pages Navidrome `getSongsByGenre`, takes up to 50 distinct songs at random and writes them with `createPlaylist` named `<genre> (Discair)`. Answers `200 {playlist_id, name, genre, song_count}`. A bad genre is `400`; no song of that genre is `404` and nothing is created; a Navidrome failure or a missing playlist id is `502` with a fixed message. Each call creates a new playlist. This is the only route that writes a playlist to Navidrome. No provider call; the genre is not logged.
+Served by `app/api/taste_playlist.py`; logic in `intelligence/api/taste_playlist.py`. Authenticated like every `/api` route. Body: `{"genre": "<value>"}` (non-empty, at most 100 characters). The server pages Navidrome `getSongsByGenre`, takes up to 50 distinct songs at random and writes them with `createPlaylist` named `<genre> (Discair)`. Answers `200 {playlist_id, name, genre, song_count}`. A bad genre is `400`; no song of that genre is `404` and nothing is created; a Navidrome failure or a missing playlist id is `502` with a fixed message. Each call creates a new playlist. No provider call; the genre is not logged.
 - Insight fields: no obscurity bands or lens members are wired yet, so `obscurity_band` and `in_lens` rules are unfinished and reported in `missing_data`. `suppressed` is not offered.
 - Semantics match the macOS engine (unfinished rules match everything, unknown numbers never match, never-played matches "last played at least N days ago"); ties break on the Navidrome id.
 

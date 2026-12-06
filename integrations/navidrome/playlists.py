@@ -1,5 +1,6 @@
-"""Navidrome playlist transport for the Inbox's managed copies."""
+"""Navidrome playlist transport for general playlists and the Inbox's managed copies."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -22,12 +23,17 @@ class Playlist:
     public: bool
     song_count: int
     song_ids: tuple[str, ...]
+    duration: int | float | None
+    changed: str | None
+    cover_id: str | None
+    entries: tuple[Mapping, ...]
 
 
 def _playlist(row):
     if not isinstance(row, dict):
         raise PlaylistProviderError("Navidrome did not return a playlist.")
-    song_ids = tuple(entry.get("id") if isinstance(entry, dict) else None for entry in items(row.get("entry")))
+    entries = tuple(items(row.get("entry")))
+    song_ids = tuple(entry.get("id") if isinstance(entry, dict) else None for entry in entries)
     playlist_id = row.get("id")
     count = row.get("songCount")
     public = row.get("public")
@@ -36,7 +42,8 @@ def _playlist(row):
             or any(not isinstance(song_id, str) or not song_id for song_id in song_ids)):
         raise PlaylistProviderError("Navidrome returned invalid playlist data.")
     return Playlist(playlist_id, row.get("name", ""), row.get("owner", ""), row.get("comment", ""),
-                    bool(public), count, song_ids)
+                    bool(public), count, song_ids, row.get("duration"), row.get("changed"),
+                    row.get("coverArt"), entries)
 
 
 class PlaylistClient:
@@ -98,6 +105,15 @@ class PlaylistClient:
 
     def create_empty(self, name):
         return _playlist(self._call("createPlaylist", name=name).get("playlist"))
+
+    def create(self, name, song_ids):
+        return _playlist(self._call("createPlaylist", name=name, songId=song_ids).get("playlist"))
+
+    def rename(self, playlist_id, name):
+        self._call("updatePlaylist", playlistId=playlist_id, name=name)
+
+    def delete(self, playlist_id):
+        self._call("deletePlaylist", id=playlist_id)
 
     def make_private(self, playlist_id, *, name, comment):
         self._call("updatePlaylist", playlistId=playlist_id, name=name, comment=comment, public="false")
