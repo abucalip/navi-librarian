@@ -7,12 +7,14 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
+from httpx import HTTPError
 
 from app.api.dependencies import get_librarian
 from pydantic import BaseModel, Field
 
 from app.api.insights import STORE_FILE
 from app.api.search import owned_index_for, owned_view
+from app.services.dashboard_sections import library_genre_counts
 from discovery.search.album_filters import ALBUM_FILTERS
 from discovery.search.normalize import normalize_query
 from discovery.search.query import (
@@ -30,6 +32,7 @@ from discovery.search.query import (
 
 from intelligence.store import open_writer
 from intelligence.store.artist_crosswalk import change_anchor, change_decision, read_portrait, request_refresh
+from integrations.navidrome.client import NavidromeAPIError
 
 router = APIRouter()
 
@@ -141,6 +144,15 @@ def library_songs(
     return _library_response(
         SONG_SORTS, library_songs_page, q, sort, order, cursor, limit, librarian,
     )
+
+
+@router.get("/api/library/genres")
+def library_genres(librarian=Depends(get_librarian)):
+    """List all named genres in the library with their album and song counts."""
+    try:
+        return {"items": library_genre_counts(librarian.api_call)}
+    except (HTTPError, NavidromeAPIError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=502, detail="Could not load genres from Navidrome.") from exc
 
 
 class ArtistIdentityDecision(BaseModel):

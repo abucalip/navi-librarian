@@ -5,6 +5,7 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 import unittest
+from unittest.mock import Mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from app.api.search import router as search_router
 from discovery.search.index import OwnedIndex
 from intelligence.store import ensure_store, open_writer
 from intelligence.store.edition_identity import album_basis, save_album
+from integrations.navidrome.client import NavidromeAPIError
 
 
 def library_lists():
@@ -156,6 +158,40 @@ class SearchRouteTests(unittest.TestCase):
 
     def search(self, params, accept="text/event-stream"):
         return self.client.get("/api/search", params=params, headers={"Accept": accept})
+
+    def test_library_genres_returns_all_named_genres_and_counts(self):
+        genre_rows = [
+            {"value": "Post  Rock", "albumCount": 2, "songCount": 10},
+            {"value": "post rock", "albumCount": 1, "songCount": 3},
+            {"value": "Singles", "songCount": 4},
+            {"value": "  ", "songCount": 6},
+        ]
+        genre_rows.extend({"value": f"Tag {i:03}", "albumCount": 1} for i in range(201))
+        librarian = FakeLibrarian()
+        librarian.api_call = Mock(return_value={"genres": {"genre": genre_rows}})
+        self.app.dependency_overrides[get_librarian] = lambda: librarian
+
+        response = self.client.get("/api/library/genres")
+
+        self.assertEqual(response.status_code, 200)
+        items = response.json()["items"]
+        self.assertEqual(len(items), 203)
+        self.assertEqual(items[:2], [
+            {"name": "Post Rock", "tag": "post rock", "album_count": 3, "song_count": 13},
+            {"name": "Singles", "tag": "singles", "album_count": 0, "song_count": 4},
+        ])
+        librarian.api_call.assert_called_once_with("getGenres")
+
+    def test_library_genres_distinguishes_empty_library_from_upstream_failure(self):
+        librarian = FakeLibrarian()
+        librarian.api_call = Mock(return_value={"genres": {}})
+        self.app.dependency_overrides[get_librarian] = lambda: librarian
+        self.assertEqual(self.client.get("/api/library/genres").json(), {"items": []})
+
+        librarian.api_call.side_effect = NavidromeAPIError(40, "private upstream message")
+        response = self.client.get("/api/library/genres")
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json(), {"detail": "Could not load genres from Navidrome."})
 
     # --- /api/search validation (400 before streaming) -------------------------
 

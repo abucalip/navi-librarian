@@ -7,6 +7,7 @@ FastAPI or a running server. Every album returned here is in the library.
 from collections.abc import Callable
 from typing import Any
 
+from discovery.search.genre_page import normalize_tag
 from discovery.search.query import ARTWORK_PATH
 from integrations.navidrome.client import items
 
@@ -33,6 +34,23 @@ def genre_tiles(api_call: Callable[..., Any], limit: int) -> list[dict[str, Any]
         tile["album_count"] += albums
     ranked = sorted(merged.values(), key=lambda tile: (-tile["album_count"], tile["tag"]))
     return ranked[:limit]
+
+
+def library_genre_counts(api_call: Callable[..., Any]) -> list[dict[str, Any]]:
+    """Return all named Navidrome genres in canonical tag order."""
+    root = api_call("getGenres")
+    merged: dict[str, dict[str, Any]] = {}
+    for entry in items((root.get("genres") or {}).get("genre")):
+        if not isinstance(entry, dict):
+            continue
+        name = " ".join(str(entry.get("value") or "").split())
+        tag = normalize_tag(name)
+        if not tag:
+            continue
+        genre = merged.setdefault(tag, {"name": name, "tag": tag, "album_count": 0, "song_count": 0})
+        genre["album_count"] += int(entry.get("albumCount") or 0)
+        genre["song_count"] += int(entry.get("songCount") or 0)
+    return [merged[tag] for tag in sorted(merged)]
 
 
 def album_shelf(api_call: Callable[..., Any], shelf: str, count: int) -> list[dict[str, Any]]:

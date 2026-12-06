@@ -359,3 +359,11 @@ Use `album_artist_key` and `album_key` with `id=album_id` for indexed album deta
 `artist_key` resolves to the canonical owned artist when indexed. Items carry the same playback
 fields and units as local detail tracks above, including `navidrome_id` for streaming and
 scrobbling. Missing metadata is null, with `disc_number` defaulting to 1.
+
+## GET /api/library/genres
+
+Authenticated, unpaginated genre list from Navidrome. Returns `items` ordered by `tag`.
+Each item has `name`, `tag`, `album_count`, and `song_count`. Tags use case folding and
+single spaces. Equivalent tags share one row with summed counts and the first display name.
+Missing counts default to zero. URL-encode the tag for `GET /api/genres/{tag}`.
+An empty library returns `{"items":[]}`. An upstream failure returns HTTP 502.
