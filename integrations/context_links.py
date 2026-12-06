@@ -37,7 +37,7 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
     "songfacts": "https://www.songfacts.com/facts/{slug}",
     "mubi_cast": "https://mubi.com/en/cast/{slug}",
     # Criticism & Press
-    "the_quietus": "https://thequietus.com/tag/{slug}/",
+    "the_quietus": "https://thequietus.com/artist/{slug}/",
     "new_yorker": "https://www.newyorker.com/tag/{slug}",
     "pan_african_music": "https://pan-african-music.com/en/tag/{slug}/",
     "jazztimes": "https://www.jazztimes.com/tag/{slug}/",
@@ -49,6 +49,7 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
 }
 
 _BRITANNICA_TOPIC_TEMPLATE = "https://www.britannica.com/topic/{slug}"
+_THE_QUIETUS_TAG_TEMPLATE = "https://thequietus.com/tag/{slug}/"
 
 CONTEXT_LINK_PROVIDERS: tuple[str, ...] = tuple(PROVIDER_URL_TEMPLATES.keys())
 
@@ -122,6 +123,9 @@ def _probe_targets(
             else:
                 targets.append((slug, template.format(slug=slug)))
                 targets.append((slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug)))
+        elif provider_id == "the_quietus":
+            targets.append((slug, template.format(slug=slug)))
+            targets.append((slug, _THE_QUIETUS_TAG_TEMPLATE.format(slug=slug)))
         else:
             targets.append((slug, template.format(slug=slug)))
     return targets
