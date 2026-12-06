@@ -214,3 +214,18 @@ def set_auto_switch(payload: dict, librarian=Depends(get_librarian)):
         raise HTTPException(status_code=400, detail="enabled must be a boolean")
     librarian.acquisition_runtime.auto_switch_enabled = enabled
     return {"ok": True, "auto_switch_enabled": enabled}
+
+
+@router.post("/api/acquisitions/multi-peer")
+def set_multi_peer(payload: dict, librarian=Depends(get_librarian)):
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=400, detail="enabled must be a boolean")
+    librarian.acquisition_runtime.multi_peer_enabled = enabled
+    return {"ok": True, "multi_peer_enabled": enabled}
+
+
+@router.get("/api/acquisitions/peer-reputation")
+def get_peer_reputation(limit: int = 100, librarian=Depends(get_librarian)):
+    peers = librarian.acquisition_runtime.peer_reputation.list_peers(limit=limit)
+    return {"ok": True, "peers": peers}

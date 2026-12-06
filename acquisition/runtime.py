@@ -8,11 +8,12 @@ from functools import partial
 
 import httpx
 
-from acquisition import completion, lifecycle, orchestration, state, track_controls
+from acquisition import completion, lifecycle, multi_peer_staging, orchestration, state, track_controls
 from acquisition.candidate_start import candidate_start_state
 from acquisition.cleanup import clean_acquisition_source
 from acquisition.import_files import import_matched_album_files
 from acquisition.import_service import import_completed_source_locked
+from acquisition.peer_reputation import ActivePeerRegistry, PeerReputationStore, rank_candidates
 from acquisition.progress_snapshots import ProgressSnapshots
 from acquisition.source_switch import switch_to_next_source_locked
 from discovery import store
@@ -36,6 +37,38 @@ class AcquisitionRuntime:
         self.progress_snapshots = ProgressSnapshots()
         self.slow_track_tracker = track_controls.SlowTrackTracker()
         self.auto_switch_enabled = True
+        self.multi_peer_enabled = True
+        self.peer_reputation = PeerReputationStore(db_path)
+        self.active_peers = ActivePeerRegistry()
+        self._coordinators_lock = threading.Lock()
+        self._coordinators = {}
+
+    def register_coordinator(self, artist, album, coordinator):
+        identity = (music_key(artist), music_key(album))
+        with self._coordinators_lock:
+            self._coordinators[identity] = coordinator
+
+    def unregister_coordinator(self, artist, album):
+        identity = (music_key(artist), music_key(album))
+        with self._coordinators_lock:
+            self._coordinators.pop(identity, None)
+
+    def record_peer_strike(self, artist, album, peer, *, speed_bps=0):
+        identity = (music_key(artist), music_key(album))
+        with self._coordinators_lock:
+            coordinator = self._coordinators.get(identity)
+        if coordinator is not None:
+            return coordinator.record_external_strike(peer, speed_bps=speed_bps)
+        self.peer_reputation.record_slow_switch(peer, speed_bps=speed_bps)
+        return False
+
+    def rank_candidates(self, candidates, *, exclude_job=None):
+        return rank_candidates(
+            candidates,
+            reputation=self.peer_reputation,
+            active_peers=self.active_peers,
+            exclude_job=exclude_job,
+        )
 
     def trigger_auto_switch_async(self, artist, album, track_id):
         def _run():
@@ -157,6 +190,8 @@ class AcquisitionRuntime:
 
     @staticmethod
     def inspect_completed_album(download_root, candidate):
+        if multi_peer_staging.is_multi_peer_candidate(candidate):
+            return multi_peer_staging.inspect_multi_peer_album(download_root, candidate)
         return completion.inspect_completed_album(
             download_root, candidate, safe_folder_name=completion.safe_folder_name,
             filename_key=completion.filename_key, match_files=completion.match_completed_album_files,
@@ -166,12 +201,20 @@ class AcquisitionRuntime:
         return self.inspect_completed_album(download_root, candidate)["path"]
 
     def cancel_and_clean_source(self, download_root, candidate, base_url, headers, *, retained=None):
-        return clean_acquisition_source(
-            download_root, candidate, base_url, headers,
-            safe_folder_name=completion.safe_folder_name,
-            download_transfer_files=self.download_transfer_files,
-            http_client=httpx, retained=retained,
-        )
+        def _clean_one(root, cand, url, hdrs, *, retained=None):
+            return clean_acquisition_source(
+                root, cand, url, hdrs,
+                safe_folder_name=completion.safe_folder_name,
+                download_transfer_files=self.download_transfer_files,
+                http_client=httpx, retained=retained,
+            )
+
+        if multi_peer_staging.is_multi_peer_candidate(candidate):
+            return multi_peer_staging.clean_multi_peer_sources(
+                download_root, candidate, base_url, headers,
+                clean_single_source=_clean_one, retained=retained,
+            )
+        return _clean_one(download_root, candidate, base_url, headers, retained=retained)
 
     def switch_source(self, artist, album, candidate, settings, download_root, headers, reason):
         switch = partial(

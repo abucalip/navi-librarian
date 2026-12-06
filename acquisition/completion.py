@@ -85,6 +85,8 @@ def match_completed_album_files(
     expected_by_name: dict[str, tuple[str, int]] = {}
 
     for item in candidate.get("files", []):
+        if item.get("skipped"):
+            continue
         name = str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1]
         if not name:
             continue

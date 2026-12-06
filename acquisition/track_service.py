@@ -226,6 +226,11 @@ def _search_and_queue(runtime: Any, ctx: dict[str, Any], metadata: dict[str, Any
                     peer_responses_seen=len(search["payload_by_peer"]))
             return {**reply, "ok": True, "status": "no_matches", "message": message}
 
+        if hasattr(runtime, "rank_candidates"):
+            found = runtime.rank_candidates(
+                found,
+                exclude_job=f"{artist.strip().casefold()}:{job_album.strip().casefold()}",
+            )
         records = [_candidate_record(item) for item in found]
         failures: list[dict[str, Any]] = []
         for index, record in enumerate(records[:10]):

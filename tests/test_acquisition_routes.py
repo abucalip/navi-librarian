@@ -32,6 +32,8 @@ class AcquisitionRoutesTests(unittest.TestCase):
             ("/api/acquisitions/track/retry", "POST"),
             ("/api/acquisitions/track/skip", "POST"),
             ("/api/acquisitions/auto-switch", "POST"),
+            ("/api/acquisitions/multi-peer", "POST"),
+            ("/api/acquisitions/peer-reputation", "GET"),
             ("/api/acquire", "POST"),
             ("/api/acquire/queue", "POST"),
             ("/api/acquire/track", "POST"),

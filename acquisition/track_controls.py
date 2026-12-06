@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 import httpx
 
+from acquisition import multi_peer
 from integrations.slskd import transfers
 
 AUTO_SWITCH_SPEED_THRESHOLD_BPS = 102_400  # 100 KB/s
@@ -190,6 +191,27 @@ def build_track_progress_list(
             })
             continue
 
+        if item.get("unassigned"):
+            rows.append({
+                "id": track_id,
+                "track_number": track_num,
+                "title": title,
+                "filename": filename,
+                "size_bytes": size,
+                "transferred_bytes": 0,
+                "percent": 0.0,
+                "speed_bytes_per_second": 0,
+                "state": "queued",
+                "raw_state": "Pending",
+                "transfer_id": None,
+                "peer": "",
+                "alt_peer": False,
+                "slow_seconds": 0,
+                "auto_switch_in_seconds": None,
+                "note": str(item.get("note") or "Waiting for fastest peer"),
+            })
+            continue
+
         if item.get("retained"):
             rows.append({
                 "id": track_id,
@@ -333,29 +355,45 @@ def list_track_candidates(runtime, artist: str, album: str, track_id: str) -> di
         return {"ok": False, "error": "Track not found in this download."}
 
     current_peer = str(target.get("peer_override") or candidate.get("username") or "").casefold()
-    target_num, target_title = parse_track_display(target.get("filename") or "")
     options = []
     seen_peers = {current_peer}
+    reputation = getattr(runtime, "peer_reputation", None)
+    active_peers = getattr(runtime, "active_peers", None)
+    job_id = f"{job.get('artist_key', '')}:{job.get('album_key', '')}"
 
     for peer in candidate.get("fallback_candidates") or []:
         username = str(peer.get("username") or "").strip()
         if not username or username.casefold() in seen_peers:
             continue
-        match = _match_track_in_peer_files(track_id.casefold(), target_title, target_num, peer.get("files") or [])
+        if not multi_peer.are_candidates_format_compatible(candidate, peer):
+            continue
+        match = multi_peer.match_track_in_files(target, peer.get("files") or [])
         if not match:
             continue
         seen_peers.add(username.casefold())
+        adv_speed = int(peer.get("upload_speed") or 0)
+        score = reputation.score_peer(username, advertised_speed=adv_speed) if reputation is not None else None
+        busy_other = active_peers.active_job_count(username, exclude_job=job_id) if active_peers is not None else 0
         options.append({
             "username": username,
             "filename": match.get("filename"),
             "size": int(match.get("size") or 0),
+            "folder": str(peer.get("folder") or ""),
             "has_free_upload_slot": bool(peer.get("has_free_upload_slot", True)),
             "queue_length": int(peer.get("queue_length") or 0),
-            "upload_speed": int(peer.get("upload_speed") or 0),
+            "upload_speed": int(score.effective_speed_bps) if (score and score.observed) else adv_speed,
+            "in_cooldown": bool(score.in_cooldown) if score else False,
+            "busy_other_jobs": busy_other,
             "quality_summary": list(peer.get("quality_summary") or []),
         })
 
-    options.sort(key=lambda o: (not o["has_free_upload_slot"], o["queue_length"], -o["upload_speed"]))
+    options.sort(key=lambda o: (
+        o["in_cooldown"],
+        o["busy_other_jobs"] > 0,
+        not o["has_free_upload_slot"],
+        o["queue_length"],
+        -o["upload_speed"],
+    ))
     return {"ok": True, "track_id": track_id.casefold(), "candidates": options}
 
 
@@ -397,8 +435,10 @@ def swap_track_source(
 
         base_url, api_key, _ = runtime.slskd_config()
         headers = {"X-API-KEY": api_key}
-        if old_peer:
-            _cancel_single_transfer(base_url, headers, old_peer, track_key, runtime=runtime, http_client=http_client)
+        if old_peer and not target_file.get("unassigned"):
+            # Guardrail: cancel and confirm before enqueueing on a new peer.
+            if not _cancel_single_transfer(base_url, headers, old_peer, track_key, runtime=runtime, http_client=http_client):
+                return {"ok": False, "error": f"Could not confirm cancellation on {old_peer}; aborted swap to avoid duplicate downloads."}
 
         queue_payload = [{"filename": target_filename, "size": int(target_size or target_file.get("size") or 0)}]
         try:
@@ -411,14 +451,28 @@ def swap_track_source(
         if target_size:
             target_file["size"] = int(target_size)
         target_file["skipped"] = False
+        target_file["unassigned"] = False
         target_file["note"] = "Auto-switched (<100 KB/s for 10s)" if auto else "Swapped source"
         files[idx] = target_file
         candidate["files"] = files
+        peer_folders = dict(candidate.get("peer_folders") or {})
+        remote_dir = str(target_filename).replace("\\", "/")
+        if "/" in remote_dir:
+            peer_folders[target_username.casefold()] = remote_dir.rsplit("/", 1)[0].rsplit("/", 1)[-1]
+        candidate["peer_folders"] = peer_folders
+        active_peers_list = list(candidate.get("active_peers") or [str(candidate.get("username") or "")])
+        if all(p.casefold() != target_username.casefold() for p in active_peers_list):
+            active_peers_list.append(target_username)
+        candidate["active_peers"] = active_peers_list
+        if target_username.casefold() != str(candidate.get("username") or "").casefold():
+            candidate["multi_peer"] = True
 
         details = dict(job.get("details") or {})
         runtime.save_job(artist, album, "downloading", details, candidate=candidate, settings=job.get("settings"))
         if hasattr(runtime, "slow_track_tracker"):
             runtime.slow_track_tracker.reset_track(job["artist_key"], job["album_key"], track_key)
+        if auto and old_peer and hasattr(runtime, "record_peer_strike"):
+            runtime.record_peer_strike(artist, album, old_peer)
 
     return {
         "ok": True,

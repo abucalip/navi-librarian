@@ -5,8 +5,9 @@ from pathlib import Path
 
 import httpx
 
-from acquisition import search_diagnostics
+from acquisition import multi_peer, search_diagnostics
 from acquisition.monitor_payload import prepare_candidate_for_monitor
+from acquisition.peer_reputation import rank_candidates
 from integrations.slskd import search as slskd_search
 from integrations.slskd import search_polling
 
@@ -63,12 +64,35 @@ def acquire_album_impl(
         if not candidates:
             return _handle_no_candidates(artist, album, metadata, search_result, services=services)
         clear_candidates = [candidate for candidate in candidates if candidate["clear_match"]]
+        runtime = getattr(services.get("slskd_config"), "__self__", None)
+        reputation = services.get("peer_reputation") or getattr(runtime, "peer_reputation", None)
+        active_peers = services.get("active_peers") or getattr(runtime, "active_peers", None)
+        multi_peer_enabled = bool(
+            services["multi_peer_enabled"]
+            if "multi_peer_enabled" in services
+            else getattr(runtime, "multi_peer_enabled", True)
+        )
+        job_id = f"{artist.strip().casefold()}:{album.strip().casefold()}"
+        if clear_candidates and (reputation is not None or active_peers is not None):
+            clear_candidates = rank_candidates(
+                clear_candidates,
+                reputation=reputation,
+                active_peers=active_peers,
+                exclude_job=job_id,
+            )
         if not auto_queue:
             return json.dumps({
                 "ok": True, "status": "review_required", "artist": artist, "album": album,
                 "search_id": search_id, "candidates": candidates[:10],
                 "message": "Candidate review was requested explicitly.",
             }, ensure_ascii=False)
+        if not clear_candidates and multi_peer_enabled:
+            assembled = multi_peer.assemble_partial_album_candidate(
+                candidates,
+                expected_track_count=expected_track_count,
+            )
+            if assembled is not None:
+                clear_candidates = [assembled]
         if not clear_candidates:
             best = candidates[0]
             message = "Potential files were found, but none met the relaxed artist, album, and track-count checks. You can try again later."
@@ -147,11 +171,52 @@ def _attempt_queue_candidates(
     artist, album, base_url, headers, settings, metadata,
     clear_candidates, candidate_diagnostics, *, services,
 ):
-    """Queue one source at a time and confirm cleanup before falling back."""
+    """Queue one source (or a format-locked multi-peer plan) and confirm cleanup before falling back."""
+    runtime = getattr(services.get("slskd_config"), "__self__", None)
+    reputation = services.get("peer_reputation") or getattr(runtime, "peer_reputation", None)
+    active_peers = services.get("active_peers") or getattr(runtime, "active_peers", None)
+    multi_peer_enabled = bool(
+        services["multi_peer_enabled"]
+        if "multi_peer_enabled" in services
+        else getattr(runtime, "multi_peer_enabled", True)
+    )
+    job_id = f"{artist.strip().casefold()}:{album.strip().casefold()}"
+
     failures = []
     uncertain = None
     for candidate in clear_candidates[:10]:
-        selected_files = [
+        fallbacks = (
+            list(candidate.get("fallback_candidates") or [])
+            if candidate.get("assembled_from_partials")
+            else clear_candidates[clear_candidates.index(candidate) + 1:10]
+        )
+        if candidate.get("assembled_from_partials"):
+            planned_candidate = dict(candidate)
+            initial_queues = {}
+            main_user = str(candidate["username"])
+            for item in planned_candidate.get("files") or []:
+                owner = str(item.get("peer_override") or main_user)
+                initial_queues.setdefault(owner, []).append({
+                    "filename": item["filename"], "size": int(item.get("size") or 0),
+                })
+        elif multi_peer_enabled and fallbacks:
+            planned_candidate, initial_queues = multi_peer.build_multi_peer_plan(
+                candidate,
+                fallbacks,
+                reputation=reputation,
+                active_peers=active_peers,
+                exclude_job=job_id,
+            )
+        else:
+            planned_candidate = prepare_candidate_for_monitor(candidate, fallbacks)
+            initial_queues = {
+                candidate["username"]: [
+                    {"filename": item["filename"], "size": item["size"]}
+                    for item in candidate["files"]
+                ]
+            }
+
+        selected_files = initial_queues.get(candidate["username"]) or [
             {"filename": item["filename"], "size": item["size"]}
             for item in candidate["files"]
         ]
@@ -194,9 +259,7 @@ def _attempt_queue_candidates(
             # A timeout or server error can happen after slskd accepted
             # the queue request. Monitor this peer before considering a
             # fallback, otherwise two sources could download the album.
-            candidate_for_monitor = prepare_candidate_for_monitor(
-                candidate, clear_candidates[clear_candidates.index(candidate) + 1:10]
-            )
+            candidate_for_monitor = prepare_candidate_for_monitor(candidate, fallbacks)
             services["start_import_watcher"](
                 artist, album, candidate_for_monitor, settings, metadata
             )
@@ -219,11 +282,9 @@ def _attempt_queue_candidates(
             })
             continue
 
-        candidate_for_monitor = prepare_candidate_for_monitor(
-            candidate, clear_candidates[clear_candidates.index(candidate) + 1:10]
-        )
+        primary_probe = dict(planned_candidate, files=selected_files)
         start_state = services["candidate_start_state"](
-            base_url, headers, candidate_for_monitor, timeout=8
+            base_url, headers, primary_probe, timeout=8
         )
         if start_state is False:
             # Do not try another peer until the previous queue attempt is
@@ -233,7 +294,7 @@ def _attempt_queue_candidates(
                 or services["settings_defaults"]["slskd_downloads_path"]
             )).expanduser()
             if not services["cancel_and_clean_source"](
-                download_root, candidate_for_monitor, base_url, headers
+                download_root, primary_probe, base_url, headers
             ):
                 services["update_status"](
                     artist, album, "source_switch_failed", {
@@ -263,19 +324,71 @@ def _attempt_queue_candidates(
         if start_state is None:
             uncertain = candidate
             break
+
+        # Queue helper peers' initial batches when multi-peer is active.
+        failed_helpers = set()
+        for helper_peer, helper_files in initial_queues.items():
+            if helper_peer.casefold() == str(candidate["username"]).casefold():
+                continue
+            try:
+                queued_helper = services["queue_candidate_unless_dismissed"](
+                    artist, album, base_url, headers, helper_peer, helper_files
+                )
+                if queued_helper is None:
+                    return json.dumps({
+                        "ok": False, "status": "dismissed", "artist": artist, "album": album,
+                        "message": "This acquisition was dismissed before helper sources could be queued.",
+                    }, ensure_ascii=False)
+            except (httpx.HTTPError, ValueError, TypeError):
+                failed_helpers.add(helper_peer.casefold())
+
+        if failed_helpers:
+            rebuilt_files = []
+            for item in planned_candidate.get("files") or []:
+                owner = str(item.get("peer_override") or "").strip().casefold()
+                if owner and owner in failed_helpers:
+                    updated_item = dict(item)
+                    updated_item.pop("peer_override", None)
+                    updated_item["unassigned"] = True
+                    updated_item["note"] = "Waiting for fastest peer"
+                    rebuilt_files.append(updated_item)
+                else:
+                    rebuilt_files.append(item)
+            planned_candidate["files"] = rebuilt_files
+            planned_candidate["active_peers"] = [
+                p for p in (planned_candidate.get("active_peers") or [])
+                if p.casefold() not in failed_helpers
+            ]
+            planned_candidate["multi_peer"] = len(planned_candidate["active_peers"]) > 1
+
+        if active_peers is not None:
+            active_peers.set_job_peers(
+                job_id,
+                planned_candidate.get("active_peers") or [candidate["username"]],
+            )
+
         services["start_import_watcher"](
-            artist, album, candidate_for_monitor, settings, metadata
+            artist, album, planned_candidate, settings, metadata
         )
+        active_peer_names = planned_candidate.get("active_peers") or [candidate["username"]]
         return json.dumps({
             "ok": True, "status": "queued",
             "artist": artist, "album": album,
             "source_username": candidate["username"],
+            "active_peers": active_peer_names,
+            "multi_peer": bool(planned_candidate.get("multi_peer")),
+            "assembled_from_partials": bool(planned_candidate.get("assembled_from_partials")),
             "folder": candidate["folder"],
-            "file_count": len(selected_files),
+            "file_count": len(planned_candidate.get("files") or selected_files),
             "quality_summary": candidate["quality_summary"],
             "upload_speed": candidate["upload_speed"],
             "fallback_attempts": failures,
-            "message": "Download started from the best clear match. The album will be moved into the music library when all files finish.",
+            "message": (
+                f"Multi-peer download started across {len(active_peer_names)} sources. "
+                "The album will be moved into the music library when all files finish."
+                if len(active_peer_names) > 1
+                else "Download started from the best clear match. The album will be moved into the music library when all files finish."
+            ),
         }, ensure_ascii=False)
 
     if uncertain is not None:
