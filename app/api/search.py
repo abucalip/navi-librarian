@@ -207,13 +207,18 @@ def _artwork_choice(librarian, album) -> int | None:
         return None                      # a pick that cannot be read must never break the album page
 
 
-def owned_view(librarian, *, refresh=True):
+def owned_view(librarian):
     """Trigger a background refresh if needed, then read the last known-good state."""
     index = owned_index_for(librarian)
     generation = navidrome_generation(librarian._discovery_settings_read)
-    if refresh:
-        index.ensure(generation)
+    index.ensure(generation)
     return index.view(generation=generation)
+
+
+def _local_owned_view(librarian):
+    return owned_index_for(librarian).view(
+        generation=navidrome_generation(librarian._discovery_settings_read),
+    )
 
 
 def _wants_stream(request: Request) -> bool:
@@ -375,7 +380,7 @@ def artist(
     """
     started = time.monotonic()
     try:
-        view = owned_view(librarian, refresh=enrich)
+        view = owned_view(librarian) if enrich else _local_owned_view(librarian)
         normalized = normalize_key(key)
         requested_language = lang or request.headers.get("accept-language", "en").split(",", 1)[0].split(";", 1)[0]
         language = requested_language.split("-", 1)[0].lower()
@@ -474,7 +479,7 @@ def album(
     """
     started = time.monotonic()
     artist_key, album_key = normalize_key(artist_key), normalize_key(album_key)
-    view = owned_view(librarian, refresh=enrich)
+    view = owned_view(librarian) if enrich else _local_owned_view(librarian)
     data = view.data if view.state in (STATE_FRESH, STATE_STALE) else None
     owned_entry = find_album(data, artist_key, album_key, id) if data else None
     shown_artist, shown_name = (artist or "").strip()[:200], (name or "").strip()[:200]
