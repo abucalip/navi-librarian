@@ -47,10 +47,11 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
     music_root = MUSIC_DIR.expanduser()
     if _discovery_reconcile_interrupted_import(artist, album, candidate):
         return
-    base_url, api_key, _ = _slskd_config()
+    base_url, api_key, current_settings = _slskd_config()
     headers = {"X-API-KEY": api_key}
     download_root = Path(str(
-        settings.get("slskd_downloads_path")
+        (current_settings or {}).get("slskd_downloads_path")
+        or settings.get("slskd_downloads_path")
         or _DISCOVERY_SETTINGS_DEFAULTS["slskd_downloads_path"]
     )).expanduser()
     expected = {

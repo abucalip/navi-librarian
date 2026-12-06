@@ -114,6 +114,68 @@ class CompletedFolderEvidenceTests(unittest.TestCase):
             "ambiguous_named_folder_matches",
         )
 
+    def test_sanitized_folder_and_track_names_are_selected(self):
+        candidate = {
+            "folder": 'Artist/Act I: "Awakening"?',
+            "files": [
+                {"filename": 'Act I: "Awakening"?/01 - Who Are You?.flac', "size": 4},
+                {"filename": 'Act I: "Awakening"?/02 - Part I: Dawn.flac', "size": 5},
+            ],
+        }
+        folder = self.root / "Act I_ _Awakening__"
+        folder.mkdir()
+        (folder / "01 - Who Are You_.flac").write_bytes(b"1234")
+        (folder / "02 - Part I_ Dawn.flac").write_bytes(b"12345")
+        result = inspect(self.root, candidate)
+        self.assertEqual(result["path"], folder)
+        self.assertEqual(result["diagnostics"]["folder_diagnostic"], "matched")
+
+    def test_dot_prefixed_album_folder_is_selected_while_incomplete_is_ignored(self):
+        candidate = {
+            "folder": "Metallica/...And Justice For All",
+            "files": [{"filename": "...And Justice For All/01 - Blackened.flac", "size": 4}],
+        }
+        incomplete = self.root / ".incomplete" / "...And Justice For All"
+        incomplete.mkdir(parents=True)
+        (incomplete / "01 - Blackened.flac").write_bytes(b"1234")
+        folder = self.root / "...And Justice For All"
+        folder.mkdir()
+        (folder / "01 - Blackened.flac").write_bytes(b"1234")
+        result = inspect(self.root, candidate)
+        self.assertEqual(result["path"], folder)
+        self.assertEqual(result["diagnostics"]["folder_diagnostic"], "matched")
+
+    def test_collision_suffixed_folder_is_selected_when_unique_and_refused_when_ambiguous(self):
+        folder = self.make_album("Reality Awaits_1")
+        result = inspect(self.root, self.candidate)
+        self.assertEqual(result["path"], folder)
+        self.assertEqual(result["diagnostics"]["folder_diagnostic"], "matched")
+
+        self.make_album("Reality Awaits (2)")
+        ambiguous = inspect(self.root, self.candidate)
+        self.assertIsNone(ambiguous["path"])
+        self.assertEqual(
+            ambiguous["diagnostics"]["folder_diagnostic"],
+            "ambiguous_named_folder_matches",
+        )
+
+    def test_single_track_layout_matches_collision_suffixed_and_sanitized_files(self):
+        candidate = {
+            "folder": "Album",
+            "files": [{"filename": "Album/01 - What's Up?.flac", "size": 4}],
+        }
+        (self.root / "01 - What's Up__1.flac").write_bytes(b"1234")
+        result = inspect_completed_album(
+            self.root,
+            candidate,
+            safe_folder_name=safe_folder_name,
+            filename_key=filename_key,
+            match_files=match_completed_album_files,
+            allow_track_layout=True,
+        )
+        self.assertEqual(result["path"], self.root)
+        self.assertEqual(result["diagnostics"]["folder_diagnostic"], "matched_track")
+
 
 class CompletedTrackMatcherTests(unittest.TestCase):
     def setUp(self):
@@ -180,6 +242,21 @@ class CompletedTrackMatcherTests(unittest.TestCase):
 
     def test_folder_name_sanitization_uses_final_component_and_removes_nul(self):
         self.assertEqual(safe_folder_name("Artist\\Album\0."), "Album")
+        self.assertEqual(safe_folder_name("Artist/Album/"), "Album")
+
+    def test_sanitized_filename_ambiguity_fails_closed(self):
+        (self.folder / "01 - Track.flac").unlink()
+        (self.folder / "01 - Who_.flac").write_bytes(b"1234")
+        (self.folder / "01 - Who.flac").write_bytes(b"1234")
+        candidate = {"files": [{"filename": "Album/01 - Who?.flac", "size": 4}]}
+        self.assertIsNone(match_completed_album_files(self.folder, candidate))
+
+    def test_parenthesized_collision_suffix_matches_advertised_size(self):
+        (self.folder / "01 - Track.flac").unlink()
+        (self.folder / "01 - Track (1).flac").write_bytes(b"1234")
+        candidate = {"files": [{"filename": "Album/01 - Track.flac", "size": 4}]}
+        matched = match_completed_album_files(self.folder, candidate)
+        self.assertEqual(matched["01 - Track.flac"].name, "01 - Track (1).flac")
 
 
 
