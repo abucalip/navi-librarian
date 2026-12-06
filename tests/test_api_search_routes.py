@@ -405,6 +405,29 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         )
         search_routes.artist_network_for = lambda librarian: self.network
 
+    def test_local_details_do_not_construct_providers_or_schedule_an_index_build(self):
+        from unittest import mock
+
+        with (
+            mock.patch.object(search_routes, "artist_network_for", side_effect=AssertionError("provider")),
+            mock.patch.object(search_routes._owned_index, "ensure", side_effect=AssertionError("rebuild")),
+            mock.patch.object(search_routes, "cached_artist_bio", return_value={"bio": "Stored bio."}),
+            mock.patch.object(search_routes, "cached_album_description",
+                              return_value={"paragraphs": ["Stored notes."]}),
+        ):
+            artist = self.client.get("/api/artists/radiohead", params={"enrich": "false"})
+            album = self.client.get("/api/albums/radiohead/kid a", params={"enrich": "false"})
+
+        self.assertEqual(artist.status_code, 200)
+        self.assertEqual(album.status_code, 200)
+        artist_sections = artist.json()["sections"]
+        album_sections = album.json()["sections"]
+        self.assertEqual(artist_sections["bio"]["bio"]["text"], "Stored bio.")
+        self.assertEqual(album_sections["description"]["description"]["paragraphs"], ["Stored notes."])
+        self.assertEqual([track["title"] for track in album_sections["tracks"]["items"]], ["Kid A"])
+        self.assertFalse(album_sections["similar_artists"]["available"])
+        self.assertFalse(album.json()["done"]["partial"])
+
     def test_owned_album_page_uses_the_index_tracks(self):
         body = self.client.get("/api/albums/radiohead/kid a").json()
         self.assertEqual(body["sections"]["album"]["album"]["id"], "al1")
