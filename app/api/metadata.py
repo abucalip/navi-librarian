@@ -50,7 +50,7 @@ _EXTERNAL_HTTP = runtime_metrics.MeteredClient(
 
 # The same provider order is used by the standalone route and artist-page sections:
 # Apple Music, Deezer, Wikidata-verified Wikipedia, then Navidrome.
-_ARTIST_BIO_CACHE_TTL = 24 * 60 * 60
+_ARTIST_BIO_CACHE_TTL = 30 * 24 * 60 * 60
 _ARTIST_BIO_NEGATIVE_TTL = 60 * 60
 _artist_bio_cache = LayeredCache("artist-bio")
 
