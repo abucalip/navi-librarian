@@ -188,6 +188,18 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
             speed = int(speed)
         except (TypeError, ValueError):
             speed = 0
+        raw_free_slot = response.get("hasFreeUploadSlot")
+        if raw_free_slot is None:
+            raw_free_slot = response.get("has_free_upload_slot")
+        if raw_free_slot is None:
+            free_slots = response.get("freeUploadSlots")
+            has_free_slot = True if free_slots is None else int(free_slots or 0) > 0
+        else:
+            has_free_slot = bool(raw_free_slot)
+        try:
+            queue_length = max(0, int(response.get("queueLength") or response.get("queue_length") or 0))
+        except (TypeError, ValueError):
+            queue_length = 0
         files = response.get("files") or response.get("fileList") or []
         for file_record in files if isinstance(files, list) else []:
             filename = str(file_record.get("filename") or file_record.get("path") or "")
@@ -219,6 +231,8 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
                 "quality_tier": tier,
                 "quality_rank": rank,
                 "upload_speed": speed,
+                "has_free_upload_slot": has_free_slot,
+                "queue_length": queue_length,
                 "artist_match": artist_match or artist_in_path,
                 "album_match": album_in_path or title_match,
                 "artist_in_path": artist_in_path,
@@ -270,6 +284,8 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
             "files": files,
             "average_quality_rank": round(avg_rank, 3),
             "upload_speed": max((x["upload_speed"] for x in files), default=0),
+            "has_free_upload_slot": any(x.get("has_free_upload_slot", True) for x in files),
+            "queue_length": min((x.get("queue_length", 0) for x in files), default=0),
             "confidence": round(score, 3),
             "clear_match": bool(artist_evidence and album_evidence and complete_enough and score >= 0.72),
             "eligibility_reason": (

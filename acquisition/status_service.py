@@ -15,6 +15,8 @@ def live_download_progress(job, *, services):
     if not expected_files or not username:
         return None
 
+    runtime = getattr(services.get("slskd_config"), "__self__", None)
+
     try:
         base_url, api_key, _ = services["slskd_config"]()
         headers = {"X-API-KEY": api_key}
@@ -24,26 +26,42 @@ def live_download_progress(job, *, services):
             if override:
                 peers.add(override)
         tracked_by_peer = {}
-        tracked = []
         for peer in peers:
             peer_files = services["download_transfer_files"](base_url, headers, peer)
             tracked_by_peer[peer] = peer_files
-            if peer.casefold() == str(username).casefold():
-                tracked = peer_files
     except Exception:
         retained = sum(1 for item in expected_files if item.get("retained"))
+        active_total = sum(1 for item in expected_files if not item.get("skipped"))
         return {
             "available": False,
-            "total_tracks": len(expected_files),
-            "remaining_tracks": len(expected_files) - retained,
+            "total_tracks": active_total,
+            "remaining_tracks": max(0, active_total - retained),
             "completed_tracks": retained,
             "percent": None,
             "speed_bytes_per_second": None,
         }
 
-    expected_by_name, tracked_by_name = (
-        transfers.match_expected_transfer_records(expected_files, tracked)
-    )
+    # Match each non-skipped expected track against its own owning peer so
+    # multi-peer downloads aggregate byte totals and speeds accurately.
+    active_expected = [item for item in expected_files if not item.get("skipped")]
+    expected_by_name = {}
+    tracked_by_name = {}
+    peer_matched_cache = {}
+    for peer_name, records in tracked_by_peer.items():
+        _, matched = transfers.match_expected_transfer_records(active_expected, records)
+        peer_matched_cache[peer_name.casefold()] = matched
+
+    for item in active_expected:
+        bname = track_controls.basename_key(item.get("filename"))
+        if not bname:
+            continue
+        expected_by_name[bname] = item
+        if item.get("unassigned"):
+            continue
+        owner_peer = str(item.get("peer_override") or username).strip().casefold()
+        rec = (peer_matched_cache.get(owner_peer) or {}).get(bname)
+        if rec is not None:
+            tracked_by_name[bname] = rec
 
     progress = transfers.summarize_transfer_progress(
         expected_by_name, tracked_by_name
@@ -69,16 +87,24 @@ def live_download_progress(job, *, services):
 
     percent = round(min(100.0, max(0.0, transferred_bytes / total_bytes * 100.0)), 1) if total_bytes else None
     total_tracks = len(expected_by_name)
-    auto_switch_enabled = bool(services.get("auto_switch_enabled", True))
+    auto_switch_enabled = bool(
+        services["auto_switch_enabled"]
+        if "auto_switch_enabled" in services
+        else getattr(runtime, "auto_switch_enabled", True)
+    )
+    tracker = services.get("slow_track_tracker") or getattr(runtime, "slow_track_tracker", None)
+    on_auto_switch = services.get("on_auto_switch") or getattr(runtime, "trigger_auto_switch_async", None)
     tracks = track_controls.build_track_progress_list(
         job,
         expected_files,
         tracked_by_peer,
         now=now,
-        tracker=services.get("slow_track_tracker"),
+        tracker=tracker,
         auto_switch_enabled=auto_switch_enabled,
-        on_auto_switch=services.get("on_auto_switch"),
+        on_auto_switch=on_auto_switch,
     )
+    unassigned_count = sum(1 for item in active_expected if item.get("unassigned"))
+    active_peer_list = sorted(peers, key=lambda p: (p.casefold() != str(username).casefold(), p.casefold()))
     return {
         "available": True,
         "total_tracks": total_tracks,
@@ -89,6 +115,9 @@ def live_download_progress(job, *, services):
         "remaining_size_bytes": max(0, total_bytes - transferred_bytes) if total_bytes else None,
         "speed_bytes_per_second": speed,
         "main_peer": str(username),
+        "active_peers": active_peer_list,
+        "multi_peer": bool(candidate.get("multi_peer") or len(active_peer_list) > 1),
+        "unassigned_tracks": unassigned_count,
         "fallback_count": len(candidate.get("fallback_candidates") or []),
         "auto_switch_enabled": auto_switch_enabled,
         "auto_switch_threshold_bps": track_controls.AUTO_SWITCH_SPEED_THRESHOLD_BPS,
