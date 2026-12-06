@@ -10,7 +10,7 @@ from time import sleep
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
 
-from acquisition import track_service
+from acquisition import track_controls, track_service
 from app.api.dependencies import get_librarian
 from app.api.utils import parse_result
 
@@ -145,3 +145,72 @@ def acquire_track(payload: dict, librarian=Depends(get_librarian)):
             librarian.acquisition_runtime, artist, album, title, number, payload.get("year"), metadata)
     except Exception:
         raise HTTPException(status_code=502, detail="Could not search slskd for this song.")
+
+
+@router.get("/api/acquisitions/track-candidates")
+def get_track_candidates(artist: str, album: str, track_id: str, librarian=Depends(get_librarian)):
+    artist = artist.strip()
+    album = album.strip()
+    track_id = track_id.strip()
+    if not artist or not album or not track_id:
+        raise HTTPException(status_code=400, detail="artist, album, and track_id are required")
+    result = track_controls.list_track_candidates(librarian.acquisition_runtime, artist, album, track_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error", "Candidates not found."))
+    return result
+
+
+@router.post("/api/acquisitions/track/swap")
+def swap_track_source(payload: dict, librarian=Depends(get_librarian)):
+    artist = str(payload.get("artist") or "").strip()
+    album = str(payload.get("album") or "").strip()
+    track_id = str(payload.get("track_id") or "").strip()
+    if not artist or not album or not track_id:
+        raise HTTPException(status_code=400, detail="artist, album, and track_id are required")
+    result = track_controls.swap_track_source(
+        librarian.acquisition_runtime,
+        artist,
+        album,
+        track_id,
+        target_username=str(payload.get("username") or "").strip() or None,
+        target_filename=str(payload.get("filename") or "").strip() or None,
+        target_size=payload.get("size"),
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error", "Could not swap track source."))
+    return result
+
+
+@router.post("/api/acquisitions/track/retry")
+def retry_track_download(payload: dict, librarian=Depends(get_librarian)):
+    artist = str(payload.get("artist") or "").strip()
+    album = str(payload.get("album") or "").strip()
+    track_id = str(payload.get("track_id") or "").strip()
+    if not artist or not album or not track_id:
+        raise HTTPException(status_code=400, detail="artist, album, and track_id are required")
+    result = track_controls.retry_track(librarian.acquisition_runtime, artist, album, track_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error", "Could not retry track."))
+    return result
+
+
+@router.post("/api/acquisitions/track/skip")
+def skip_track_download(payload: dict, librarian=Depends(get_librarian)):
+    artist = str(payload.get("artist") or "").strip()
+    album = str(payload.get("album") or "").strip()
+    track_id = str(payload.get("track_id") or "").strip()
+    if not artist or not album or not track_id:
+        raise HTTPException(status_code=400, detail="artist, album, and track_id are required")
+    result = track_controls.skip_track(librarian.acquisition_runtime, artist, album, track_id)
+    if not result.get("ok"):
+        raise HTTPException(status_code=409, detail=result.get("error", "Could not skip track."))
+    return result
+
+
+@router.post("/api/acquisitions/auto-switch")
+def set_auto_switch(payload: dict, librarian=Depends(get_librarian)):
+    enabled = payload.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=400, detail="enabled must be a boolean")
+    librarian.acquisition_runtime.auto_switch_enabled = enabled
+    return {"ok": True, "auto_switch_enabled": enabled}
