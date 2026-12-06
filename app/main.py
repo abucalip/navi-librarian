@@ -51,6 +51,7 @@ from app.api.fresh_releases import router as fresh_releases_router
 from app.api.cover_color import router as cover_color_router
 from app.api.radio_mixes import router as radio_mixes_router
 from app.api.playlist_inbox import router as playlist_inbox_router
+from app.api.playlists import router as playlists_router
 from app.api.owned_artwork import router as owned_artwork_router
 from app.api.artwork import router as artwork_router
 from app.api.radio import router as radio_router
@@ -244,6 +245,7 @@ app.include_router(artist_radio_router)
 app.include_router(feedback_router)
 app.include_router(smart_playlists_router)
 app.include_router(taste_playlist_router)
+app.include_router(playlists_router)
 app.include_router(insights_router)
 app.include_router(diagnostics_router)
 app.include_router(docker_update_router)
