@@ -2,6 +2,7 @@
 import json
 import os
 import unittest
+from urllib.parse import quote
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 
 import app.api.search as search_routes
 from app.api.dependencies import get_librarian
+from app.api.library import router as library_router
 from discovery.search.index import OwnedIndex
 from discovery.search.network import artist_network, external_search, genre_network
 from discovery.search.providers import album_candidate
@@ -55,6 +57,25 @@ class GenreRouteTests(unittest.TestCase):
         response = self.client.get("/api/genres/shoegaze", headers={"Accept": "text/event-stream"})
         names = [name for name, _ in parse_sse(response.text)]
         self.assertEqual(names, ["capabilities", "section", "section", "done"])
+
+    def test_library_genre_tag_opens_matching_owned_album(self):
+        artists, albums = lists()
+        albums[0]["genre"] = "  Post  Rock/Indie "
+        search_routes._owned_index = OwnedIndex(
+            load_library=lambda: (artists, albums), load_songs=lambda: [], background=False,
+        )
+        search_routes._owned_index.ensure(1)
+        librarian = FakeLibrarian()
+        librarian.api_call = lambda method: {"genres": {"genre": {"value": albums[0]["genre"]}}}
+        self.client.app.include_router(library_router)
+        self.client.app.dependency_overrides[get_librarian] = lambda: librarian
+
+        tag = self.client.get("/api/library/genres").json()["items"][0]["tag"]
+        self.assertEqual(tag, "post rock/indie")
+        response = self.client.get("/api/genres/" + quote(tag, safe=""))
+        self.assertEqual(response.status_code, 200)
+        owned = [item["name"] for item in response.json()["sections"]["albums"]["items"] if item["owned"]]
+        self.assertEqual(owned, ["Nowhere"])
 
     def test_blank_or_oversized_tags_are_400(self):
         self.assertEqual(self.client.get("/api/genres/%20").status_code, 400)

@@ -553,7 +553,7 @@ def album(
     return {"capabilities": capabilities, "sections": sections, "done": finish(partial)}
 
 
-@router.get("/api/genres/{tag}")
+@router.get("/api/genres/{tag:path}")
 def genre(tag: str, request: Request, librarian=Depends(get_librarian)):
     """Genre page (contract section 3.4): owned and unowned artists and albums for a tag."""
     normalized = normalize_tag(tag)

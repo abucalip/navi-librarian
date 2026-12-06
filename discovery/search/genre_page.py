@@ -75,7 +75,7 @@ def owned_items(view: IndexView, tag: str) -> tuple[list[dict[str, Any]], list[d
     """Owned artists and albums whose albums carry ``tag`` as their genre."""
     if not owned_type_available(view) or view.data is None:
         return [], []
-    albums = [a for a in view.data.albums if (a.get("genre") or "").casefold() == tag]
+    albums = [a for a in view.data.albums if normalize_tag(a.get("genre") or "") == tag]
     artist_ids = {a["artist_id"] for a in albums}
     artists = [a for a in view.data.artists if a["id"] in artist_ids]
     artist_items = [
