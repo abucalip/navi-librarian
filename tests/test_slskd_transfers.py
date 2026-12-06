@@ -233,6 +233,29 @@ class SlskdTransferListingTests(unittest.TestCase):
         self.assertEqual(result["transferred_size_bytes"], 20)
         self.assertEqual(result["file_byte_snapshot"], {"a.flac": 99, "b.flac": 0})
 
+    def test_completed_rejected_and_aborted_states_are_not_counted_complete(self):
+        expected = {
+            "01.mp3": {"filename": "01.mp3", "size": 100},
+            "02.mp3": {"filename": "02.mp3", "size": 200},
+        }
+        tracked = {
+            "01.mp3": {"state": "Completed, Rejected"},
+            "02.mp3": {"state": "Completed, Aborted"},
+        }
+        result = summarize_transfer_progress(expected, tracked)
+        self.assertEqual(result["completed_tracks"], 0)
+        self.assertEqual(result["total_size_bytes"], 300)
+        self.assertEqual(result["transferred_size_bytes"], 0)
+
+    def test_duplicate_transfer_records_prefer_active_over_completed_rejected(self):
+        expected = [{"filename": "01.mp3", "size": 100}]
+        rejected = {"filename": "01.mp3", "state": "Completed, Rejected"}
+        active = {"filename": "01.mp3", "state": "InProgress"}
+        _, tracked_by_name = match_expected_transfer_records(
+            expected, [rejected, active]
+        )
+        self.assertIs(tracked_by_name["01.mp3"], active)
+
 
 
     def test_speed_estimator_requires_baseline_and_half_second_interval(self):
