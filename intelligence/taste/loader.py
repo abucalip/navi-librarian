@@ -7,6 +7,7 @@ changes a recommendation weight.
 
 Where each dimension comes from:
 
+* ``artist``: the trimmed ListenBrainz artist credit, even when knowledge resolution fails;
 * ``area``: the listen's artist entity, edge ``area`` to an area entity;
 * ``era``: the earliest year in ``release_facts.date`` of the releases the recording ``appears_on``,
   as a decade (``"1970s"``);
@@ -17,8 +18,8 @@ Where each dimension comes from:
   comes only from the optional ``genres_by_recording`` map the caller passes (for example the
   Navidrome song genres). With no map the dimension is simply empty and shows as low-sample.
 
-A listen the store cannot place keeps an empty ``attrs`` and is counted as ``unmatched``, so missing
-metadata is visible in the result and never read as taste.
+A listen without resolved metadata or a supplied genre is counted as ``unmatched``,
+even if it carries an artist credit.
 """
 from __future__ import annotations
 
@@ -27,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 from ..store import repositories as repo
-from .profiles import Listen
+from .profiles import Listen, WINDOW_DIMENSIONS
 
 REL_AREA = "area"
 REL_APPEARS_ON = "appears_on"
@@ -53,20 +54,25 @@ def load_listens(
     genres = genres_by_recording or {}
     out: list[Listen] = []
     total = unusable = unmatched = 0
-    counts = {d: 0 for d in ("genre", "era", "area", "label", "collaborator")}
+    counts = dict.fromkeys(WINDOW_DIMENSIONS, 0)
     for item in raw:
         total += 1
         ts = _timestamp(item)
         if ts is None:
             unusable += 1
             continue
-        recording_mbid, artist_mbids = _ids(item)
+        meta = item.get("track_metadata")
+        meta = meta if isinstance(meta, Mapping) else {}
+        recording_mbid, artist_mbids = _ids(meta)
         attrs = resolver.attrs(recording_mbid, artist_mbids)
         listed = tuple(dict.fromkeys(g for g in genres.get(recording_mbid or "", ()) if g))
         if listed:
             attrs["genre"] = listed
         if not attrs:
             unmatched += 1
+        credit = meta.get("artist_name")
+        if isinstance(credit, str) and (artist := credit.strip()):
+            attrs["artist"] = (artist,)
         for dim in attrs:
             counts[dim] += 1
         out.append(Listen(ts, attrs))
@@ -81,8 +87,7 @@ def _timestamp(item: Mapping[str, Any]) -> float | None:
     return ts if ts > 0 else None
 
 
-def _ids(item: Mapping[str, Any]) -> tuple[str | None, tuple[str, ...]]:
-    meta = item.get("track_metadata") if isinstance(item.get("track_metadata"), Mapping) else {}
+def _ids(meta: Mapping[str, Any]) -> tuple[str | None, tuple[str, ...]]:
     info = meta.get("additional_info") if isinstance(meta.get("additional_info"), Mapping) else {}
     mapping = meta.get("mbid_mapping") if isinstance(meta.get("mbid_mapping"), Mapping) else {}
     recording = mapping.get("recording_mbid") or info.get("recording_mbid") or None

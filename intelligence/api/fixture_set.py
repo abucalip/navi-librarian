@@ -338,7 +338,8 @@ def _context_listens(counts: dict[str, int]) -> list[Listen]:
 def _taste_fixtures() -> dict[str, dict[str, Any]]:
     """Taste bodies with a headline: rich, thin recent window, sparse genre, and empty (nothing sound); and two with the
     listening-context lenses, one whose morning-vs-night contrast is low sample and one whose contrast is stated."""
-    rich = [_listen(10 + i, genre=("jazz",)) for i in range(6)] + [_listen(500 + i, genre=("rock",)) for i in range(14)]
+    rich = ([_listen(10 + i, genre=("jazz",), artist=("Miles Davis",)) for i in range(6)]
+            + [_listen(500 + i, genre=("rock",), artist=("David Bowie",)) for i in range(14)])
     # Recent has one listen (low sample); the mid window is sound and carries the shift.
     thin = ([_listen(10, genre=("jazz",))] + [_listen(150 + i, genre=("jazz",)) for i in range(8)]
             + [_listen(500 + i, genre=("rock",)) for i in range(12)])
@@ -346,7 +347,7 @@ def _taste_fixtures() -> dict[str, dict[str, Any]]:
     sparse = ([_listen(10 + i, era=("2020s",)) for i in range(6)]
               + [_listen(500 + i, era=("1970s",)) for i in range(14)]
               + [_listen(520, genre=("rock",)), _listen(521, genre=("rock",))])
-    empty = [_listen(10, genre=("jazz",)), _listen(20, genre=("jazz",)), _listen(500, genre=("rock",))]
+    empty = [_listen(10, genre=("jazz",), artist=("Miles Davis",)), _listen(20, genre=("jazz",)), _listen(500, genre=("rock",))]
     request = "GET /api/insights/taste"
     # Listens on the last 10 complete days (an uneven week), so the 84-day series shows zero days and the 7 against the 7 before.
     daily = [_hour_listen(d, 9 + i) for d in range(1, 11) for i in range(d % 4)] + [_listen(500, genre=("rock",))]

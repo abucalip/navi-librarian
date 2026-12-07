@@ -367,6 +367,7 @@
         "all_time": {
           "attributed": {
             "area": 0,
+            "artist": 0,
             "collaborator": 0,
             "era": 0,
             "genre": 1,
@@ -374,6 +375,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": true,
             "collaborator": true,
             "era": true,
             "genre": true,
@@ -381,6 +383,7 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [],
             "collaborator": [],
             "era": [],
             "genre": [
@@ -398,6 +401,7 @@
         "mid": {
           "attributed": {
             "area": 0,
+            "artist": 0,
             "collaborator": 0,
             "era": 0,
             "genre": 0,
@@ -405,6 +409,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": true,
             "collaborator": true,
             "era": true,
             "genre": true,
@@ -412,6 +417,7 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [],
             "collaborator": [],
             "era": [],
             "genre": [],
@@ -423,6 +429,7 @@
         "recent": {
           "attributed": {
             "area": 0,
+            "artist": 0,
             "collaborator": 0,
             "era": 0,
             "genre": 0,
@@ -430,6 +437,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": true,
             "collaborator": true,
             "era": true,
             "genre": true,
@@ -437,6 +445,7 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [],
             "collaborator": [],
             "era": [],
             "genre": [],
