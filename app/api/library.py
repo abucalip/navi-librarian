@@ -109,6 +109,8 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
 
 
 def _artist_play_counts(librarian, data):
+    if librarian is None:  # The offline snapshot probe supplies an index without a Librarian.
+        return {}
     path = librarian.DATA_DIR / STORE_FILE
     if path.exists():
         try:
