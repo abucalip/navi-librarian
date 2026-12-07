@@ -54,6 +54,7 @@ class OwnedData:
 
     artist_identities: ArtistIdentities = field(default_factory=ArtistIdentities)
     original_artists: Mapping[str, dict[str, Any]] = field(default_factory=dict)
+    album_id_map: Mapping[str, str] = field(default_factory=dict)
 
     @property
     def song_count(self) -> int:
@@ -237,6 +238,90 @@ def _count(value: Any) -> int:
 AliasLoader = Callable[[int, Mapping[str, str], Mapping[str, LookupKeys]], Iterable[tuple[str, LookupKeys]]]
 
 
+def _track_positions(songs: list[dict[str, Any]]) -> set[tuple[int, int]]:
+    return {
+        (s.get("disc_number") or 1, s["track_number"])
+        for s in songs
+        if s.get("track_number") is not None
+    }
+
+
+def _tracks_disjoint(first: list[dict[str, Any]], second: list[dict[str, Any]]) -> bool:
+    """Whether two non-empty track lists represent disjoint pieces of one split album."""
+    if not first or not second:
+        return False
+    pos_first, pos_second = _track_positions(first), _track_positions(second)
+    if not pos_first or not pos_second or not pos_first.isdisjoint(pos_second):
+        return False
+    titles_first = {s["name_key"] for s in first if s.get("name_key")}
+    titles_second = {s["name_key"] for s in second if s.get("name_key")}
+    if titles_first and titles_second and not titles_first.isdisjoint(titles_second):
+        return False
+    return True
+
+
+def _merge_split_albums(
+    album_entries: tuple[dict[str, Any], ...],
+    song_entries: tuple[dict[str, Any], ...],
+    songs_by_album: dict[str, list[dict[str, Any]]],
+    canonical_artists: Mapping[str, str],
+) -> tuple[tuple[dict[str, Any], ...], dict[str, str]]:
+    """Collapse Navidrome albums split across IDs by mismatched tags on disjoint tracks."""
+    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for album in album_entries:
+        if not album["name_key"] or not songs_by_album.get(album["id"]):
+            continue
+        artist_id = canonical_artists.get(album["artist_id"], album["artist_id"])
+        groups.setdefault((artist_id, album["name_key"]), []).append(album)
+
+    album_id_map: dict[str, str] = {}
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        ordered = sorted(members, key=lambda a: (-len(songs_by_album[a["id"]]), a["id"]))
+        kept: list[dict[str, Any]] = []
+        for candidate in ordered:
+            cand_songs = songs_by_album[candidate["id"]]
+            target = None
+            for primary in kept:
+                year_ok = primary["year"] is None or candidate["year"] is None or primary["year"] == candidate["year"]
+                rg_ok = (
+                    primary["release_group_mbid"] is None
+                    or candidate["release_group_mbid"] is None
+                    or primary["release_group_mbid"] == candidate["release_group_mbid"]
+                )
+                if year_ok and rg_ok and _tracks_disjoint(songs_by_album[primary["id"]], cand_songs):
+                    target = primary
+                    break
+            if target is None:
+                kept.append(candidate)
+                continue
+            album_id_map[candidate["id"]] = target["id"]
+            songs_by_album[target["id"]].extend(cand_songs)
+            target["song_count"] = len(songs_by_album[target["id"]])
+            target["plays"] += candidate["plays"]
+            if target["year"] is None:
+                target["year"] = candidate["year"]
+            if not target["genre"]:
+                target["genre"] = candidate["genre"]
+            if not target["release_group_mbid"]:
+                target["release_group_mbid"] = candidate["release_group_mbid"]
+            added_vals = [v for v in (target["added"], candidate["added"]) if v]
+            target["added"] = max(added_vals) if added_vals else None
+            target["quality"] = album_quality_label(songs_by_album[target["id"]])
+            target["artist_ids"] = tuple(dict.fromkeys((*target["artist_ids"], *candidate["artist_ids"])))
+
+    if not album_id_map:
+        return album_entries, album_id_map
+
+    for song in song_entries:
+        mapped = album_id_map.get(song["album_id"])
+        if mapped:
+            song["album_id"] = mapped
+    merged_albums = tuple(a for a in album_entries if a["id"] not in album_id_map)
+    return merged_albums, album_id_map
+
+
 def build_owned_data(
     *,
     generation: Any,
@@ -320,6 +405,19 @@ def build_owned_data(
         spellings = [(ident, spelling["text"]) for ident, item in evidence.items() for spelling in item["spellings"]]
         keys = index_keys(text for _, text in spellings)
         aliases.extend((ident, keys[text]) for ident, text in spellings)
+    album_entries, album_id_map = _merge_split_albums(
+        album_entries, song_entries, songs_by_album, graph.canonical,
+    )
+    if album_id_map:
+        by_artist = {}
+        for album in album_entries:
+            for aid in album["artist_ids"]:
+                by_artist.setdefault(aid, []).append(album)
+        if not load_crosswalk:
+            for artist in artist_entries:
+                if artist["id"] in by_artist:
+                    artist["album_count"] = len(by_artist[artist["id"]])
+    if load_crosswalk:
         artist_entries = tuple(
             aggregate_artist(entry, graph.groups[ident], originals, by_artist, _artist_genre)
             for ident, entry in originals.items() if graph.canonical[ident] == ident
@@ -336,6 +434,7 @@ def build_owned_data(
         artists_by_id=artists_by_id,
         artist_identities=graph,
         original_artists=originals,
+        album_id_map=album_id_map,
     )
 
 
