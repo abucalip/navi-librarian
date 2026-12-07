@@ -75,6 +75,19 @@ class OwnedArtworkRouteTests(unittest.TestCase):
             self.client.get("/api/owned/artwork/al-1")
         self.assertEqual(fetch.call_args.kwargs["size"], 300)
 
+    def test_named_sizes_share_cache_entries_with_their_pixel_sizes(self):
+        url = "/api/owned/artwork/al-1"
+        with mock.patch.object(navidrome_client, "cover_art", return_value=("image/jpeg", b"cover")) as fetch:
+            for name, pixels in (("thumb", 128), ("display", 400)):
+                with self.subTest(size=name):
+                    fetch.reset_mock()
+                    named = self.client.get(url, params={"size": name})
+                    numeric = self.client.get(url, params={"size": pixels})
+                    self.assertEqual((named.status_code, numeric.status_code), (200, 200))
+                    self.assertEqual(named.headers["etag"], numeric.headers["etag"])
+                    fetch.assert_called_once()
+                    self.assertEqual(fetch.call_args.kwargs["size"], pixels)
+
     def test_bad_id_or_size_is_400_and_never_calls_navidrome(self):
         with mock.patch.object(navidrome_client, "cover_art") as fetch:
             self.assertEqual(self.client.get("/api/owned/artwork/bad%20id").status_code, 400)
