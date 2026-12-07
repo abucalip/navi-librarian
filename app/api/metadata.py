@@ -695,8 +695,8 @@ def artist_image(
         }
     cached_portrait = _owned_artist_portrait(librarian, name)
     if cached_portrait:
-        portrait_url = cached_portrait.get("remote_url") or cached_portrait.get("url")
-        if artist_photo_sources.is_valid_https_url(portrait_url):
+        portrait_url = cached_portrait.get("url")
+        if isinstance(portrait_url, str) and portrait_url.startswith("/api/library/artists/"):
             return {"artwork_url": portrait_url, "image_kind": "artist", "source": "Wikimedia Commons",
                     "matched_artist": name, "source_url": cached_portrait["source_url"]}
     return _artist_image_cache.get_or_load(

@@ -152,7 +152,8 @@ def test_offline_json_sse_search_redirect_and_undo(tmp_path, monkeypatch):
     stream = client.get(old, params=params, headers={"Accept": "text/event-stream"})
     assert "Un texte en français." in stream.text
     image = client.get("/api/artist-image", params={"name": ARTISTS[1]["name"]})
-    assert image.json()["artwork_url"] == PORTRAIT["url"]
+    # Uncached Wikimedia Special:FilePath URLs 403 on clients; only server-cached portraits are returned.
+    assert image.json()["artwork_url"] is None
 
     redirect = client.get(old, params={**params, "redirect": True}, follow_redirects=False)
     assert redirect.status_code == 301
@@ -386,4 +387,4 @@ def test_worker_fetches_crosswalk_and_serves_cached_portrait(tmp_path, monkeypat
     assert response.content == b"portrait"
     image = client.get("/api/artist-image", params={"name": ARTISTS[0]["name"]})
     assert image.status_code == 200
-    assert image.json()["artwork_url"] == PORTRAIT["url"]
+    assert image.json()["artwork_url"] == route
