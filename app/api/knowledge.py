@@ -2,7 +2,7 @@
 
 HTTP adapters only: every body comes from ``intelligence.knowledge.KnowledgeReader`` (dossier,
 person, label, work, place and event pages), which reads the Server V2 SQLite file (D-026) and nothing else.
-No provider traffic, no writes, no ownership flags. An entity the store does not know answers
+Work pages can add optional DiArMaqAr data after the knowledge-store read. An entity the store does not know answers
 ``404``; a store with no MusicBrainz slice loaded still answers for known entities and says so in
 the page's own coverage field.
 """
@@ -16,6 +16,7 @@ from intelligence.graph.paths import PATH_KINDS
 from intelligence.knowledge import KnowledgeReader
 from intelligence.insights import album_to_record
 from intelligence.knowledge.path_pages import gaps_page, path_page
+from intelligence.knowledge.works import work_maqam
 from intelligence.store import open_readonly, open_writer
 from settings.service import navidrome_generation
 
@@ -81,7 +82,11 @@ def label(mbid: str, limit: int = Query(200, ge=1, le=MAX_LIMIT), librarian=Depe
 @router.get("/api/knowledge/work")
 def work(mbid: str, limit: int = Query(200, ge=1, le=MAX_LIMIT), librarian=Depends(get_librarian)):
     generation = navidrome_generation(librarian._discovery_settings_read)
-    return _read(librarian, lambda r: r.work_page(mbid=mbid, limit=limit, generation=generation))
+    page = _read(librarian, lambda r: r.work_page(mbid=mbid, limit=limit, generation=generation))
+    maqam_info = work_maqam(page, librarian.DATA_DIR)
+    if maqam_info:
+        page["maqam_info"] = maqam_info
+    return page
 
 
 @router.get("/api/knowledge/place")

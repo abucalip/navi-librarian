@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from integrations.diarmaqar import explicit_maqam, read_maqam_card
+
 from ..editions.grouping import REL_APPEARS_ON
 from ..editions.release_groups import REL_MEMBER_OF
 from ..graph import Limits
@@ -120,3 +122,9 @@ def _version(reader, db, recording: dict[str, Any], hop: dict[str, Any]) -> dict
         "albums": _ordered(albums.values(), key=lambda r: r["album"]),
         "performers": _ordered(performers, key=lambda r: r["entity"]),
     }
+
+
+def work_maqam(page, data_dir):
+    """Look up explicitly labeled maqām titles and aliases after the store read."""
+    labels = [page["work"]["canonical_name"], *(alias["alias"] for alias in page["aliases"])]
+    return read_maqam_card(data_dir, [label for label in labels if label and explicit_maqam(label)])
