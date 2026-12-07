@@ -206,7 +206,7 @@ Available from P4. Genre page: owned and unowned artists and albums for a tag. S
 - **Attribution.** A Discogs-sourced item carries `attribution: "Data provided by Discogs"`.
 - **Cache.** Each source's records for one tag and kind are cached for 7 days under `genre:{source}:{config_generation}:{tag}:{kind}` (section 5.2). Only complete answers are written.
 - **Sections and `done`.** A source that fails makes the sections it feeds incomplete with `source_failed`; a source that misses the 3.0 s deadline makes them incomplete with `deadline`, and `done.deadline_hit` is then `true`. Either makes the page `partial`. While the owned index builds, the page still serves network items and is `partial`.
-- **Capabilities** use `sections` (`artists`, `albums`), `sources` (`navidrome`, `musicbrainz`, `discogs`) and `owned_index`. Discogs is `source_disabled` without a token.
+- **Capabilities** use `sections` (`artists`, `albums`), `sources` (`navidrome`, `musicbrainz`, `discogs`) and `owned_index`. Discogs is `source_disabled` without a token. A matched maqām tag may include `capabilities.maqam_info` in JSON and SSE (see [Server V2](SERVER_V2_CONTRACT.md#get-apiknowledgealbumpersonlabelworkrecording-works-phase-4)).
 
 ### 3.5 Discogs settings
 

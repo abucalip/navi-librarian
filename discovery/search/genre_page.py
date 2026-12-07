@@ -30,6 +30,7 @@ from discovery.search.providers import (
     MusicBrainzSearch,
 )
 from discovery.search.runner import SEARCH_DEADLINE_SECONDS
+from integrations.diarmaqar import read_maqam_card
 
 SECTION_ORDER = ("artists", "albums")
 UNOWNED_LIMIT = 30
@@ -48,7 +49,9 @@ class GenreNetwork:
     deadline_seconds: float = SEARCH_DEADLINE_SECONDS
 
 
-def genre_capabilities(view: IndexView, network: GenreNetwork | None) -> dict[str, Any]:
+def genre_capabilities(
+    view: IndexView, network: GenreNetwork | None, *, maqam_info: dict | None = None,
+) -> dict[str, Any]:
     owned_ok = owned_type_available(view)
     discogs = (
         availability(True) if network is not None and network.discogs is not None
@@ -65,6 +68,7 @@ def genre_capabilities(view: IndexView, network: GenreNetwork | None) -> dict[st
             "discogs": discogs if network_ok else availability(False, "not_in_this_build"),
         },
         "owned_index": owned_index_capability(view),
+        **({"maqam_info": maqam_info} if maqam_info else {}),
     }
 
 
@@ -230,3 +234,8 @@ def genre_sections(
 
 def json_sections(sections: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
     return {n: {k: v for k, v in s.items() if k != "section"} for n, s in sections.items()}
+
+
+def genre_maqam(tag, data_dir):
+    """Look up a genre tag as a whole archive name."""
+    return read_maqam_card(data_dir, [tag])

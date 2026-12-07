@@ -70,6 +70,14 @@ class KnowledgeRoutes(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["poem"], poem)
 
+    def test_work_route_includes_optional_maqam_info(self):
+        card = {"id": "maqam_rast", "source": "diarmaqar"}
+        with mock.patch.object(routes, "work_maqam", return_value=card) as lookup:
+            response = self.client.get("/api/knowledge/work", params={"mbid": "w-gid"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["maqam_info"], card)
+        self.assertEqual(lookup.call_args.args[0]["work"]["canonical_name"], "Song")
+
     def test_unknown_entity_is_404(self):
         for path in ("person", "timeline", "label", "work", "album", "recording-works", "place", "event"):
             with self.subTest(path=path):

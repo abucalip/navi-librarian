@@ -2,6 +2,7 @@
 import json
 import os
 import unittest
+from unittest import mock
 from urllib.parse import quote
 from unittest.mock import patch
 
@@ -60,6 +61,16 @@ class GenreRouteTests(unittest.TestCase):
         response = self.client.get("/api/genres/shoegaze", headers={"Accept": "text/event-stream"})
         names = [name for name, _ in parse_sse(response.text)]
         self.assertEqual(names, ["capabilities", "section", "section", "done"])
+
+    def test_maqam_info_is_in_json_and_stream_capabilities(self):
+        card = {"id": "maqam_rast", "source": "diarmaqar"}
+        with mock.patch.object(search_routes, "genre_maqam", return_value=card):
+            response = self.client.get("/api/genres/Rast")
+            self.assertEqual(response.json()["capabilities"]["maqam_info"], card)
+            stream = self.client.get("/api/genres/Rast", headers={"Accept": "text/event-stream"})
+        event, capabilities = parse_sse(stream.text)[0]
+        self.assertEqual(event, "capabilities")
+        self.assertEqual(capabilities["maqam_info"], card)
 
     def test_library_genre_tag_opens_matching_owned_album(self):
         artists, albums = lists()

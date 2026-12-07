@@ -48,13 +48,14 @@ class StoreTableTests(unittest.TestCase):
             self.assertIn(name, names)
             self.assertIn(snippet, _source(module), name)
         self.assertIn('self.root / "artwork.sqlite3"', _source("intelligence/artwork/store.py"))
-        # Names the script takes from code: the gate file and the state file beside the knowledge store.
+        # Names the script imports directly from the store modules.
         from integrations.provider_gate import GATE_FILE
+        from intelligence.store.maqam_cache import CACHE_FILE as MAQAM_CACHE_FILE
         from intelligence.store.state import default_state_path
 
         self.assertIn(GATE_FILE, names)
         self.assertIn(Path(default_state_path("intelligence.sqlite3")).name, names)
-        self.assertEqual(names, set(expected) | {GATE_FILE, "intelligence.state.sqlite3"})
+        self.assertEqual(names, set(expected) | {GATE_FILE, MAQAM_CACHE_FILE, "intelligence.state.sqlite3"})
 
     def test_every_knowledge_store_file_constant_is_covered(self):
         found = set()

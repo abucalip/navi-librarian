@@ -31,6 +31,7 @@ from discovery.search.index import STATE_FRESH, STATE_STALE, OwnedIndex, fetch_s
 from discovery.search.genre_page import (
     SECTION_ORDER as GENRE_SECTION_ORDER,
     genre_capabilities,
+    genre_maqam,
     genre_sections,
     json_sections as genre_json_sections,
 )
@@ -570,7 +571,8 @@ def genre(tag: str, request: Request, librarian=Depends(get_librarian)):
             ),
         )
         sections, partial, deadline_hit = genre_sections(view, network, normalized)
-        capabilities = genre_capabilities(view, network)
+        maqam_info = genre_maqam(normalized, getattr(librarian, "DATA_DIR", None))
+        capabilities = genre_capabilities(view, network, maqam_info=maqam_info)
     except Exception:
         return JSONResponse(
             status_code=502,

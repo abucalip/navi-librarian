@@ -29,6 +29,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from integrations.provider_gate import GATE_FILE  # noqa: E402  (stdlib-only module)
+from intelligence.store.maqam_cache import CACHE_FILE as MAQAM_CACHE_FILE  # noqa: E402
 from intelligence.store.state import default_state_path  # noqa: E402
 from settings.data_directory import resolve_data_dir  # noqa: E402
 
@@ -47,6 +48,7 @@ STORES: tuple[Store, ...] = (
     Store(KNOWLEDGE_FILE, "knowledge store: app/api/*.py STORE_FILE"),
     Store(Path(default_state_path(KNOWLEDGE_FILE)).name, "owner state (decisions): intelligence/store/state.py default_state_path"),
     Store("navidrome_metadata_cache.sqlite3", "metadata cache: navidrome_server.METADATA_CACHE_DB"),
+    Store(MAQAM_CACHE_FILE, "maqām archive cache: intelligence/store/maqam_cache.py CACHE_FILE"),
     Store(GATE_FILE, "provider gate: integrations/provider_gate.py GATE_FILE"),
     Store("radio.sqlite3", "radio: app/api/radio.py"),
     Store("artwork/artwork.sqlite3", "artwork index: app/api/artwork.py (root) and intelligence/artwork/store.py"),
