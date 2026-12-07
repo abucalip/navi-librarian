@@ -370,12 +370,20 @@ def test_worker_fetches_crosswalk_and_serves_cached_portrait(tmp_path, monkeypat
     refresh.refresh_once(librarian, path, Event(), now=lambda: 100)
     view = IndexView("fresh", build(path, artists=ARTISTS[:1], albums=ALBUMS[:1]), None)
     monkeypatch.setattr(library, "owned_view", lambda _: view)
+    monkeypatch.setattr(search, "owned_view", lambda _: view)
     route = "/api/library/artists/a/portrait"
     assert view.data.artist_identities.evidence["a"]["portrait"]["url"] == route
+    assert view.data.artist_identities.evidence["a"]["portrait"]["remote_url"] == PORTRAIT["url"]
     app = FastAPI()
     app.include_router(library.router)
+    app.include_router(metadata.router)
     app.dependency_overrides[library.get_librarian] = lambda: librarian
-    response = TestClient(app).get(route)
+    app.dependency_overrides[metadata.get_librarian] = lambda: librarian
+    client = TestClient(app)
+    response = client.get(route)
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/jpeg"
     assert response.content == b"portrait"
+    image = client.get("/api/artist-image", params={"name": ARTISTS[0]["name"]})
+    assert image.status_code == 200
+    assert image.json()["artwork_url"] == PORTRAIT["url"]

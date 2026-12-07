@@ -162,7 +162,11 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
                 })
     portrait = wd.get("portrait")
     if portrait and part_data(parts, "portrait", portrait["source_url"]).get("cached"):
-        portrait = {**portrait, "url": f"/api/library/artists/{quote(artist['id'], safe='')}/portrait"}
+        portrait = {
+            **portrait,
+            "remote_url": portrait["url"],
+            "url": f"/api/library/artists/{quote(artist['id'], safe='')}/portrait",
+        }
     context_links = {
         provider: item.data["url"]
         for name, item in parts.items()

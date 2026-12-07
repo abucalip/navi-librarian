@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 RECHECK_SECONDS = 30.0
@@ -121,6 +121,24 @@ class AlbumInventorySnapshot:
         return (status.get("lastScan"), status.get("count"))
 
 
+def _album_artist_ids(album: Mapping[str, Any]) -> list[str]:
+    """Return all distinct non-empty album-artist IDs from a raw Subsonic album."""
+    seen: list[str] = []
+    primary = str(album.get("artistId") or "").strip()
+    if primary:
+        seen.append(primary)
+    artists = album.get("artists")
+    if isinstance(artists, Mapping):
+        artists = [artists]
+    if isinstance(artists, list):
+        for entry in artists:
+            if isinstance(entry, Mapping):
+                aid = str(entry.get("id") or "").strip()
+                if aid and aid not in seen:
+                    seen.append(aid)
+    return seen
+
+
 def build_library_snapshot(
     api_call: Callable[..., dict[str, Any]],
     items: Callable[[Any], list[Any]],
@@ -146,6 +164,7 @@ def build_library_snapshot(
             or (
                 "song_count" in cached["payload"]["albums"][0]
                 and "artist_id" in cached["payload"]["albums"][0]
+                and "artist_ids" in cached["payload"]["albums"][0]
                 and "genre" in cached["payload"]["albums"][0]
                 and "release_mbid" in cached["payload"]["albums"][0]
                 and "created" in cached["payload"]["albums"][0]
@@ -176,6 +195,7 @@ def build_library_snapshot(
             "id": album.get("id"),
             "artist": album.get("artist", ""),
             "artist_id": album.get("artistId"),
+            "artist_ids": _album_artist_ids(album),
             "genre": album.get("genre"),
             "album": album.get("name", ""),
             "year": album.get("year"),

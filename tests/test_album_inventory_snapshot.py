@@ -126,5 +126,50 @@ class AlbumInventorySnapshotTests(unittest.TestCase):
         self.assertEqual(self.nd.calls["getAlbumList2"], 2)
 
 
+class BuildLibrarySnapshotArtistIdsTests(unittest.TestCase):
+    def test_snapshot_captures_all_album_artist_ids_and_invalidates_old_cache(self):
+        from discovery.library_snapshot import build_library_snapshot
+        written = {}
+
+        def api_call(method, **_params):
+            if method == "getArtists":
+                return {"artists": {"index": [{"artist": [
+                    {"id": "ar1", "name": "Orlando Julius", "albumCount": 1},
+                    {"id": "ar2", "name": "The Heliocentrics", "albumCount": 1},
+                ]}]}}
+            if method == "getAlbumList2":
+                return {"albumList2": {"album": [{
+                    "id": "al1",
+                    "name": "Jaiyede Afro",
+                    "artist": "Orlando Julius with The Heliocentrics",
+                    "artistId": "ar1",
+                    "artists": [
+                        {"id": "ar1", "name": "Orlando Julius"},
+                        {"id": "ar2", "name": "The Heliocentrics"},
+                    ],
+                    "songCount": 9,
+                    "genre": "Afrobeat",
+                    "created": "2026-12-06T23:52:19Z",
+                }]}}
+            raise AssertionError(method)
+
+        stale_cache = {
+            "generated_at": 999.0,
+            "payload": {"artists": [], "albums": [{
+                "id": "al1", "artist_id": "ar1", "song_count": 9,
+                "genre": "Afrobeat", "release_mbid": None, "created": "2026-12-06T23:52:19Z",
+            }]},
+        }
+        snapshot = build_library_snapshot(
+            api_call,
+            items,
+            read_list=lambda _key: stale_cache,
+            write_list=lambda key, payload: written.setdefault(key, payload),
+            now=lambda: 1000.0,
+        )
+        self.assertEqual(snapshot["albums"][0]["artist_ids"], ["ar1", "ar2"])
+        self.assertIn("library_snapshot", written)
+
+
 if __name__ == "__main__":
     unittest.main()

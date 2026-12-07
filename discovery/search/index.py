@@ -138,6 +138,23 @@ def _artist_genre(albums: Iterable[Mapping[str, Any]]) -> str | None:
     return spelling[best]
 
 
+def _album_artist_ids(album: Mapping[str, Any], primary_id: str) -> tuple[str, ...]:
+    """All distinct non-empty album-artist IDs, keeping the primary ID first."""
+    seen: list[str] = []
+    if primary_id:
+        seen.append(primary_id)
+    for raw in album.get("artist_ids") or ():
+        aid = str(raw or "").strip()
+        if aid and aid not in seen:
+            seen.append(aid)
+    for entry in album.get("artists") or ():
+        if isinstance(entry, Mapping):
+            aid = str(entry.get("id") or "").strip()
+            if aid and aid not in seen:
+                seen.append(aid)
+    return tuple(seen)
+
+
 def _album_entry(album: Mapping[str, Any], artist_keys: Mapping[str, str]) -> dict[str, Any]:
     artist_name = str(album.get("artist") or "").strip()
     artist_id = str(album.get("artist_id") or "")
@@ -147,6 +164,7 @@ def _album_entry(album: Mapping[str, Any], artist_keys: Mapping[str, str]) -> di
     return {
         "id": str(album.get("id") or ""),
         "artist_id": artist_id,
+        "artist_ids": _album_artist_ids(album, artist_id),
         "artist": artist_name,
         "artist_key": artist_keys.get(artist_id, artist_key),
         "name": name,
@@ -251,7 +269,8 @@ def build_owned_data(
 
     by_artist: dict[str, list[dict[str, Any]]] = {}
     for album in album_entries:
-        by_artist.setdefault(album["artist_id"], []).append(album)
+        for aid in album["artist_ids"]:
+            by_artist.setdefault(aid, []).append(album)
     plays_by_artist: dict[str, int] = {}
     for song in song_entries:
         plays_by_artist[song["artist_id"]] = plays_by_artist.get(song["artist_id"], 0) + song["plays"]
