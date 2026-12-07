@@ -22,7 +22,9 @@ import httpx
 
 from app.services import album_reviews, negative_marks
 from app.services.album_page_sources import APPLE_PAGE_HEADERS
+from discovery.search.multilingual_norm import lookup_keys
 from integrations.critiquebrainz.reviews import fetch_critiquebrainz_reviews
+from integrations.provider_gate import Lane, shared_gate
 
 REVIEW_PAGE_TIMEOUT = httpx.Timeout(4.0, connect=1.5)
 WORDPRESS_REVIEW_SITES = (
@@ -32,6 +34,7 @@ WORDPRESS_REVIEW_SITES = (
     ("Treble", "https://www.treblezine.com"),
     ("Angry Metal Guy", "https://www.angrymetalguy.com"),
 )
+HIBR_SITE = ("7iber", "https://www.7iber.com")
 SOURCE_FOUND_TTL = 30 * 24 * 60 * 60
 SOURCE_MISS_TTL = 3 * 24 * 60 * 60
 # Efficiency K4 (owner approval 2026-11-17): an outlet that timed out or failed for an album is not asked
@@ -124,7 +127,25 @@ def guardian_review(get, read, write, api_key, artist, album):
     return album_reviews.pick_guardian(payload, artist, album)
 
 
+def arabic_review_eligible(artist, album):
+    return any(lookup_keys(word).script == "Arab" for word in f"{artist} {album}".split())
+
+
 def wordpress_review(get, name, site, artist, album):
+    if (name, site) == HIBR_SITE:
+        lane = Lane(shared_gate(), "7iber", 1)
+        if not lane.acquire():
+            raise OutletResting(name)
+        response = get(
+            site + "/wp-json/wp/v2/posts",
+            params={"search": artist, "per_page": 10, "_fields": "title,excerpt,link"},
+            headers={**APPLE_PAGE_HEADERS, "Accept": "application/json"}, follow_redirects=True,
+            timeout=REVIEW_PAGE_TIMEOUT,
+        )
+        lane.penalize_response(response)
+        response.raise_for_status()
+        return album_reviews.hibr_review(response.json(), artist, album)
+
     search = get(
         site + "/wp-json/wp/v2/search", params={
             "search": album_reviews.search_text(artist, album), "subtype": "post", "per_page": 8},
@@ -145,6 +166,8 @@ def outlet_asks(get, read, write, artist, album, guardian_key=""):
     asks = [("Pitchfork", lambda: pitchfork_review(get, artist, album))]
     if guardian_key:
         asks.append(("The Guardian", lambda: guardian_review(get, read, write, guardian_key, artist, album)))
+    if arabic_review_eligible(artist, album):
+        asks.append((HIBR_SITE[0], lambda: wordpress_review(get, *HIBR_SITE, artist, album)))
     asks += [(name, lambda n=name, site=site: wordpress_review(get, n, site, artist, album))
              for name, site in WORDPRESS_REVIEW_SITES]
     return asks

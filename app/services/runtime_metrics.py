@@ -48,6 +48,7 @@ _HOSTS = {
     "treblezine.com": "reviews",
     "angrymetalguy.com": "reviews",
     "critiquebrainz.org": "reviews",
+    "7iber.com": "reviews",
 }
 
 PROVIDER_EXTENSION = "metrics_provider"

@@ -134,6 +134,7 @@ def artist_page(
     context_links = artist_context_links(
         resolved_links=identity.get("context_links", {}),
         amar_posts=identity.pop("amar_posts", ()),
+        arabic_context=identity.pop("arabic_context", ()),
     )
 
     amar_era = identity.pop("amar_era", {})
