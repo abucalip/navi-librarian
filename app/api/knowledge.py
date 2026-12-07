@@ -17,6 +17,7 @@ from intelligence.knowledge import KnowledgeReader
 from intelligence.insights import album_to_record
 from intelligence.knowledge.path_pages import gaps_page, path_page
 from intelligence.store import open_readonly, open_writer
+from settings.service import navidrome_generation
 
 router = APIRouter()
 
@@ -79,7 +80,8 @@ def label(mbid: str, limit: int = Query(200, ge=1, le=MAX_LIMIT), librarian=Depe
 
 @router.get("/api/knowledge/work")
 def work(mbid: str, limit: int = Query(200, ge=1, le=MAX_LIMIT), librarian=Depends(get_librarian)):
-    return _read(librarian, lambda r: r.work_page(mbid=mbid, limit=limit))
+    generation = navidrome_generation(librarian._discovery_settings_read)
+    return _read(librarian, lambda r: r.work_page(mbid=mbid, limit=limit, generation=generation))
 
 
 @router.get("/api/knowledge/place")

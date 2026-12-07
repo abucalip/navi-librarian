@@ -100,6 +100,41 @@ def prune(db, generation, active):
         )
 
 
+def pending_poems(db, generation, now):
+    """Yield Arabic-title owned works whose poem check is due, oldest first."""
+    return db.execute(
+        """SELECT work.work_mbid, work.payload FROM music_work AS work
+           LEFT JOIN work_poem AS poem USING (generation, work_mbid)
+           WHERE work.generation = ?
+             AND json_extract(work.payload, '$.title') GLOB '*[ء-ي]*'
+             AND (poem.retry_at IS NULL OR poem.retry_at <= ? OR poem.basis != work.payload)
+           ORDER BY COALESCE(poem.retry_at, 0), work.work_mbid""", (generation, now),
+    )
+
+
+def save_poem(db, key, basis, retry_at, poem):
+    """Keep successful evidence on a transient failure if the source work is unchanged."""
+    with db:
+        db.execute(
+            """INSERT INTO work_poem
+               SELECT generation, work_mbid, payload, ?, ? FROM music_work
+               WHERE generation = ? AND work_mbid = ? AND payload = ?
+               ON CONFLICT (generation, work_mbid) DO UPDATE SET
+                 payload = CASE WHEN ? IS NULL AND basis = excluded.basis THEN payload ELSE excluded.payload END,
+                 basis = excluded.basis, retry_at = excluded.retry_at""",
+            (retry_at, json.dumps(poem or {}), *key, basis, None if poem is None else 1),
+        )
+
+
+def work_poem(db, generation, work):
+    row = db.execute(
+        """SELECT poem.payload FROM work_poem AS poem
+           JOIN music_work AS work USING (generation, work_mbid)
+           WHERE generation = ? AND work_mbid = ? AND poem.basis = work.payload""", (generation, work),
+    ).fetchone()
+    return json.loads(row["payload"]) if row else {}
+
+
 def _recordings(db, key):
     tracks = {row["song_id"]: {
         "recording_mbid": row["recording_mbid"], "edition_mbid": row["release_mbid"], "evidence": row["evidence"],

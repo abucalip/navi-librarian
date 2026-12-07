@@ -59,6 +59,21 @@ def amar_lookup(artist, spellings):
     return names, json.dumps(names, ensure_ascii=False)
 
 
+def marefa_lookup(artist, spellings):
+    """Use the owned name and independently sourced Arabic aliases."""
+    names = list(dict.fromkeys([
+        artist["name"], *(row["text"] for row in spellings if row["source"] != "amar"),
+    ]))
+    names = [name for name in names if lookup_keys(name).script == "Arab"][:3]
+    return names, json.dumps(names, ensure_ascii=False) if names else ""
+
+
+def substantial_arabic_bio(bio):
+    """Treat very short summaries and MediaWiki stub notices as incomplete."""
+    text = bio.split("هذه بذرة", 1)[0].split("هذه المقالة بذرة", 1)[0]
+    return len(text.split()) >= 25
+
+
 def amar_evidence(card):
     """Project an AMAR card into existing spelling, biography and era shapes."""
     spellings = [_spelling(card[field], "amar", lang) for field, lang in

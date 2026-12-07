@@ -21,7 +21,8 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 GATE_FILE = "provider_gate.sqlite3"
-INTERVALS = {"musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "apple_music": 1.0, "amar": 0.5}
+INTERVALS = {"musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "apple_music": 1.0, "amar": 0.5,
+             "marefa": 0.4, "ar_wikisource": 0.3}
 MAX_FUTURE_SLOT = 60.0  # a next_at further ahead than this is a clock step, not a queue
 MAX_PENALTY = 3600.0  # also the furthest a block can legitimately sit ahead of now
 FALLBACK_FACTOR = 2.0

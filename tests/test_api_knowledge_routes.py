@@ -11,12 +11,16 @@ import app.api.knowledge as routes
 from app.api.dependencies import get_librarian
 from app.api.insights import STORE_FILE
 from intelligence.store import open_store
+from intelligence.store import edition_identity as identities
 from intelligence.store import repositories as repo
 
 
 class FakeLibrarian:
     def __init__(self, data_dir):
         self.DATA_DIR = Path(data_dir)
+
+    def _discovery_settings_read(self):
+        return {}
 
 
 class KnowledgeRoutes(unittest.TestCase):
@@ -52,6 +56,19 @@ class KnowledgeRoutes(unittest.TestCase):
             with self.subTest(path=path):
                 response = self.client.get(path, params=params)
                 self.assertEqual(response.status_code, 200, response.text)
+
+    def test_work_route_includes_cached_poem(self):
+        db = open_store(Path(self.tmp.name) / STORE_FILE)
+        work = {"mbid": "w-gid", "title": "موطني"}
+        identities.save_album(db, (0, "album"), "basis", (1, 2), {},
+                              {"song": ("recording", "isrc", "release", [work])})
+        _, basis = identities.pending_poems(db, 0, 1).fetchone()
+        poem = {"source": "ar_wikisource", "author": "إبراهيم طوقان", "excerpt": "مقتطف"}
+        identities.save_poem(db, (0, "w-gid"), basis, 100, poem)
+        db.close()
+        response = self.client.get("/api/knowledge/work", params={"mbid": "w-gid"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["poem"], poem)
 
     def test_unknown_entity_is_404(self):
         for path in ("person", "timeline", "label", "work", "album", "recording-works", "place", "event"):

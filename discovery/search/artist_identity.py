@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from discovery.search.multilingual_norm import exact_key
 from discovery.search.normalize import normalize_mbid
-from integrations.artist_crosswalk import amar_evidence, amar_lookup
+from integrations.artist_crosswalk import amar_evidence, amar_lookup, marefa_lookup, substantial_arabic_bio
 
 _ID_KINDS = ("mbid", "discogs", "qid", "isni", "viaf")
 _BIO_LANGUAGES = frozenset(("ar", "fr", "en"))
@@ -146,6 +146,7 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
         and (lang := name.removeprefix("bio:")) in _BIO_LANGUAGES
         and item.basis == qid and item.data
     }
+    wikipedia_ar = biographies.get("ar", {}).get("bio", "")
     apple_spellings = []
     confirmed_apple = only(ids["apple"])
     if confirmed_apple:
@@ -188,6 +189,14 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
     }
     if amar.get("url"):
         context_links["amar"] = amar["url"]
+    if "marefa" in parts and not compound_credit(artist["name"]):
+        marefa = part_data(parts, "marefa", marefa_lookup(artist, spellings)[1])
+        if marefa.get("catalog_url"):
+            context_links["marefa_catalog"] = marefa["catalog_url"]
+        if not substantial_arabic_bio(wikipedia_ar) and marefa.get("bio") and not amar_bio:
+            biographies["ar"] = marefa
+        if not portrait and marefa.get("thumbnail"):
+            portrait = {"url": marefa["thumbnail"], "source_url": marefa["url"]}
     return {
         "amar_posts": amar.get("posts", []), "amar_era": amar_era,
         "ids": {key: sorted(values) for key, values in ids.items() if values},
