@@ -31,6 +31,14 @@ CONTEXT_LINK_SPECS: dict[str, ContextLinkSpec] = {
         region="arab",
         description="Arabic catalog of works credited to the artist.",
     ),
+    "arab_music_mag": ContextLinkSpec(
+        id="arab_music_mag", title="Arab Music Magazine", category="editorial", region="arab",
+        description="Arab Academy of Music articles about the artist.",
+    ),
+    "elcinema": ContextLinkSpec(
+        id="elcinema", title="ElCinema", category="database", region="arab",
+        description="Arabic film and television credits.",
+    ),
     # Archives & Broadcasts
     "amar": ContextLinkSpec(
         id="amar",
@@ -330,7 +338,7 @@ def eligible_context_providers(
 
     eligible: set[str] = set(_GLOBAL_PROVIDERS)
     if is_arab:
-        eligible.add("amar")
+        eligible.update({"amar", "arab_music_mag", "elcinema"})
     if is_african:
         eligible.update({"music_in_africa", "pan_african_music"})
     if is_jazz:
@@ -351,6 +359,7 @@ def artist_context_links(
     *,
     resolved_links: Mapping[str, str] = (),
     amar_posts: Iterable[Mapping[str, str]] = (),
+    arabic_context: Mapping[str, Iterable[Mapping[str, str]]] = (),
 ) -> list[dict[str, str]]:
     """Return verified artist-specific context links in deterministic provider order."""
     if not isinstance(resolved_links, Mapping):
@@ -373,4 +382,12 @@ def artist_context_links(
             "id": f"amar_post_{number}", "title": post["title"], "category": "archive",
             "region": "arab", "url": post["url"], "description": "AMAR Foundation",
         })
+    for provider, entries in dict(arabic_context).items():
+        spec = CONTEXT_LINK_SPECS[provider]
+        for number, entry in enumerate(entries, start=1):
+            result.append({
+                "id": provider if number == 1 and provider == "arab_music_mag" else f"{provider}_{number}",
+                "title": entry["title"], "category": spec.category, "region": spec.region,
+                "url": entry["url"], "description": spec.title,
+            })
     return result

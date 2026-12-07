@@ -529,6 +529,9 @@ def _review_sources(artist: str, album: str, allow_stale=False, stale=None):
     asks = [("Pitchfork", lambda: _pitchfork_review(artist, album))]
     if _guardian_key():
         asks.append(("The Guardian", lambda: _guardian_review(artist, album)))
+    if album_review_sources.arabic_review_eligible(artist, album):
+        hibr = album_review_sources.HIBR_SITE
+        asks.append((hibr[0], lambda: _wordpress_review(*hibr, artist, album)))
     asks += [(name, lambda n=name, site=site: _wordpress_review(n, site, artist, album))
              for name, site in _WORDPRESS_REVIEW_SITES]
     return [lambda n=name, ask=ask: _outlet_review(n, artist, album, ask, allow_stale, stale) for name, ask in asks]

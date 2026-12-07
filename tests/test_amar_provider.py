@@ -101,6 +101,9 @@ def test_worker_refresh_and_offline_read(tmp_path, monkeypatch):
             return httpx.Response(404)
         if not online:
             raise httpx.ConnectError("offline", request=request)
+        if request.url.host in {"arabmusicmagazine.org", "elcinema.com"}:
+            return httpx.Response(200, text="<html></html>")
+        assert request.url.host == "www.amar-foundation.org"
         return _response(request)
 
     monkeypatch.setattr(refresh.httpx, "Client", lambda: original_client(transport=httpx.MockTransport(handler)))

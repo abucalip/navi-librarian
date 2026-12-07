@@ -10,6 +10,7 @@ import httpx
 
 from app import worker_schedule
 from discovery.library_resync import SETTLE_SECONDS
+from app.services.album_review_sources import SOURCE_FAILURE_TTL
 from app.services.similar_precompute import snapshot_lists
 from discovery import store as discovery_store
 from discovery.context_links import eligible_context_providers
@@ -18,6 +19,8 @@ from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import (
     ArtistIdentities, artist_evidence, candidate_mbid, compound_credit, edition_mbids, lookup_basis, only, part_data, root_ids, wikidata_qid,
 )
+from integrations.arab_music_mag import ArabMusicMagazineClient
+from integrations.elcinema import ElCinemaClient
 from integrations.amar import AmarFoundationClient
 from integrations.arabic_mediawiki import MarefaClient
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
@@ -74,7 +77,8 @@ class _Run:
         old = self.parts[ident].get(part)
         if data is None:
             previous = old if old and old.basis == basis else CachePart(basis, {}, 0, 0)
-            item = CachePart(basis, previous.data, previous.refreshed_at, self.now + _RETRY)
+            retry = SOURCE_FAILURE_TTL if part == "arab_music_mag" else _RETRY
+            item = CachePart(basis, previous.data, previous.refreshed_at, self.now + retry)
         else:
             item = CachePart(basis, data, self.now, self.now + _REFRESH)
         write_part(self.db, self.generation, ident, part, item)
@@ -104,7 +108,7 @@ def _scope(artists, by_artist, parts):
                            for linked in current[release].data.get("discogs_releases", ())}
         keep[ident] = releases | linked_editions | {
             "scan", "tag", "credit_check", "musicbrainz", "reverse_musicbrainz", "qid", "wikidata", "viaf", "discogs",
-            "portrait", "amar", "marefa",
+            "portrait", "amar", "marefa", "arab_music_mag", "elcinema", "elcinema_details",
             *(f"bio:{lang}" for lang in LANGUAGES),
             *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
             *(f"context_link:{provider}" for provider in CONTEXT_LINK_PROVIDERS),
@@ -169,7 +173,7 @@ def _match_qids(run, client, candidates):
 
 
 def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None, amar_client=None,
-            marefa_client=None):
+            marefa_client=None, arabic_clients=()):
     ident = artist["id"]
     parts = run.parts[ident]
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
@@ -198,7 +202,7 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
             run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
     _refresh_marefa(run, artist, evidence, marefa_client)
-    _refresh_context(run, artist, evidence, amar_client, context_resolver)
+    _refresh_context(run, artist, evidence, amar_client, context_resolver, arabic_clients)
 
 
 def _refresh_marefa(run, artist, evidence, client):
@@ -207,7 +211,7 @@ def _refresh_marefa(run, artist, evidence, client):
         run.fetch(artist["id"], "marefa", basis, lambda: client.artist(names))
 
 
-def _refresh_context(run, artist, evidence, amar_client, context_resolver):
+def _refresh_context(run, artist, evidence, amar_client, context_resolver, arabic_clients=()):
     providers = eligible_context_providers(
         artist_name=artist["name"],
         genre=artist.get("genre"),
@@ -216,9 +220,16 @@ def _refresh_context(run, artist, evidence, amar_client, context_resolver):
         artist_type=evidence["type"],
     )
     ident = artist["id"]
-    if amar_client is not None and "amar" in providers and not compound_credit(artist["name"]):
+    if not compound_credit(artist["name"]) and "amar" in providers:
         names, basis = amar_lookup(artist, evidence["spellings"])
-        run.fetch(ident, "amar", basis, lambda: amar_client.artist(names))
+        if amar_client is not None:
+            run.fetch(ident, "amar", basis, lambda: amar_client.artist(names))
+        for provider, client in arabic_clients:
+            if provider not in providers:
+                continue
+            run.fetch(ident, provider, basis, lambda client=client: client.artist(names))
+            if provider == "elcinema" and (url := part_data(run.parts[ident], provider, basis).get("url")):
+                run.fetch(ident, "elcinema_details", url, lambda client=client, url=url: client.details(url))
     if context_resolver is None:
         return
     slugs = candidate_slugs(artist["name"], evidence["spellings"])
@@ -291,6 +302,7 @@ def _refresh_batch(librarian, run, args):
         amar_client = AmarFoundationClient(bounded)
         marefa_client = MarefaClient(bounded)
         context_resolver = ContextLinkResolver(bounded)
+        arabic_clients = (("arab_music_mag", ArabMusicMagazineClient(bounded)), ("elcinema", ElCinemaClient(bounded)))
         try:
             candidates = [_prepare(run, client, librarian, *item) for item in args]
             qids = _match_qids(run, client, candidates)
@@ -302,6 +314,7 @@ def _refresh_batch(librarian, run, args):
                     context_resolver=context_resolver,
                     amar_client=amar_client,
                     marefa_client=marefa_client,
+                    arabic_clients=arabic_clients,
                 )
                 run.attended(ident)
         except _BatchEnded:

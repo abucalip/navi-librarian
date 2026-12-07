@@ -159,6 +159,12 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             return httpx.Response(200, json={"query": {field: []}}, request=request)
         if host == "www.amar-foundation.org":
             return httpx.Response(200, json=[], request=request)
+        if host == "arabmusicmagazine.org":
+            return httpx.Response(200, text='<dt class="result-title"><a href="/item/123">دحمان الحراشي</a></dt>')
+        if host == "elcinema.com":
+            if request.url.path == "/search/":
+                return httpx.Response(200, text='<a href="/person/123/">دحمان الحراشي</a>')
+            return httpx.Response(200, text='<p>ولد الفنان في الجزائر<a id="read-more">اقرأ المزيد</a> العاصمة.</p>')
         if request.method == "HEAD":
             return httpx.Response(404, request=request)
         raise AssertionError(f"Unexpected request: {request.url}")
@@ -183,6 +189,10 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
     assert parts["apple_bio:ar"].data["bio"] == "سيرة من أبل ميوزك."
     assert parts["apple_bio:fr"].data["bio"] == "Biographie de l'artiste en français."
     assert parts["context_link:radio_france"].data["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
+
+    assert parts["arab_music_mag"].data["articles"][0]["url"] == "https://arabmusicmagazine.org/item/123"
+    assert parts["elcinema"].data["url"] == "https://elcinema.com/person/123/"
+    assert parts["elcinema_details"].data["bio"] == "ولد الفنان في الجزائر العاصمة."
 
     # Simulate an Apple Music outage after 180-day expiry: cached bios remain intact and artist page stays available.
     def outage_handler(request: httpx.Request) -> httpx.Response:
@@ -245,7 +255,7 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 
 def test_context_link_resolver_and_eligibility():
-    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar", "marefa_catalog"}
+    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar", "marefa_catalog", "arab_music_mag", "elcinema"}
     assert len(CONTEXT_LINK_PROVIDERS) == 27
     assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
         "archive", "encyclopedia", "database", "editorial",

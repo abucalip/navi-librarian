@@ -197,7 +197,22 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
             biographies["ar"] = marefa
         if not portrait and marefa.get("thumbnail"):
             portrait = {"url": marefa["thumbnail"], "source_url": marefa["url"]}
+    arabic_context = {}
+    if not compound_credit(artist["name"]) and ("arab_music_mag" in parts or "elcinema" in parts):
+        _, editorial_basis = amar_lookup(artist, spellings)
+        magazine = part_data(parts, "arab_music_mag", editorial_basis)
+        if magazine.get("articles"):
+            arabic_context["arab_music_mag"] = magazine["articles"]
+        cinema = part_data(parts, "elcinema", editorial_basis)
+        if url := cinema.get("url"):
+            context_links["elcinema"] = url
+            cinema_details = part_data(parts, "elcinema_details", url)
+            if cinema_details.get("works"):
+                arabic_context["elcinema"] = cinema_details["works"]
+            if cinema_details.get("bio") and not substantial_arabic_bio(biographies.get("ar", {}).get("bio", "")):
+                biographies["ar"] = {"bio": cinema_details["bio"], "url": url, "source": "elcinema"}
     return {
+        "arabic_context": arabic_context,
         "amar_posts": amar.get("posts", []), "amar_era": amar_era,
         "ids": {key: sorted(values) for key, values in ids.items() if values},
         "mbid": confirmed_mbid, "type": mb.get("type"), "era": era,
@@ -306,7 +321,7 @@ def page_identity(graph, canonical_id, originals):
         return {}
     ordered = (canonical_id, *(ident for ident in members if ident != canonical_id))
     spellings, neighbors, biographies, context_links, portrait = {}, {}, {}, {}, None
-    amar_posts, amar_era = {}, {}
+    amar_posts, amar_era, arabic_context = {}, {}, {}
     for ident in ordered:
         item = graph.evidence[ident]
         local = {"text": originals[ident]["name"], "source": "navidrome", "lang": "", "credited_release_id": ""}
@@ -321,8 +336,13 @@ def page_identity(graph, canonical_id, originals):
         amar_era = amar_era or item.get("amar_era", {})
         for post in item.get("amar_posts", ()):
             amar_posts.setdefault(post["url"], post)
+        for provider, entries in item.get("arabic_context", {}).items():
+            links = arabic_context.setdefault(provider, {})
+            for entry in entries:
+                links.setdefault(entry["url"], entry)
         portrait = portrait or item["portrait"]
     return {
+        "arabic_context": {provider: list(links.values()) for provider, links in arabic_context.items()},
         "canonical_id": canonical_id, "navidrome_ids": list(members),
         "credited_spellings": list(spellings.values()), "biographies": biographies,
         "context_links": context_links, "amar_posts": list(amar_posts.values()), "amar_era": amar_era,

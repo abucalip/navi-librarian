@@ -12,7 +12,9 @@ import html
 import json
 import re
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
+
+from discovery.search.multilingual_norm import lookup_keys
 
 from discovery.search.normalize import fold
 
@@ -214,6 +216,41 @@ def page_dek(page: str) -> str | None:
         dek = clean_dek(match.group(1) or match.group(2))
         if dek:
             return dek
+    return None
+
+
+def hibr_review(posts, artist, album):
+    """Accept a 7iber headline led by both names and an album-specific standfirst."""
+    if not isinstance(posts, list):
+        raise ValueError("Unexpected 7iber posts response")
+    artist_key, album_key = (lookup_keys(name).norm_key for name in (artist, album))
+    if not artist_key or not album_key:
+        return None
+    wanted = {f"{artist_key} {album_key}", f"{album_key} {artist_key}"}
+    for post in posts:
+        if not isinstance(post, dict):
+            continue
+        title_field, excerpt_field = post.get("title"), post.get("excerpt")
+        if not isinstance(title_field, dict) or not isinstance(excerpt_field, dict):
+            continue
+        title = _plain(title_field.get("rendered"))
+        lead = re.split(r"[:–—|]", title, maxsplit=1)[0]
+        if not any(lookup_keys(candidate).norm_key in wanted for candidate in (title, lead)):
+            continue
+        excerpt = _plain(excerpt_field.get("rendered"))
+        excerpt_key = f" {lookup_keys(excerpt).norm_key} "
+        if f" {album_key} " not in excerpt_key or not re.search(r"\b(?:البوم\w*|album)\b", excerpt_key):
+            continue
+        url = post.get("link")
+        if not isinstance(url, str):
+            continue
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            continue
+        if parts.scheme == "https" and parts.netloc in {"7iber.com", "www.7iber.com"}:
+            if found := review("7iber", excerpt, url):
+                return found
     return None
 
 
