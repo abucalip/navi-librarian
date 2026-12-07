@@ -342,5 +342,64 @@ class ArtistGenreTests(unittest.TestCase):
         self.assertIsNone(self.build([None]).albums[0]["genre"])
 
 
+class MultiAlbumArtistTests(unittest.TestCase):
+    def test_album_with_multiple_album_artists_appears_on_every_tagged_artist(self):
+        from discovery.search.index import build_owned_data
+        from discovery.search.query import owned_albums
+        data = build_owned_data(
+            generation=1, built_at=0,
+            artists=[
+                {"id": "ar1", "name": "Orlando Julius", "album_count": 1},
+                {"id": "ar2", "name": "The Heliocentrics", "album_count": 2},
+            ],
+            albums=[
+                {
+                    "id": "al1",
+                    "artist": "Orlando Julius with The Heliocentrics",
+                    "artist_id": "ar1",
+                    "artist_ids": ["ar1", "ar2"],
+                    "album": "Jaiyede Afro",
+                    "year": 2014,
+                    "genre": "Afrobeat",
+                    "created": "2026-12-06T23:52:19Z",
+                },
+                {
+                    "id": "al2",
+                    "artist": "The Heliocentrics",
+                    "artist_id": "ar2",
+                    "artist_ids": ["ar2"],
+                    "album": "Out There",
+                    "year": 2007,
+                    "genre": "Jazz",
+                    "created": "2025-01-01T00:00:00Z",
+                },
+            ],
+            songs=[],
+        )
+        self.assertEqual([a["id"] for a in owned_albums(data, "ar1")], ["al1"])
+        self.assertEqual([a["id"] for a in owned_albums(data, "ar2")], ["al2", "al1"])
+        # The album is still stored once in data.albums (no library duplication).
+        self.assertEqual(len(data.albums), 2)
+        self.assertEqual(data.artists_by_id["ar2"]["added"], "2026-12-06T23:52:19Z")
+
+    def test_duplicate_artist_ids_on_album_do_not_duplicate_entries(self):
+        from discovery.search.index import build_owned_data
+        from discovery.search.query import owned_albums
+        data = build_owned_data(
+            generation=1, built_at=0,
+            artists=[{"id": "ar1", "name": "Orlando Julius", "album_count": 1}],
+            albums=[{
+                "id": "al1",
+                "artist": "Orlando Julius",
+                "artist_id": "ar1",
+                "artist_ids": ["ar1", "ar1", ""],
+                "album": "Jaiyede Afro",
+            }],
+            songs=[],
+        )
+        self.assertEqual([a["id"] for a in owned_albums(data, "ar1")], ["al1"])
+        self.assertEqual(len(data.by_artist_id["ar1"]), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
