@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+*{box-sizing:border-box}body{margin:0;width:1100px;font-family:-apple-system,"SF Pro Text",Helvetica;background:#fff;color:#1d1d1f;padding:22px 26px}
+.top{display:flex;align-items:center;gap:20px}.top h1{font-size:34px;margin:0;font-weight:800}
+.seg{display:flex;background:#ececf0;border-radius:9px;padding:3px;font-size:13px;color:#555}.seg span{padding:5px 16px;border-radius:7px}.seg .on{background:#fff;color:#000;font-weight:600;box-shadow:0 1px 2px #0002}
+.search{margin-left:auto;background:#ececf0;border-radius:18px;padding:8px 16px;width:300px;color:#888;font-size:14px}
+h2{font-size:21px;margin:26px 0 12px;display:flex;align-items:center}h2 .r{margin-left:auto}
+.av{border-radius:50%;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;flex:none}
+.hero{display:flex;gap:18px}
+.spot{width:430px;height:300px;border-radius:16px;position:relative;overflow:hidden;background:linear-gradient(135deg,#2b1a10,#7a3b1d 55%,#c27a34);color:#fff;padding:24px}
+.spot .glow{position:absolute;right:-60px;top:-60px;width:300px;height:300px;border-radius:50%;background:radial-gradient(#f3b46655,transparent 70%)}
+.spot .av{width:130px;height:130px;font-size:44px;background:linear-gradient(135deg,#444,#111);border:4px solid #ffffff55}
+.badge{font-size:12px;font-weight:700;letter-spacing:.08em;opacity:.85;margin-top:16px}
+.spot .n{font-size:32px;font-weight:800;margin:4px 0}.spot .m{opacity:.85;font-size:14px}
+.btns{display:flex;gap:8px;margin-top:14px}.btn{background:#fff;color:#000;border-radius:16px;padding:6px 14px;font-size:13px;font-weight:600}.btn.g{background:#ffffff30;color:#fff}
+.board{flex:1;display:flex;flex-direction:column;justify-content:space-between}
+.row{display:flex;align-items:center;gap:12px;font-size:14px;height:44px}.row .av{width:38px;height:38px;font-size:14px}
+.rk{width:18px;color:#d1204f;font-weight:700;font-size:13px}.nm{width:150px;font-weight:600}
+.bar{flex:1;height:8px;background:#f0f0f3;border-radius:4px}.bar i{display:block;height:100%;border-radius:4px;background:linear-gradient(90deg,#d1204f,#ff7a59)}
+.ct{width:70px;text-align:right;color:#666;font-size:13px}
+.car{display:flex;gap:22px}.car div{text-align:center;font-size:12px;width:86px}.car .av{width:78px;height:78px;margin:0 auto 6px;font-size:24px;box-shadow:0 3px 10px #0002}.car small{color:#888}
+.redis{background:#f6f3ff;border-radius:14px;padding:14px 18px;display:flex;align-items:center;gap:18px;margin-top:22px}
+.redis b{font-size:15px}.redis p{margin:2px 0 0;color:#777;font-size:12px}.chip{display:flex;align-items:center;gap:8px;background:#fff;border-radius:22px;padding:4px 12px 4px 4px;font-size:13px}.chip .av{width:30px;height:30px;font-size:11px}
+.az{font-size:11px;color:#777;letter-spacing:6px;margin-bottom:8px}.az b{color:#d1204f}
+.list{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.li{display:flex;align-items:center;gap:10px;font-size:13px;height:40px;border-bottom:1px solid #f0f0f0}.li .av{width:28px;height:28px;font-size:11px}.li .c{margin-left:auto;color:#888;font-size:12px}.dot{width:7px;height:7px;border-radius:50%;background:#d1204f}
+.letter{color:#d1204f;font-weight:800;font-size:20px;margin:4px 0}
+</style></head><body>
+<div class="top"><h1>Library</h1><div class="seg"><span>Overview</span><span class="on">Artists</span><span>Albums</span><span>Songs</span><span>Genres</span></div><div class="search">🔍 Filter artists</div></div>
+
+<h2>On repeat<div class="r seg"><span class="on">Recent</span><span>Mid</span><span>All time</span></div></h2>
+<div class="hero">
+ <div class="spot"><div class="glow"></div><div class="av">TM</div><div class="badge">#1 · ON REPEAT</div><div class="n">Thelonious Monk</div><div class="m">341 plays · 18% of your listening</div><div class="btns"><span class="btn">▶ Play</span><span class="btn g">◎ Artist radio</span></div></div>
+ <div class="board" id="board"></div>
+</div>
+
+<h2>Recently listened<span class="r" style="font-size:13px;color:#d1204f;font-weight:500">See all ›</span></h2>
+<div class="car" id="car"></div>
+
+<div class="redis"><div><b>Rediscover</b><p>Loved all-time, quiet for 6+ months</p></div><div id="red" style="display:flex;gap:10px"></div></div>
+
+<h2>All artists <span style="font-weight:400;color:#888;font-size:15px;margin-left:8px">1,284</span><div class="r seg"><span class="on">A–Z</span><span>Most albums</span><span>Most played</span><span>Added</span></div></h2>
+<div class="az"><b>A</b> B C D E F G H I J K L M N O P Q R S T U V W X Y Z # ا</div>
+<div class="letter">A</div><div class="list" id="list"></div>
+<script>
+const P=["#e0567a,#7b2cbf","#2a9d8f,#264653","#f4a261,#e76f51","#457b9d,#1d3557","#8ab17d,#2a6041","#c77dff,#5a189a","#ef476f,#ffd166","#118ab2,#06d6a0","#6d597a,#355070","#bc6c25,#606c38"];
+const av=(n,i)=>`<div class="av" style="background:linear-gradient(135deg,${P[i%P.length]})">${n.split(/\s+/).map(w=>w[0]).slice(0,2).join('')}</div>`;
+[["Arctic Monkeys",212],["Aretha Franklin",164],["Ali Farka Touré",131],["Alice Coltrane",98],["Ahmad Jamal",74],["Amadou & Mariam",51]].forEach(([n,c],i)=>board.innerHTML+=`<div class="row"><span class="rk">${i+2}</span>${av(n,i)}<span class="nm">${n}</span><div class="bar"><i style="width:${c/2.2}%"></i></div><span class="ct">${c} plays</span></div>`);
+[["Adele","2h ago"],["Akhenaton","today"],["Archive","today"],["Antibalas","yesterday"],["Alabama Shakes","2 days"],["Anita Baker","3 days"],["Amy Winehouse","last week"],["Arcade Fire","last week"],["Al Jarreau","2 weeks"]].forEach(([n,t],i)=>car.innerHTML+=`<div>${av(n,i+3)}${n}<br><small>${t}</small></div>`);
+["Aïwa","Ahmed Wahbi","Abdel Halim Hafez","Alèmayèhu Eshèté"].forEach((n,i)=>red.innerHTML+=`<span class="chip">${av(n,i+6)}${n}</span>`);
+[["A Weather",1,0],["Abd Al Malik",2,1],["Abdel Halim Hafez",3,1],["Abdelkrim Dali",1,0],["Adele",2,1],["Agraw",1,0],["Ahmad Jamal",3,1],["Ahmed Khelifi",1,0]].forEach(([n,c,d],i)=>list.innerHTML+=`<div class="li">${av(n,i)}${n}${d?'<span class="dot"></span>':''}<span class="c">${c} album${c>1?'s':''}</span></div>`);
+</script></body></html>
