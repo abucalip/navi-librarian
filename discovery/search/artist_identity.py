@@ -40,6 +40,15 @@ def compound_credit(name):
     return bool(_COMPOUND_CREDIT.search(name))
 
 
+def primary_artist_name(name: str) -> str | None:
+    """Return the lead artist name for a compound credit, or None when not compound."""
+    parts = _COMPOUND_CREDIT.split(name, maxsplit=1)
+    if len(parts) < 2:
+        return None
+    lead = parts[0].strip(" ,;:/-")
+    return lead or None
+
+
 def root_ids(artist, identity, discogs_id, editions, parts):
     """Require full-credit corroboration when a Navidrome entry names multiple performers."""
     mbid = candidate_mbid(artist, identity, parts)
