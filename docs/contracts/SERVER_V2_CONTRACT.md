@@ -363,7 +363,10 @@ scrobbling. Missing metadata is null, with `disc_number` defaulting to 1.
 ## GET /api/library/genres
 
 Authenticated, unpaginated genre list from Navidrome. Returns `items` ordered by `tag`.
-Each item has `name`, `tag`, `album_count`, and `song_count`. Tags use case folding and
+Each item has `name`, `tag`, `album_count`, `song_count`, and `cover_ids`. Tags use case folding and
 single spaces. Equivalent tags share one row with summed counts and the first display name.
 Missing counts default to zero. URL-encode the tag for `GET /api/genres/{tag}`.
+`cover_ids` contains up to nine owned album IDs usable with `GET /api/owned/artwork/{cover_id}`.
+The owned index ranks them by descending plays, then most recently added to the library,
+then album ID. The field is `[]` when the index is unavailable or has no matching albums.
 An empty library returns `{"items":[]}`. An upstream failure returns HTTP 502.

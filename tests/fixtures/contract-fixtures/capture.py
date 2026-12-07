@@ -142,6 +142,7 @@ def main(base, user, password):
                                   urllib.parse.quote(album["key"].split("/", 1)[1], safe="")),
            {"id": album["id"], "artist": album["artist"], "name": album["name"], "year": album.get("year")})
     genre = record(c, "dashboard_genres_for_page", "GET", "/api/dashboard/genres")["items"][0]
+    record(c, "library_genres", "GET", "/api/library/genres")
     record(c, "genre_page", "GET", "/api/genres/" + urllib.parse.quote(genre["tag"], safe=""))
 
     # Metadata

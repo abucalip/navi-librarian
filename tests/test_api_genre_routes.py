@@ -48,6 +48,9 @@ class GenreRouteTests(unittest.TestCase):
         body = response.json()
         self.assertEqual(set(body), {"capabilities", "sections", "done"})
         self.assertEqual(set(body["sections"]), {"artists", "albums"})
+        artists = body["sections"]["artists"]["items"]
+        self.assertEqual(artists[0]["cover_id"], "al1")
+        self.assertTrue(all("cover_id" not in artist for artist in artists if not artist["owned"]))
         albums = body["sections"]["albums"]["items"]
         self.assertEqual([(i["name"], i["owned"]) for i in albums], [("Nowhere", True), ("Loveless", False)])
         self.assertNotIn("section", body["sections"]["albums"])
@@ -70,7 +73,9 @@ class GenreRouteTests(unittest.TestCase):
         self.client.app.include_router(library_router)
         self.client.app.dependency_overrides[get_librarian] = lambda: librarian
 
-        tag = self.client.get("/api/library/genres").json()["items"][0]["tag"]
+        item = self.client.get("/api/library/genres").json()["items"][0]
+        self.assertEqual(item["cover_ids"], ["al1"])
+        tag = item["tag"]
         self.assertEqual(tag, "post rock/indie")
         response = self.client.get("/api/genres/" + quote(tag, safe=""))
         self.assertEqual(response.status_code, 200)

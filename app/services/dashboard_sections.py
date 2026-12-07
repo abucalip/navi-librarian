@@ -7,7 +7,7 @@ FastAPI or a running server. Every album returned here is in the library.
 from collections.abc import Callable
 from typing import Any
 
-from discovery.search.genre_page import normalize_tag
+from discovery.search.normalize import normalize_tag
 from discovery.search.query import ARTWORK_PATH
 from integrations.navidrome.client import items
 

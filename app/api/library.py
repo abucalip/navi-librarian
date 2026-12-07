@@ -13,8 +13,9 @@ from app.api.dependencies import get_librarian
 from pydantic import BaseModel, Field
 
 from app.api.insights import STORE_FILE
-from app.api.search import owned_index_for, owned_view
+from app.api.search import local_owned_view, owned_index_for, owned_view
 from app.services.dashboard_sections import library_genre_counts
+from app.services.genre_covers import genre_cover_ids
 from discovery.search.album_filters import ALBUM_FILTERS
 from discovery.search.normalize import normalize_query
 from discovery.search.query import (
@@ -150,9 +151,15 @@ def library_songs(
 def library_genres(librarian=Depends(get_librarian)):
     """List all named genres in the library with their album and song counts."""
     try:
-        return {"items": library_genre_counts(librarian.api_call)}
+        items = library_genre_counts(librarian.api_call)
     except (HTTPError, NavidromeAPIError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=502, detail="Could not load genres from Navidrome.") from exc
+
+    if items:
+        covers = genre_cover_ids(local_owned_view(librarian))
+        for item in items:
+            item["cover_ids"] = covers.get(item["tag"], [])
+    return {"items": items}
 
 
 class ArtistIdentityDecision(BaseModel):

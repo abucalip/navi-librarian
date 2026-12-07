@@ -33,10 +33,9 @@ from discovery.search.genre_page import (
     genre_capabilities,
     genre_sections,
     json_sections as genre_json_sections,
-    normalize_tag,
 )
 from discovery.search.network import artist_network, external_search, genre_network
-from discovery.search.normalize import normalize_key, normalize_query
+from discovery.search.normalize import normalize_key, normalize_query, normalize_tag
 from discovery.search.query import SEARCH_TYPES, find_artist
 from intelligence.knowledge.artist_years import read_life_span
 from intelligence.knowledge.influences import read_artist_influences
@@ -215,7 +214,7 @@ def owned_view(librarian):
     return index.view(generation=generation)
 
 
-def _local_owned_view(librarian):
+def local_owned_view(librarian):
     return owned_index_for(librarian).view(
         generation=navidrome_generation(librarian._discovery_settings_read),
     )
@@ -380,7 +379,7 @@ def artist(
     """
     started = time.monotonic()
     try:
-        view = owned_view(librarian) if enrich else _local_owned_view(librarian)
+        view = owned_view(librarian) if enrich else local_owned_view(librarian)
         normalized = normalize_key(key)
         requested_language = lang or request.headers.get("accept-language", "en").split(",", 1)[0].split(";", 1)[0]
         language = requested_language.split("-", 1)[0].lower()
@@ -480,7 +479,7 @@ def album(
     """
     started = time.monotonic()
     artist_key, album_key = normalize_key(artist_key), normalize_key(album_key)
-    view = owned_view(librarian) if enrich else _local_owned_view(librarian)
+    view = owned_view(librarian) if enrich else local_owned_view(librarian)
     data = view.data if view.state in (STATE_FRESH, STATE_STALE) else None
     owned_entry = find_album(data, artist_key, album_key, id) if data else None
     shown_artist, shown_name = (artist or "").strip()[:200], (name or "").strip()[:200]

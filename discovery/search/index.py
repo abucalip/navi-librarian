@@ -204,7 +204,7 @@ def song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "disc_number": int(song["discNumber"]) if isinstance(song.get("discNumber"), int) and song["discNumber"] >= 1 else None,
         # The song's own year (Subsonic ``year``), when the library gives one.
         "year": _year(song.get("year")),
-        "added": _timestamp_epoch(song.get("created")),
+        "added": timestamp_epoch(song.get("created")),
         # The file's own format fields (Subsonic ``suffix``, ``bitRate`` kbps, ``bitDepth``, ``samplingRate`` Hz).
         "suffix": str(song.get("suffix") or "").strip() or None,
         "bit_rate": song.get("bitRate") if isinstance(song.get("bitRate"), (int, float)) else None,
@@ -212,13 +212,13 @@ def song_entry(song: Mapping[str, Any]) -> dict[str, Any]:
         "sampling_rate": song.get("samplingRate") if isinstance(song.get("samplingRate"), (int, float)) else None,
         # Navidrome's play count for the song (Subsonic ``playCount``); zero when absent.
         "plays": _count(song.get("playCount")),
-        "last_played": _timestamp_epoch(song.get("played")),
+        "last_played": timestamp_epoch(song.get("played")),
         "starred": bool(song.get("starred")),
         "rating": _count(song.get("userRating")) or None,
     }
 
 
-def _timestamp_epoch(value: Any) -> float | None:
+def timestamp_epoch(value: Any) -> float | None:
     if not isinstance(value, str) or value.startswith("0001"):
         return None
     try:
