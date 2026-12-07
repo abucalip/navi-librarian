@@ -29,7 +29,7 @@ def library_lists():
     albums = [
         {"id": "al1", "artist": "Radiohead", "artist_id": "ar3", "album": "Kid A", "year": 2000, "song_count": 10},
         {"id": "al2", "artist": "Radiohead", "artist_id": "ar3", "album": "Airbag", "year": None, "song_count": 1},
-        {"id": "al3", "artist": "Ash", "artist_id": "ar2", "album": "1977", "year": 1996, "song_count": 13},
+        {"id": "al3", "artist": "Ash", "artist_id": "ar2", "album": "1977", "year": 1996, "song_count": 13, "cover_ids": []},
     ]
     return artists, albums
 
@@ -177,8 +177,8 @@ class SearchRouteTests(unittest.TestCase):
         items = response.json()["items"]
         self.assertEqual(len(items), 203)
         self.assertEqual(items[:2], [
-            {"name": "Post Rock", "tag": "post rock", "album_count": 3, "song_count": 13},
-            {"name": "Singles", "tag": "singles", "album_count": 0, "song_count": 4},
+            {"name": "Post Rock", "tag": "post rock", "album_count": 3, "song_count": 13, "cover_ids": []},
+            {"name": "Singles", "tag": "singles", "album_count": 0, "song_count": 4, "cover_ids": []},
         ])
         librarian.api_call.assert_called_once_with("getGenres")
 

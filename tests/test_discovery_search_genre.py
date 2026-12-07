@@ -8,12 +8,12 @@ from gate_fakes import FreeLane
 
 from discovery.search.artist_sections import ArtistNetwork, similar_items
 from discovery.search.cache import genre_cache_key, purge_stale_generations
+from discovery.search.normalize import normalize_tag
 from discovery.search.genre_page import (
     GenreNetwork,
     genre_capabilities,
     genre_sections,
     json_sections,
-    normalize_tag,
 )
 from discovery.search.index import STATE_BUILDING, STATE_FRESH, IndexView, build_owned_data
 from discovery.search.limiter import SourceLimiter

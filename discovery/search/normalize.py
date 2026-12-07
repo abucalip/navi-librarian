@@ -16,6 +16,11 @@ _LEADING_THE = re.compile(r"^the (?=.)")
 _MBID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
+def normalize_tag(raw: str) -> str:
+    """Tags compare case-insensitively with single spaces; the result is also the cache key part."""
+    return " ".join(raw.casefold().split())
+
+
 def normalize_mbid(value: object) -> str | None:
     """Return a canonical MusicBrainz ID from a bare UUID string."""
     if isinstance(value, str):

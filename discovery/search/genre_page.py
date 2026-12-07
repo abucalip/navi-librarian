@@ -17,6 +17,8 @@ from concurrent.futures import TimeoutError as FutureTimeout
 from dataclasses import dataclass
 from typing import Any
 
+from app.services.genre_covers import cover_rank
+from discovery.search.normalize import normalize_tag
 from discovery.search.cache import SIMILAR_TTL_SECONDS, genre_cache_key, read_cached, write_cached
 from discovery.search.events import availability, owned_index_capability, owned_type_available
 from discovery.search.index import IndexView
@@ -46,11 +48,6 @@ class GenreNetwork:
     deadline_seconds: float = SEARCH_DEADLINE_SECONDS
 
 
-def normalize_tag(raw: str) -> str:
-    """Tags compare case-insensitively with single spaces; the result is also the cache key part."""
-    return " ".join(raw.casefold().split())
-
-
 def genre_capabilities(view: IndexView, network: GenreNetwork | None) -> dict[str, Any]:
     owned_ok = owned_type_available(view)
     discogs = (
@@ -76,11 +73,13 @@ def owned_items(view: IndexView, tag: str) -> tuple[list[dict[str, Any]], list[d
     if not owned_type_available(view) or view.data is None:
         return [], []
     albums = [a for a in view.data.albums if normalize_tag(a.get("genre") or "") == tag]
-    artist_ids = {a["artist_id"] for a in albums}
-    artists = [a for a in view.data.artists if a["id"] in artist_ids]
+    covers = {}
+    for album in sorted(albums, key=cover_rank):
+        covers.setdefault(album["artist_id"], album["id"])
+    artists = [a for a in view.data.artists if a["id"] in covers]
     artist_items = [
         {"owned": True, "id": a["id"], "key": a["key"], "name": a["name"], "mbid": a.get("mbid"),
-         "album_count": a.get("album_count"), "sources": ["navidrome"]}
+         "album_count": a.get("album_count"), "cover_id": covers[a["id"]], "sources": ["navidrome"]}
         for a in sorted(artists, key=lambda a: a["name"].casefold())
     ]
     album_items = [
