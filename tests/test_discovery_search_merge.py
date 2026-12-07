@@ -141,3 +141,21 @@ class StoredMbidOwnershipTests(unittest.TestCase):
         keys = self.owned_with_mbids()
         self.assertTrue(keys.owns(artist_candidate("lastfm", "Ash", None)))
         self.assertTrue(keys.owns(album_candidate("lastfm", "1977", "Ash", None, None)))
+
+    def test_collaboration_album_matches_by_release_group_mbid_despite_different_artist_and_title(self):
+        keys = OwnedKeys(build_owned_data(
+            generation=1, built_at=0,
+            artists=[{"id": "ar1", "name": "Mulatu Astatke & The Heliocentrics", "album_count": 1, "mbid": None}],
+            albums=[{
+                "id": "al-ii", "artist": "Mulatu Astatke & The Heliocentrics", "artist_id": "ar1",
+                "album": "Inspiration Information", "year": 2009, "song_count": 14,
+            }],
+            songs=[],
+            identities={"album:al-ii": {"release_group_mbid": "rg-ii"}},
+        ))
+        candidate = album_candidate("musicbrainz", "Inspiration Information, Volume 3", "The Heliocentrics", 2009, "rg-ii")
+        self.assertTrue(keys.owns(candidate))
+        matched = keys.owned_album(candidate)
+        self.assertIsNotNone(matched)
+        self.assertEqual(matched["id"], "al-ii")
+        self.assertEqual(matched["key"], "mulatu astatke the heliocentrics/inspiration information")

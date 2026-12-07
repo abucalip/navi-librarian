@@ -28,6 +28,7 @@ from discovery.search.cache import (
 from discovery.search.index import OwnedData
 from discovery.search.merge import OwnedKeys, same_entity
 from discovery.search.normalize import album_match_key, normalize_key
+from discovery.search.query import artwork_url
 from intelligence.editions.ownership import edition_awareness_enabled, edition_match
 from discovery.search.providers import (
     DISCOGS_ATTRIBUTION,
@@ -148,7 +149,12 @@ def resolve_identity(
 
 
 def _owned_match(album: dict[str, Any], owned_albums: list[dict[str, Any]]) -> dict[str, Any] | None:
-    """The owned album (an ``owned_albums`` item) a provider album describes: same name key, compatible year."""
+    """The owned album (an ``owned_albums`` item) a provider album describes: same release-group MBID or name+year."""
+    rg = album.get("release_group_mbid")
+    if rg:
+        for entry in owned_albums:
+            if entry.get("release_group_mbid") == rg:
+                return entry
     key = album_match_key(album["name"])
     for entry in owned_albums:
         if album_match_key(entry["name"]) == key and (
@@ -205,7 +211,7 @@ def album_catalog(
     edition_aware = edition_awareness_enabled()
     for album in unique:
         album["owned_flag"] = owned.owns(album)
-        entry = _owned_match(album, owned_albums) if album["owned_flag"] else None
+        entry = (_owned_match(album, owned_albums) or owned.owned_album(album)) if album["owned_flag"] else None
         album["owned_entry"] = entry
         if edition_aware:
             # Display only: the owned flag above is never changed by edition information.
@@ -294,7 +300,7 @@ def _shape_items(
             "artist": artist,
             "key": entry["key"] if entry else f"{artist_key}/{normalize_key(album['name'])}",
             "id": entry.get("id") if entry else None,
-            "artwork_url": entry.get("artwork_url") if entry else None,
+            "artwork_url": (entry.get("artwork_url") or (artwork_url(entry["id"]) if entry.get("id") else None)) if entry else None,
         })
         if "owned_edition" in album:
             items[-1]["owned_edition"] = album["owned_edition"]
