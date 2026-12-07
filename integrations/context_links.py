@@ -15,7 +15,6 @@ _MAX_CANDIDATE_SLUGS = 3
 
 PROVIDER_URL_TEMPLATES: dict[str, str] = {
     # Archives & Broadcasts
-    "amar": "https://www.amar-foundation.org/ar/{slug}/",
     "radio_france": "https://www.radiofrance.fr/personnes/{slug}",
     "rockhall": "https://rockhall.com/inductees/{slug}/",
     "cmhof": "https://www.countrymusichalloffame.org/hall-of-fame/{slug}",

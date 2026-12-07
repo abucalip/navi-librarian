@@ -8,6 +8,7 @@ from urllib.parse import quote
 
 from discovery.search.multilingual_norm import exact_key
 from discovery.search.normalize import normalize_mbid
+from integrations.artist_crosswalk import amar_evidence, amar_lookup
 
 _ID_KINDS = ("mbid", "discogs", "qid", "isni", "viaf")
 _BIO_LANGUAGES = frozenset(("ar", "fr", "en"))
@@ -167,18 +168,31 @@ def artist_evidence(artist, identity, discogs_id, editions, parts):
             "remote_url": portrait["url"],
             "url": f"/api/library/artists/{quote(artist['id'], safe='')}/portrait",
         }
+    spellings = [row for detail in details for row in detail.get("spellings", ()) if row["text"]] + apple_spellings
+    amar = part_data(parts, "amar", amar_lookup(artist, spellings)[1]) if "amar" in parts else {}
+    amar_spellings, amar_bio, amar_era = amar_evidence(amar)
+    era = dict(mb.get("era", {}))
+    for key, year in amar_era.items():
+        if not era.get(key):
+            era[key] = year
+    if amar_bio:
+        biographies["ar"] = amar_bio
     context_links = {
         provider: item.data["url"]
         for name, item in parts.items()
         if name.startswith("context_link:")
         and (provider := name.removeprefix("context_link:"))
+        and provider != "amar"
         and isinstance(item.data, dict)
         and item.data.get("url")
     }
+    if amar.get("url"):
+        context_links["amar"] = amar["url"]
     return {
+        "amar_posts": amar.get("posts", []), "amar_era": amar_era,
         "ids": {key: sorted(values) for key, values in ids.items() if values},
-        "mbid": confirmed_mbid, "type": mb.get("type"), "era": mb.get("era", {}),
-        "spellings": [row for detail in details for row in detail.get("spellings", ()) if row["text"]] + apple_spellings,
+        "mbid": confirmed_mbid, "type": mb.get("type"), "era": era,
+        "spellings": spellings + amar_spellings,
         "neighbors": [row for detail in details for row in detail.get("neighbors", ())],
         "portrait": portrait, "biographies": biographies, "context_links": context_links,
     }
@@ -283,6 +297,7 @@ def page_identity(graph, canonical_id, originals):
         return {}
     ordered = (canonical_id, *(ident for ident in members if ident != canonical_id))
     spellings, neighbors, biographies, context_links, portrait = {}, {}, {}, {}, None
+    amar_posts, amar_era = {}, {}
     for ident in ordered:
         item = graph.evidence[ident]
         local = {"text": originals[ident]["name"], "source": "navidrome", "lang": "", "credited_release_id": ""}
@@ -294,11 +309,14 @@ def page_identity(graph, canonical_id, originals):
             biographies.setdefault(lang, value)
         for provider, url in item.get("context_links", {}).items():
             context_links.setdefault(provider, url)
+        amar_era = amar_era or item.get("amar_era", {})
+        for post in item.get("amar_posts", ()):
+            amar_posts.setdefault(post["url"], post)
         portrait = portrait or item["portrait"]
     return {
         "canonical_id": canonical_id, "navidrome_ids": list(members),
         "credited_spellings": list(spellings.values()), "biographies": biographies,
-        "context_links": context_links,
+        "context_links": context_links, "amar_posts": list(amar_posts.values()), "amar_era": amar_era,
         "portrait": portrait, "neighbors": list(neighbors.values()),
         "provider_ids": {kind: sorted(values) for kind, values in
                          combine_ids(*(graph.evidence[ident]["ids"] for ident in ordered)).items() if values},
