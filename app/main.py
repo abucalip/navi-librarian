@@ -34,6 +34,7 @@ from app.api.feedback import router as feedback_router
 from app.api.smart_playlists import router as smart_playlists_router
 from app.api.docker_update import router as docker_update_router
 from app.api.diagnostics import router as diagnostics_router
+from app.api.artist_insights import router as artist_insights_router
 from app.api.insights import router as insights_router
 from app.api.paths_warm import router as paths_warm_router
 from app.api.popularity import router as popularity_router
@@ -247,6 +248,7 @@ app.include_router(smart_playlists_router)
 app.include_router(taste_playlist_router)
 app.include_router(playlists_router)
 app.include_router(insights_router)
+app.include_router(artist_insights_router)
 app.include_router(diagnostics_router)
 app.include_router(docker_update_router)
 app.include_router(popularity_router)

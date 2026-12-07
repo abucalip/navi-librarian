@@ -117,7 +117,11 @@ class SearchRouteTests(unittest.TestCase):
         self.app = FastAPI()
         self.app.include_router(search_router)
         self.app.include_router(library_router)
-        self.app.dependency_overrides[get_librarian] = lambda: FakeLibrarian()
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        librarian = FakeLibrarian()
+        librarian.DATA_DIR = Path(directory.name)
+        self.app.dependency_overrides[get_librarian] = lambda: librarian
         self.client = TestClient(self.app)
         self.previous_index = search_routes._owned_index
         self.previous_external = search_routes.external_search

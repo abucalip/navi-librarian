@@ -8,10 +8,13 @@ files drift from the builders, so a response change cannot ship without updated 
 from __future__ import annotations
 
 import tempfile
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
 from datetime import date
+
+from discovery.search.index import build_owned_data
 
 from ..health import build_report
 from ..insights import (
@@ -24,9 +27,11 @@ from ..insights.series_completion import CARD_KIND as SERIES_KIND
 from ..ingest.navidrome import normalize_album
 from ..knowledge import KnowledgeReader
 from ..taste import Listen, ProfileConfig, build_profiles, save_profiles
+from ..taste.artist_stats import build_artist_stats, save_artist_stats
 from ..taste.context import build_context_profiles
 from ..taste.context_persistence import save_context_profiles
 from ..taste.listens_by_day import build_listens_by_day, save_listens_by_day
+from .artist_insights import build_artist_insights_body
 from .taste import build_taste_body
 from ..graph import Limits
 from ..resolution import unresolved
@@ -335,6 +340,18 @@ def _context_listens(counts: dict[str, int]) -> list[Listen]:
     return out
 
 
+def _artist_insights_fixture() -> dict[str, Any]:
+    data = build_owned_data(
+        artists=[{"id": "ar-1", "name": "Adele"}, {"id": "ar-9", "name": "Aïwa"}],
+        albums=[], songs=[], generation=1, built_at=_TASTE_NOW,
+    )
+    listens = [_listen(1, artist=("Adele",)), _listen(3, artist=("Adele",)),
+               _listen(250, artist=("AIWA",)), _listen(251, artist=("Aïwa",))]
+    with closing(open_store(":memory:")) as db:
+        save_artist_stats(db, build_artist_stats(listens, _TASTE_NOW), _TASTE_NOW)
+        return {"request": "GET /api/insights/artists/recent", "response": build_artist_insights_body(db, data)}
+
+
 def _taste_fixtures() -> dict[str, dict[str, Any]]:
     """Taste bodies with a headline: rich, thin recent window, sparse genre, and empty (nothing sound); and two with the
     listening-context lenses, one whose morning-vs-night contrast is low sample and one whose contrast is stated."""
@@ -391,6 +408,7 @@ def _build(db) -> dict[str, dict[str, Any]]:
         **_feedback_fixtures(),
         **_smart_playlist_fixtures(),
         **_taste_fixtures(),
+        "artist_insights_recent.json": _artist_insights_fixture(),
         "capabilities_empty.json": {"request": "GET /api/capabilities", "response": empty_caps},
         "capabilities_populated.json": {"request": "GET /api/capabilities", "response": caps},
         "changes_from_start.json": {"request": "GET /api/changes", "response": build_changes(db, 0)},

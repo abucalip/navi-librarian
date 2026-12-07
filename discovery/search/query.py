@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
@@ -197,7 +197,7 @@ def search_owned(
 
 
 # The direction each sort starts in; the caller's ``order`` overrides it.
-ARTIST_SORTS = {"name": "asc", "album_count": "desc", "added": "desc"}
+ARTIST_SORTS = {"name": "asc", "album_count": "desc", "added": "desc", "play_count": "desc"}
 ALBUM_SORTS = {"name": "asc", "artist": "asc", "year": "desc", "added": "desc", "song_count": "desc"}
 SONG_SORTS = {"title": "asc", "artist": "asc", "album": "asc", "added": "desc", "year": "desc"}
 LIBRARY_ORDERS = ("asc", "desc")
@@ -223,6 +223,7 @@ def library_page(
     limit: int,
     order: str | None = None,
     raw_query: str | None = None,
+    play_counts: Mapping[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], int | None, int]:
     """Return one page of artists, the next offset (or None), and the filtered total."""
     order = order or ARTIST_SORTS[sort]
@@ -234,6 +235,9 @@ def library_page(
         matching = [a for a in data.artists if query in a["key"] or a["id"] in (matched or skeleton)]
     else:
         matching = list(data.artists)
+    counts = play_counts or {}
+    if sort == "play_count":
+        matching = [{**artist, "play_count": counts.get(artist["id"], 0)} for artist in matching]
     matching = _sorted(matching, "key" if sort == "name" else sort, order, ("key", "id"))
     total = len(matching)
     page = matching[offset:offset + limit]
@@ -245,6 +249,7 @@ def library_page(
             "name": a["name"],
             "album_count": a["album_count"],
             "plays": a.get("plays", 0),
+            "play_count": counts.get(a["id"], 0),
             "added": a.get("added"),
             "artwork_url": artwork_url(a["id"]),
         }
