@@ -50,6 +50,7 @@ class OwnedKeys:
     def __init__(self, data: OwnedData | None):
         self._artists: dict[str, list[str | None]] = {}
         self._albums: dict[str, list[tuple[int | None, str | None]]] = {}
+        self._albums_by_rg: dict[str, dict[str, Any]] = {}
         self._artist_entries: dict[str, list[dict[str, Any]]] = {}
         self._genres: set[str] = set()
         if data is None:
@@ -61,6 +62,8 @@ class OwnedKeys:
             if album.get("genre"):
                 self._genres.add(normalize_key(album["genre"]))
             entry = (album["year"], album.get("release_group_mbid"))
+            if album.get("release_group_mbid"):
+                self._albums_by_rg.setdefault(album["release_group_mbid"], album)
             for key in {album["key"], _album_lookup_key(album["artist_key"], album["name"])}:
                 self._albums.setdefault(key, []).append(entry)
 
@@ -71,12 +74,19 @@ class OwnedKeys:
                 return entry
         return None
 
+    def owned_album(self, candidate: dict[str, Any]) -> dict[str, Any] | None:
+        """The owned album entry matching this candidate's release-group MBID, or None."""
+        rg = candidate.get("release_group_mbid")
+        return self._albums_by_rg.get(rg) if rg else None
+
     def owns(self, candidate: dict[str, Any]) -> bool:
         if candidate["type"] == "genre":
             return candidate["key"] in self._genres
         if candidate["type"] == "artist":
             owned = self._artists.get(candidate["key"])
             return bool(owned) and _mbid_match(candidate["mbid"], owned)
+        if candidate.get("release_group_mbid") in self._albums_by_rg:
+            return True
         keys = {candidate["key"], _album_lookup_key(candidate["artist_key"], candidate["name"])}
         return any(
             _years_match(candidate["year"], year) and _mbid_match(candidate["release_group_mbid"], [mbid])
