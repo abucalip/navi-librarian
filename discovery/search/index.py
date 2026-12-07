@@ -251,7 +251,7 @@ def _tracks_disjoint(first: list[dict[str, Any]], second: list[dict[str, Any]]) 
     if not first or not second:
         return False
     pos_first, pos_second = _track_positions(first), _track_positions(second)
-    if pos_first and pos_second and not pos_first.isdisjoint(pos_second):
+    if not pos_first or not pos_second or not pos_first.isdisjoint(pos_second):
         return False
     titles_first = {s["name_key"] for s in first if s.get("name_key")}
     titles_second = {s["name_key"] for s in second if s.get("name_key")}
