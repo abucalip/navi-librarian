@@ -90,7 +90,7 @@ Paged list of Navidrome artists, for the library page. Available in P1.
 | Name | Type | Notes |
 |---|---|---|
 | `q` | string, optional | Same normalization as search. |
-| `sort` | `name` \| `album_count` | Default `name`. |
+| `sort` | `name` \| `album_count` \| `added` \| `play_count` | Default `name`. See the [Server V2 artist contract](SERVER_V2_CONTRACT.md#get-apilibraryartists) for listening counts. |
 | `cursor` | string, optional | Opaque; from the previous response. |
 | `limit` | int, 1–200 | Default 60. |
 

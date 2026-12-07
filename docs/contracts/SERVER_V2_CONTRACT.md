@@ -123,9 +123,17 @@ Served by `app/api/insights.py`; body builder `intelligence/api/taste.py`; headl
 
 - Body: `profiles`, `context`, `data_version`, `generation`. Both `profiles` and `context` are `null` until the on-demand refresh has saved them; the refresh route is the only writer and there is no scheduler or startup hook. `context`, when present, is `{kind, timezone (UTC), listens, lenses{time_of_day{night,morning,afternoon,evening}, day_type{weekday,weekend}} (each context shaped like a window: listens, low_sample, attributed, dimension_low_sample, dimensions), contrast{between [morning, night], min_listens (100), listens, state (stated, no_difference, low_sample), entries[{dimension, value, morning, night}]}, computed_at, generation}`. A client states a contrast only when `state` is `stated` and shows low-sample contexts as such. `profiles` distinguishes not-computed (`null`) from computed-but-sparse (per-window and per-dimension low-sample flags).
 - `profiles`: `kind`, `headline`, `windows` (`recent`, `mid`, `all_time`, each with `listens`, `low_sample`, `attributed` and `dimension_low_sample` per dimension, and `dimensions` mapping genre, era, area, label, collaborator and artist to ranked `{value, count, share}`), `shifts[]` (`{window, dimension, value, direction, from_share, to_share}`, stated only when both sides are sound), `config` (the thresholds used), `load` (`total`, `unusable`, `unmatched`, `attributed`, when the loader ran), `computed_at`, `generation`. A client must show `low_sample` windows and dimensions as such and must not state a shift that is not listed.
-- Artist entries rank trimmed ListenBrainz artist credits by listen count. Share is relative to listens with a nonblank credit in the window. Artist attribution uses the same sample threshold as other dimensions. Profiles saved before this change gain the artist fields on the next successful refresh.
+- Artist entries rank trimmed ListenBrainz artist credits by listen count. Share is relative to listens with a nonblank credit in the window. Artist attribution uses the same sample threshold as other dimensions. The all-time artist dimension keeps every credit for library browsing. Older profiles gain complete artist counts on the next successful refresh.
 - `headline`: `null` when no window is sound enough to say anything (the client shows its progress state), else `{text, kind, window, subjects: [{dimension, value, direction}]}`. `kind` is `pair` ("More X, less Y lately."), `up` ("Leaning into X lately."), `down` ("Drifting from X lately.") or `steady` ("Your taste has held steady.", no subjects). `window` is `recent`, or `mid` ("this past year") when recent is low-sample. The client draws `text` as given and never composes prose. Wording is a starting value, not measured.
 - Stored as one `taste_profile` row in `insights`; an unchanged recompute writes nothing and keeps `data_version`. Rows saved before `headline` existed are rewritten once by the first save after the change. The profiles do not change recommendation weights.
+
+## GET /api/insights/artists/recent
+
+Authenticated read of artist rankings saved by the taste refresh. The refresh uses its existing ListenBrainz history to compute the rankings. The GET only matches normalized credits to unambiguous artists in the current owned index. It makes no provider requests and starts no refresh. Fixture: `intelligence/contract-fixtures/artist_insights_recent.json`.
+
+- `recent` contains up to 20 distinct owned artists, newest listen first. Entries contain `artist` (owned display name), `artist_id`, `last_listened_at` (UTC) and `listens_7d` (rolling seven days through the refresh).
+- `rediscover` contains up to 8 owned artists whose last listen was more than 180 days before the refresh, ranked by descending all-time play count. Entries contain `artist`, `artist_id`, `last_listened_at` (UTC) and `all_time_count`. Both lists break ties by normalized name.
+- `data_version` is the insights resource version as a string. With no saved artist stats or no completed owned index, the route returns HTTP 200 with both arrays empty and `data_version: null`.
 
 ## POST /api/insights/taste/refresh and GET /api/insights/taste/refresh/status (Phase 6 presentation slice 3)
 
@@ -338,6 +346,18 @@ carry `navidrome_id` for streaming and scrobbling, `duration` in seconds, `bit_r
 `suffix`, `sampling_rate` in Hz, `bit_depth`, `track_number`, `disc_number` (defaults to 1),
 and `artwork_url`. Unavailable metadata is null. Album tracks retain `duration_seconds` for
 existing clients. The local artist section is also emitted in the SSE response.
+
+## GET /api/library/artists
+
+Authenticated browse of the owned artist index. Alongside `name`, `album_count` and `added`, `sort`
+accepts `play_count`, descending by default. Set `order=asc` to reverse the counts. Ties use normalized
+name and then artist ID in ascending order. Filtering and opaque cursor pagination follow the other library
+routes.
+
+Each item includes `play_count` (integer, defaults to 0), joined from the saved all-time taste profile by
+unambiguous normalized artist name. Credit variants that normalize to the same name contribute to the
+same count. Profiles saved before full artist counts were supported may have partial counts until the
+next refresh. The existing `plays` field continues to report the owned index's count.
 
 ## GET /api/library/songs
 

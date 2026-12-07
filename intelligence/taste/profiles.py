@@ -102,7 +102,8 @@ def profile_window(
                 counts[v] += 1
         total = sum(mass.values())
         ranked = sorted(mass, key=lambda v: (-mass[v], v))
-        if c.top is not None:
+        # Library browsing needs counts for every artist, including those outside the top ranks.
+        if c.top is not None and (name, dim) != ("all_time", "artist"):
             ranked = ranked[: max(c.top, 0)]
         dims[dim] = tuple(ProfileEntry(v, counts[v], round(mass[v] / total, 6)) for v in ranked) if total else ()
         attributed[dim] = n

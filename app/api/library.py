@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
 from typing import Literal
@@ -31,11 +33,13 @@ from discovery.search.query import (
     library_songs_page,
 )
 
-from intelligence.store import open_writer
+from intelligence.api.artist_insights import load_artist_play_counts
+from intelligence.store import open_readonly, open_writer
 from intelligence.store.artist_crosswalk import change_anchor, change_decision, read_portrait, request_refresh
 from integrations.navidrome.client import NavidromeAPIError
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 def iso_timestamp(seconds: float) -> str:
@@ -63,7 +67,6 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
     if filter and filter not in filters:
         raise HTTPException(status_code=400, detail="filter must be one of: " + ", ".join(filters) + ".")
     extra = {"filter": filter} if filter else {}
-    page_options = {"raw_query": q} if page_fn is library_page else extra
     cursor_options = {"collection": "songs"} if page_fn is library_songs_page else extra
     page_size = _parse_limit(limit)
     query = normalize_query(q or "")
@@ -88,6 +91,9 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
         except CursorError:
             raise HTTPException(status_code=400, detail="cursor is not valid for this request.")
 
+    page_options = extra
+    if page_fn is library_page:
+        page_options = {"raw_query": q, "play_counts": _artist_play_counts(librarian, view.data)}
     items, next_offset, total = page_fn(
         view.data, query=query, sort=sort, offset=offset, limit=page_size, order=effective, **page_options,
     )
@@ -100,6 +106,17 @@ def _library_response(sorts, page_fn, q, sort, order, cursor, limit, librarian, 
         "index_state": view.state,
         "snapshot_at": iso_timestamp(view.data.built_at),
     }
+
+
+def _artist_play_counts(librarian, data):
+    path = librarian.DATA_DIR / STORE_FILE
+    if path.exists():
+        try:
+            with closing(open_readonly(path)) as db:
+                return load_artist_play_counts(db, data)
+        except sqlite3.Error:
+            logger.warning("Could not read saved artist play counts.")
+    return {}
 
 
 @router.get("/api/library/artists")

@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
 from ..jobs import runner
+from .artist_stats import build_artist_stats, save_artist_stats
 from .context import build_context_profiles
 from .context_persistence import save_context_profiles
 from .listens_by_day import build_listens_by_day, save_listens_by_day
@@ -86,6 +87,7 @@ def refresh_taste(
         context = build_context_profiles(loaded.listens, config=base)
         changed = save_context_profiles(db, context, base, now=now) or changed
         changed = save_listens_by_day(db, build_listens_by_day(loaded.listens, day_start), now=now) or changed
+        changed = save_artist_stats(db, build_artist_stats(loaded.listens, now), now) or changed
         ctx.checkpoint({"changed": changed, "genre_tracks": len(genres_by_recording or ()), "listens": loaded.total, "unusable": loaded.unusable,
                         "unmatched": loaded.unmatched}, items=1)
         return True
