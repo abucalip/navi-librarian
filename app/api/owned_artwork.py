@@ -24,6 +24,7 @@ _ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 DEFAULT_SIZE = 300
 MIN_SIZE = 64
 MAX_SIZE = 1000
+_NAMED_SIZES = {"thumb": 128, "display": 400}
 _PROXY_MAX_AGE = 3600
 _EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/webp": "webp"}
 _CONTENT_TYPES = {extension: mime for mime, extension in _EXTENSIONS.items()}
@@ -32,12 +33,14 @@ _CONTENT_TYPES = {extension: mime for mime, extension in _EXTENSIONS.items()}
 def _parse_size(raw: str | None) -> int:
     if raw is None:
         return DEFAULT_SIZE
+    if raw in _NAMED_SIZES:
+        return _NAMED_SIZES[raw]
     try:
         value = int(raw)
     except ValueError:
         value = 0
     if not MIN_SIZE <= value <= MAX_SIZE:
-        raise HTTPException(status_code=400, detail="size must be between 64 and 1000.")
+        raise HTTPException(status_code=400, detail="size must be thumb, display or a number between 64 and 1000.")
     return value
 
 
