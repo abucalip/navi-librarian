@@ -154,6 +154,9 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             return httpx.Response(404, request=request)
         if host == "www.radiofrance.fr":
             return httpx.Response(200, request=request)
+        if host == "www.marefa.org":
+            field = "search" if request.url.params.get("list") else "pages"
+            return httpx.Response(200, json={"query": {field: []}}, request=request)
         if host == "www.amar-foundation.org":
             return httpx.Response(200, json=[], request=request)
         if request.method == "HEAD":
@@ -242,7 +245,7 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 
 def test_context_link_resolver_and_eligibility():
-    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar"}
+    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar", "marefa_catalog"}
     assert len(CONTEXT_LINK_PROVIDERS) == 27
     assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
         "archive", "encyclopedia", "database", "editorial",

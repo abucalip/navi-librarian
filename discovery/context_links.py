@@ -24,6 +24,13 @@ class ContextLinkSpec:
 
 
 CONTEXT_LINK_SPECS: dict[str, ContextLinkSpec] = {
+    "marefa_catalog": ContextLinkSpec(
+        id="marefa_catalog",
+        title="Marefa work catalog",
+        category="database",
+        region="arab",
+        description="Arabic catalog of works credited to the artist.",
+    ),
     # Archives & Broadcasts
     "amar": ContextLinkSpec(
         id="amar",

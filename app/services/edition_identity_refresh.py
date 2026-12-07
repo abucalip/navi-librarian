@@ -17,7 +17,9 @@ from discovery.edition_identity import (
     LONG_RECORDING_SECONDS, Edition, Track, align, barcode_key, catalog_label, duration_matches, edition_score, isrc_key,
     recording_evidence, select_edition, select_recordings,
 )
+from discovery.search.multilingual_norm import lookup_keys
 from discovery.search.normalize import normalize_mbid
+from integrations.arabic_mediawiki import ArabicWikisourceClient
 from integrations.musicbrainz.edition_identity import (
     IdentityProvider, edition_fields, recording_works, release_edition,
 )
@@ -204,7 +206,27 @@ def refresh_once(librarian, path, stop, *, now=time.time):
         if (not stop.is_set() and generation == navidrome_generation(librarian._discovery_settings_read)
                 and (set(scanned) - albums.keys() or not pending)):
             store.prune(db, generation, albums)
+        if not stop.is_set():
+            _refresh_poem(db, generation, current, stop, librarian._discovery_settings_read)
     return None
+
+
+def _refresh_poem(db, generation, now, stop, settings_read):
+    with closing(store.pending_poems(db, generation, now)) as pending:
+        row = pending.fetchone()
+    if row is None:
+        return
+    work = json.loads(row["payload"])
+    authors = [
+        name for credit in work.get("credits", ())
+        if credit["role"] in ("lyricist", "poet") and (name := credit.get("name"))
+        and lookup_keys(name).script == "Arab"
+    ]
+    with httpx.Client() as client:
+        poem = ArabicWikisourceClient(client).poem(work["title"], authors)
+    if not stop.is_set() and navidrome_generation(settings_read) == generation:
+        store.save_poem(db, (generation, row["work_mbid"]), row["payload"],
+                        now + (_RETRY if poem is None else _REFRESH), poem)
 
 
 def _scan_order(previous):

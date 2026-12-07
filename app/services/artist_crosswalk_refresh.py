@@ -19,8 +19,11 @@ from discovery.search.artist_identity import (
     ArtistIdentities, artist_evidence, candidate_mbid, compound_credit, edition_mbids, lookup_basis, only, part_data, root_ids, wikidata_qid,
 )
 from integrations.amar import AmarFoundationClient
+from integrations.arabic_mediawiki import MarefaClient
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
-from integrations.artist_crosswalk import LANGUAGES, ArtistCrosswalk, amar_lookup, wikidata_artist
+from integrations.artist_crosswalk import (
+    LANGUAGES, ArtistCrosswalk, amar_lookup, marefa_lookup, wikidata_artist,
+)
 from integrations.context_links import CONTEXT_LINK_PROVIDERS, ContextLinkResolver, candidate_slugs
 from intelligence.store import open_writer
 from intelligence.store.artist_crosswalk import (
@@ -101,7 +104,7 @@ def _scope(artists, by_artist, parts):
                            for linked in current[release].data.get("discogs_releases", ())}
         keep[ident] = releases | linked_editions | {
             "scan", "tag", "credit_check", "musicbrainz", "reverse_musicbrainz", "qid", "wikidata", "viaf", "discogs",
-            "portrait", "amar",
+            "portrait", "amar", "marefa",
             *(f"bio:{lang}" for lang in LANGUAGES),
             *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
             *(f"context_link:{provider}" for provider in CONTEXT_LINK_PROVIDERS),
@@ -165,7 +168,8 @@ def _match_qids(run, client, candidates):
     return qids
 
 
-def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None, amar_client=None):
+def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None, amar_client=None,
+            marefa_client=None):
     ident = artist["id"]
     parts = run.parts[ident]
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
@@ -193,7 +197,14 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
         for lang in APPLE_BIO_LANGUAGES:
             run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
+    _refresh_marefa(run, artist, evidence, marefa_client)
     _refresh_context(run, artist, evidence, amar_client, context_resolver)
+
+
+def _refresh_marefa(run, artist, evidence, client):
+    if client is not None and not compound_credit(artist["name"]):
+        names, basis = marefa_lookup(artist, evidence["spellings"])
+        run.fetch(artist["id"], "marefa", basis, lambda: client.artist(names))
 
 
 def _refresh_context(run, artist, evidence, amar_client, context_resolver):
@@ -278,6 +289,7 @@ def _refresh_batch(librarian, run, args):
         client = ArtistCrosswalk(bounded, token)
         apple_client = AppleStorefrontClient(bounded)
         amar_client = AmarFoundationClient(bounded)
+        marefa_client = MarefaClient(bounded)
         context_resolver = ContextLinkResolver(bounded)
         try:
             candidates = [_prepare(run, client, librarian, *item) for item in args]
@@ -289,6 +301,7 @@ def _refresh_batch(librarian, run, args):
                     apple_client=apple_client,
                     context_resolver=context_resolver,
                     amar_client=amar_client,
+                    marefa_client=marefa_client,
                 )
                 run.attended(ident)
         except _BatchEnded:

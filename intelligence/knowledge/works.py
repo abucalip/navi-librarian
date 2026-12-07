@@ -11,6 +11,7 @@ attributes, never guessed). It also lists the people credited on the work itself
 lyricist, ...) and related works (arrangements, "based on", medleys, parts) as MusicBrainz states
 them. The summary is a count, "one composition, N recordings, K in your library", never a ranking.
 Absence is reported as ``coverage`` and ``not_loaded``, never as a fact about the work.
+A cached and attributed Arabic Wikisource poem may accompany an owned work.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from ..editions.grouping import REL_APPEARS_ON
 from ..editions.release_groups import REL_MEMBER_OF
 from ..graph import Limits
 from ..store import repositories as repo
+from ..store.edition_identity import work_poem
 from .pages import PERSON_TYPES, _album_for, _brief, _coverage, _ordered, _owned, _relations
 
 MAX_VERSIONS = 100
@@ -28,7 +30,7 @@ NOT_LOADED = ("recording_artist_credit", "work_languages", "iswc")
 PERFORMANCE = "performance"
 
 
-def work_page(reader, entity: dict[str, Any], *, limit: int = 200) -> dict[str, Any]:
+def work_page(reader, entity: dict[str, Any], *, limit: int = 200, generation: int | None = None) -> dict[str, Any]:
     """The page for a ``work`` entity; ``reader`` is a KnowledgeReader."""
     if entity["type"] != "work":
         raise ValueError("a work page needs a work entity")
@@ -49,8 +51,10 @@ def work_page(reader, entity: dict[str, Any], *, limit: int = 200) -> dict[str, 
     truncated_versions = len(versions) > MAX_VERSIONS
     versions = versions[:MAX_VERSIONS]
     status = reader.slice_status()
+    poem = work_poem(db, generation, entity["mbid"]) if generation is not None and entity.get("mbid") else {}
     return {
         "work": entity,
+        **({"poem": poem} if poem else {}),
         "aliases": [{"alias": a, "kind": k} for a, k in repo.aliases(db, entity["id"])],
         "summary": {
             "recordings": len(versions),

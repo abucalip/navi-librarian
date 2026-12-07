@@ -480,6 +480,18 @@ _V13 = (
     "CREATE INDEX recording_work_by_work ON recording_work(generation, work_mbid)",
 )
 
+_V14 = (
+    """CREATE TABLE work_poem (
+        generation INTEGER NOT NULL,
+        work_mbid TEXT NOT NULL,
+        basis TEXT NOT NULL,
+        retry_at REAL NOT NULL,
+        payload TEXT NOT NULL,
+        PRIMARY KEY (generation, work_mbid),
+        FOREIGN KEY (generation, work_mbid) REFERENCES music_work(generation, work_mbid) ON DELETE CASCADE
+    ) WITHOUT ROWID""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -494,6 +506,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(11, "Owned artist aliases", _V11),
     Migration(12, "Scoped artist crosswalk", _V12),
     Migration(13, "Owned edition, recording and work identities", _V13),
+    Migration(14, "Cached Wikisource poems for owned works", _V14),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 
