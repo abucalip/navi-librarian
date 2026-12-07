@@ -73,6 +73,7 @@
         "all_time": {
           "attributed": {
             "area": 0,
+            "artist": 20,
             "collaborator": 0,
             "era": 0,
             "genre": 20,
@@ -80,6 +81,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": false,
             "collaborator": true,
             "era": true,
             "genre": false,
@@ -87,6 +89,18 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [
+              {
+                "count": 14,
+                "share": 0.7,
+                "value": "David Bowie"
+              },
+              {
+                "count": 6,
+                "share": 0.3,
+                "value": "Miles Davis"
+              }
+            ],
             "collaborator": [],
             "era": [],
             "genre": [
@@ -109,6 +123,7 @@
         "mid": {
           "attributed": {
             "area": 0,
+            "artist": 6,
             "collaborator": 0,
             "era": 0,
             "genre": 6,
@@ -116,6 +131,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": false,
             "collaborator": true,
             "era": true,
             "genre": false,
@@ -123,6 +139,13 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [
+              {
+                "count": 6,
+                "share": 1.0,
+                "value": "Miles Davis"
+              }
+            ],
             "collaborator": [],
             "era": [],
             "genre": [
@@ -140,6 +163,7 @@
         "recent": {
           "attributed": {
             "area": 0,
+            "artist": 6,
             "collaborator": 0,
             "era": 0,
             "genre": 6,
@@ -147,6 +171,7 @@
           },
           "dimension_low_sample": {
             "area": true,
+            "artist": false,
             "collaborator": true,
             "era": true,
             "genre": false,
@@ -154,6 +179,13 @@
           },
           "dimensions": {
             "area": [],
+            "artist": [
+              {
+                "count": 6,
+                "share": 1.0,
+                "value": "Miles Davis"
+              }
+            ],
             "collaborator": [],
             "era": [],
             "genre": [

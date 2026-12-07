@@ -1,7 +1,7 @@
 """Time-windowed taste profiles (Phase 6 item 1).
 
 Pure and deterministic: the caller passes plain listens whose attributes (genre, era, area,
-label, collaborator) were already resolved; nothing here fetches, writes or reads the store, and
+label, collaborator, artist) were already resolved; nothing here fetches, writes or reads the store, and
 nothing feeds a recommendation weight (a separate owner decision, per the Phase 6 exit).
 
 Three windows end at ``config.now``: recent, mid and all-time. For each window and dimension the
@@ -25,6 +25,7 @@ from typing import Iterable, Mapping
 
 DAY = 86400.0
 DIMENSIONS = ("genre", "era", "area", "label", "collaborator")
+WINDOW_DIMENSIONS = (*DIMENSIONS, "artist")
 WINDOWS = ("recent", "mid", "all_time")
 
 
@@ -79,13 +80,15 @@ class TasteProfiles:
     config: ProfileConfig
 
 
-def profile_window(name: str, listens: Iterable[Listen], c: ProfileConfig) -> WindowProfile:
+def profile_window(
+    name: str, listens: Iterable[Listen], c: ProfileConfig, *, dimensions: tuple[str, ...] = DIMENSIONS,
+) -> WindowProfile:
     """One window's profile over the given listens, as used for every window (no windowing applied here)."""
     listens = list(listens)
     dims: dict[str, tuple[ProfileEntry, ...]] = {}
     attributed: dict[str, int] = {}
     dim_low: dict[str, bool] = {}
-    for dim in DIMENSIONS:
+    for dim in dimensions:
         mass: dict[str, float] = defaultdict(float)
         counts: dict[str, int] = defaultdict(int)
         n = 0
@@ -126,7 +129,7 @@ def build_profiles(listens: Iterable[Listen], config: ProfileConfig) -> TastePro
         "mid": [l for l in everything if l.ts > cut["mid"]],
         "all_time": everything,
     }
-    windows = {name: profile_window(name, groups[name], config) for name in WINDOWS}
+    windows = {name: profile_window(name, groups[name], config, dimensions=WINDOW_DIMENSIONS) for name in WINDOWS}
     baseline = windows["all_time"]
     shifts: list[Shift] = []
     if not baseline.low_sample:
