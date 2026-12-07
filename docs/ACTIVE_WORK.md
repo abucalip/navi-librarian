@@ -45,6 +45,11 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 
 - Bounded six-hour cached personal reader and aggregate comparison CLI; sanitized comparison captured. Live overlap comparison remains open; LB-23 Discover API implemented, pending review ([plan](plans/LB.md#fresh-releases-1)).
 
+## 2w. Cupertino Artists tab — manual checks open
+
+- The artist taste dimension, recent and rediscover API, play-count sort, and macOS tab are merged. [Plan and mockup](plans/artiststab.md).
+- Check portrait loading and scroll responsiveness on a library with 1,000+ artists, and verify the album-count fallback without ListenBrainz configured.
+
 ## 3. Recommendation engine — gated
 
 - `CF_MAX_PAGES` stays 4; `recommendation_selection_policy = family_coverage` is backend-only opt-in (PR #573, default `quota`, genre-tag lookups 120/135). Plan: [`engine2.md`](plans/engine2.md).
