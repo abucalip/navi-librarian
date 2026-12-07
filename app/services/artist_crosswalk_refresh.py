@@ -18,8 +18,9 @@ from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import (
     ArtistIdentities, artist_evidence, candidate_mbid, compound_credit, edition_mbids, lookup_basis, only, part_data, root_ids, wikidata_qid,
 )
+from integrations.amar import AmarFoundationClient
 from integrations.apple_storefront import APPLE_BIO_LANGUAGES, AppleStorefrontClient
-from integrations.artist_crosswalk import LANGUAGES, ArtistCrosswalk, wikidata_artist
+from integrations.artist_crosswalk import LANGUAGES, ArtistCrosswalk, amar_lookup, wikidata_artist
 from integrations.context_links import CONTEXT_LINK_PROVIDERS, ContextLinkResolver, candidate_slugs
 from intelligence.store import open_writer
 from intelligence.store.artist_crosswalk import (
@@ -80,12 +81,17 @@ class _Run:
         self.save(ident, "scan", "artist", {})
 
 
-def _scope(artists, albums, parts):
+def _albums_by_artist(artists, albums):
     active = {artist["id"] for artist in artists}
     by_artist = defaultdict(list)
     for album in albums:
         if album.get("artist_id") in active:
             by_artist[album["artist_id"]].append(album)
+    return by_artist
+
+
+def _scope(artists, by_artist, parts):
+    active = {artist["id"] for artist in artists}
     editions = {ident: edition_mbids(by_artist[ident]) for ident in active}
     keep = {}
     for ident in active:
@@ -95,7 +101,7 @@ def _scope(artists, albums, parts):
                            for linked in current[release].data.get("discogs_releases", ())}
         keep[ident] = releases | linked_editions | {
             "scan", "tag", "credit_check", "musicbrainz", "reverse_musicbrainz", "qid", "wikidata", "viaf", "discogs",
-            "portrait",
+            "portrait", "amar",
             *(f"bio:{lang}" for lang in LANGUAGES),
             *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
             *(f"context_link:{provider}" for provider in CONTEXT_LINK_PROVIDERS),
@@ -159,7 +165,7 @@ def _match_qids(run, client, candidates):
     return qids
 
 
-def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None):
+def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=None, context_resolver=None, amar_client=None):
     ident = artist["id"]
     parts = run.parts[ident]
     evidence = artist_evidence(artist, identity, anchor, editions, parts)
@@ -186,27 +192,34 @@ def _enrich(run, client, artist, identity, anchor, editions, qid, apple_client=N
     if apple_client is not None and apple_id:
         for lang in APPLE_BIO_LANGUAGES:
             run.fetch(ident, f"apple_bio:{lang}", apple_id, lambda lang=lang: apple_client.biography(apple_id, lang))
-    if context_resolver is not None:
-        slugs = candidate_slugs(artist["name"], evidence["spellings"])
-        if slugs:
-            slug_basis = "|".join(slugs)
-            artist_type = evidence.get("type")
-            providers = eligible_context_providers(
-                artist_name=artist["name"],
-                genre=artist.get("genre"),
-                spellings=evidence["spellings"],
-                biographies=evidence["biographies"],
-                artist_type=artist_type,
+    evidence = artist_evidence(artist, identity, anchor, editions, parts)
+    _refresh_context(run, artist, evidence, amar_client, context_resolver)
+
+
+def _refresh_context(run, artist, evidence, amar_client, context_resolver):
+    providers = eligible_context_providers(
+        artist_name=artist["name"],
+        genre=artist.get("genre"),
+        spellings=evidence["spellings"],
+        biographies=evidence["biographies"],
+        artist_type=evidence["type"],
+    )
+    ident = artist["id"]
+    if amar_client is not None and "amar" in providers and not compound_credit(artist["name"]):
+        names, basis = amar_lookup(artist, evidence["spellings"])
+        run.fetch(ident, "amar", basis, lambda: amar_client.artist(names))
+    if context_resolver is None:
+        return
+    slugs = candidate_slugs(artist["name"], evidence["spellings"])
+    if not slugs:
+        return
+    slug_basis = "|".join(slugs)
+    for provider in providers:
+        if provider in CONTEXT_LINK_PROVIDERS:
+            run.fetch(
+                ident, f"context_link:{provider}", slug_basis,
+                lambda provider=provider: context_resolver.resolve(provider, slugs, artist_type=evidence["type"]),
             )
-            for provider in providers:
-                run.fetch(
-                    ident,
-                    f"context_link:{provider}",
-                    slug_basis,
-                    lambda provider=provider, slugs=slugs, artist_type=artist_type: (
-                        context_resolver.resolve(provider, slugs, artist_type=artist_type)
-                    ),
-                )
 
 
 def _refresh_portrait(run, client, ident, portrait):
@@ -231,17 +244,20 @@ def refresh_once(librarian, path, stop, *, now=time.time):
                       and not is_various_artists(artist["name"])]
             run = _Run(db, generation, stop, now())
             anchors = read_anchors(db, generation)
-            editions, _ = _scope(active, albums, run.parts)
+            by_artist = _albums_by_artist(active, albums)
+            editions, _ = _scope(active, by_artist, run.parts)
             identities = load_identities(
                 lambda prefix: discovery_store.read_prefix(librarian.DISCOVERY_DB, prefix), generation,
             )
             selected = sorted(active, key=lambda artist: (
                 run.parts[artist["id"]].get("scan", CachePart("", {}, 0, 0)).refreshed_at, artist["id"],
             ))[:_BATCH]
-            args = [(a, identities.get(f"artist:{a['id']}", {}), anchors.get(a["id"]), editions[a["id"]])
+            args = [({**a, "genre": " ".join(filter(None, (
+                a.get("genre"), a.get("region"), *(album.get("genre") for album in by_artist[a["id"]]),
+            )))}, identities.get(f"artist:{a['id']}", {}), anchors.get(a["id"]), editions[a["id"]])
                     for a in selected]
             _refresh_batch(librarian, run, args)
-            _, keep = _scope(active, albums, run.parts)
+            _, keep = _scope(active, by_artist, run.parts)
             if not stop.is_set() and generation == navidrome_generation(librarian._discovery_settings_read):
                 evidence = {a["id"]: artist_evidence(
                     a, identities.get(f"artist:{a['id']}", {}), anchors.get(a["id"]), editions[a["id"]],
@@ -261,6 +277,7 @@ def _refresh_batch(librarian, run, args):
         bounded = _BoundedClient(run, http)
         client = ArtistCrosswalk(bounded, token)
         apple_client = AppleStorefrontClient(bounded)
+        amar_client = AmarFoundationClient(bounded)
         context_resolver = ContextLinkResolver(bounded)
         try:
             candidates = [_prepare(run, client, librarian, *item) for item in args]
@@ -271,6 +288,7 @@ def _refresh_batch(librarian, run, args):
                     run, client, *item, qids[ident],
                     apple_client=apple_client,
                     context_resolver=context_resolver,
+                    amar_client=amar_client,
                 )
                 run.attended(ident)
         except _BatchEnded:

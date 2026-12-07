@@ -154,6 +154,8 @@ def test_crosswalk_refresh_caches_apple_bios_and_survives_outage(tmp_path, monke
             return httpx.Response(404, request=request)
         if host == "www.radiofrance.fr":
             return httpx.Response(200, request=request)
+        if host == "www.amar-foundation.org":
+            return httpx.Response(200, json=[], request=request)
         if request.method == "HEAD":
             return httpx.Response(404, request=request)
         raise AssertionError(f"Unexpected request: {request.url}")
@@ -240,8 +242,8 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 
 def test_context_link_resolver_and_eligibility():
-    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS)
-    assert len(CONTEXT_LINK_PROVIDERS) == 28
+    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar"}
+    assert len(CONTEXT_LINK_PROVIDERS) == 27
     assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
         "archive", "encyclopedia", "database", "editorial",
     }
@@ -296,8 +298,6 @@ def test_context_link_resolver_and_eligibility():
             return SimpleNamespace(status_code=status, url=final_url)
 
     client = _FakeHeadClient({
-        "https://www.amar-foundation.org/ar/umm-kulthum/": 200,
-        "https://www.amar-foundation.org/ar/archive/": (200, "https://www.amar-foundation.org/contact/archive-request/"),
         "https://www.radiofrance.fr/personnes/mulatu-astatke": 200,
         "https://www.musicinafrica.net/directory/mulatu-astatke": 503,
         "https://www.musicinafrica.net/directory/bach": (200, "https://musicinafrica.net/fr/directory/bachirou-diagne/"),
@@ -314,7 +314,8 @@ def test_context_link_resolver_and_eligibility():
         "https://thequietus.com/tag/rare-artist/": 200,
     })
     resolver = ContextLinkResolver(client)
-    assert resolver.resolve("amar", slugs) == {"url": "https://www.amar-foundation.org/ar/umm-kulthum/"}
+    assert resolver.resolve("amar", slugs) == {}
+    assert not client.calls
     # Fuzzy/prefix CMS redirects are rejected when the final path segment does not match the slug.
     assert resolver.resolve("amar", ("archive",)) == {}
     assert resolver.resolve("music_in_africa", ("bach",)) == {}
@@ -402,9 +403,8 @@ def test_offline_artist_page_serves_apple_bio_and_context_links(tmp_path, monkey
     assert sections["bio"]["bio"] == {"text": "سيرة موثقة من متجر أبل.", "source": "apple_music"}
     artist = sections["artist"]["artist"]
     assert any(row["text"] == "دحمان الحراشي" and row["source"] == "apple_music" for row in artist["credited_spellings"])
-    assert [link["id"] for link in artist["context_links"]] == ["amar", "radio_france"]
-    assert artist["context_links"][0]["url"] == "https://www.amar-foundation.org/ar/dahmane-el-harrachi/"
-    assert artist["context_links"][1]["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
+    assert [link["id"] for link in artist["context_links"]] == ["radio_france"]
+    assert artist["context_links"][0]["url"] == "https://www.radiofrance.fr/personnes/dahmane-el-harrachi"
 
 
 def test_gold_set_measurable_enrichment_gain(tmp_path, monkeypatch):

@@ -21,7 +21,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 GATE_FILE = "provider_gate.sqlite3"
-INTERVALS = {"musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "apple_music": 1.0}
+INTERVALS = {"musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "apple_music": 1.0, "amar": 0.5}
 MAX_FUTURE_SLOT = 60.0  # a next_at further ahead than this is a clock step, not a queue
 MAX_PENALTY = 3600.0  # also the furthest a block can legitimately sit ahead of now
 FALLBACK_FACTOR = 2.0
@@ -278,3 +278,7 @@ def musicbrainz_lane(max_wait: float = WORKER_MAX_WAIT) -> Lane:
 
 def apple_music_lane(max_wait: float = WORKER_MAX_WAIT) -> Lane:
     return Lane(shared_gate(), "apple_music", max_wait)
+
+
+def amar_lane(max_wait: float = WORKER_MAX_WAIT) -> Lane:
+    return Lane(shared_gate(), "amar", max_wait)

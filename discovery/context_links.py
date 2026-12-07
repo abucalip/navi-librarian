@@ -253,7 +253,8 @@ _ETHIOPIC_OR_TIFINAGH = re.compile(r"[\u1200-\u137F\u2D30-\u2D7F]")
 _ARAB_GENRE_HINTS = (
     "arab", "rai", "chaabi", "shaabi", "tarab", "maqam", "oud", "gnawa",
     "malouf", "andalus", "maghreb", "egypt", "leban", "alger", "morocc",
-    "tunis", "levant", "khaleeji", "dabke", "middle east",
+    "tunis", "levant", "khaleeji", "dabke", "middle east", "iraq", "syria",
+    "palestin", "jordan", "saudi", "yemen", "libya", "sudan", "bahrain", "kuwait", "qatar",
 )
 _AFRICAN_GENRE_HINTS = (
     "africa", "ethio", "afrobeat", "tuareg", "desert blues", "sahrawi",
@@ -342,6 +343,7 @@ def eligible_context_providers(
 def artist_context_links(
     *,
     resolved_links: Mapping[str, str] = (),
+    amar_posts: Iterable[Mapping[str, str]] = (),
 ) -> list[dict[str, str]]:
     """Return verified artist-specific context links in deterministic provider order."""
     if not isinstance(resolved_links, Mapping):
@@ -358,5 +360,10 @@ def artist_context_links(
             "region": spec.region,
             "url": url,
             "description": spec.description,
+        })
+    for number, post in enumerate(amar_posts, start=1):
+        result.append({
+            "id": f"amar_post_{number}", "title": post["title"], "category": "archive",
+            "region": "arab", "url": post["url"], "description": "AMAR Foundation",
         })
     return result

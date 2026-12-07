@@ -1,11 +1,13 @@
 """Fetch identifiers and attributed metadata for an already anchored artist."""
 
+import json
 from urllib.parse import quote, urlsplit
 import re
 
 import httpx
 
 from discovery.search.limiter import SourceLimiter
+from discovery.search.multilingual_norm import lookup_keys
 from integrations.provider_gate import musicbrainz_lane
 
 MBID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
@@ -46,6 +48,28 @@ def _claims(entity, prop):
 
 def _spelling(text, source, lang="", release=""):
     return {"text": text, "source": source, "lang": lang or "", "credited_release_id": release}
+
+
+def amar_lookup(artist, spellings):
+    """Return the lookup terms and stable cache basis, excluding AMAR's own evidence."""
+    names = list(dict.fromkeys([
+        artist["name"], *(row["text"] for row in spellings if row["source"] != "amar"),
+    ]))
+    names = sorted(names, key=lambda name: lookup_keys(name).script != "Arab")[:3]
+    return names, json.dumps(names, ensure_ascii=False)
+
+
+def amar_evidence(card):
+    """Project an AMAR card into existing spelling, biography and era shapes."""
+    spellings = [_spelling(card[field], "amar", lang) for field, lang in
+                 (("name_ar", "ar"), ("name_latin", "")) if card.get(field)]
+    biography = {"bio": card["bio_ar"], "source": "amar", "url": card["url"]} if card.get("bio_ar") else {}
+    era = {}
+    for field, key in (("birth", "begin"), ("death", "end")):
+        date = card.get(field, {})
+        if date.get("year") and not date.get("circa"):
+            era[key] = str(date["year"])
+    return spellings, biography, era
 
 
 def _linked_ids(relations):
