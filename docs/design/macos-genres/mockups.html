@@ -1,0 +1,98 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Discair macOS – Genre mockups</title>
+<style>
+:root{--fg:#1d1d1f;--mut:#86868b;--line:#e8e8ed;--acc:#c2410c}
+*{box-sizing:border-box}body{margin:0;background:#d9d9de;font:13px -apple-system,BlinkMacSystemFont,"SF Pro Text",sans-serif;color:var(--fg);padding:30px}
+h2.cap{font:600 12px -apple-system;color:#555;text-transform:uppercase;letter-spacing:.08em;margin:40px 0 10px}
+.win{background:#fff;border-radius:12px;box-shadow:0 20px 60px rgba(0,0,0,.25);width:1100px;overflow:hidden}
+.bar{height:38px;background:#f5f5f7;border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 14px;gap:7px}
+.bar i{width:12px;height:12px;border-radius:50%;display:inline-block}.r{background:#ff5f57}.y{background:#febc2e}.g{background:#28c840}
+.body{padding:22px 28px 30px}
+.head{display:flex;align-items:center;gap:18px}.head h1{font:700 34px -apple-system;margin:0}
+.seg{display:flex;background:#eeeef0;border-radius:8px;padding:2px}.seg span{padding:5px 16px;border-radius:6px;color:#555;font-weight:500}.seg .on{background:#fff;color:#000;font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.15)}
+.search{margin-left:auto;background:#eeeef0;border-radius:18px;padding:8px 16px;width:300px;color:var(--mut)}
+.sec{display:flex;align-items:baseline;justify-content:space-between;margin:26px 0 12px}.sec h3{font:700 20px -apple-system;margin:0}.sec a{color:var(--acc);font-weight:500}
+.art{border-radius:6px;background-size:cover;position:relative}
+/* hero tiles */
+.hero{display:grid;grid-template-columns:2fr 1fr 1fr;grid-template-rows:170px 170px;gap:12px}
+.tile{border-radius:12px;overflow:hidden;position:relative;color:#fff;cursor:pointer}
+.tile.big{grid-row:span 2}
+.mosaic{position:absolute;inset:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr}
+.tile.big .mosaic{grid-template-columns:1fr 1fr 1fr;grid-template-rows:1fr 1fr 1fr}
+.mosaic div{filter:saturate(1.1)}
+.tile:after{content:"";position:absolute;inset:0;background:linear-gradient(transparent 35%,rgba(0,0,0,.78))}
+.tile .lbl{position:absolute;left:16px;bottom:14px;right:16px;z-index:2}
+.tile .rank{font:600 11px -apple-system;opacity:.85;letter-spacing:.06em;text-transform:uppercase}
+.tile .nm{font:700 22px -apple-system;margin:2px 0}.tile.big .nm{font-size:34px}
+.tile .st{opacity:.85;font-size:12px}
+.play{position:absolute;right:14px;bottom:14px;z-index:3;width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.92);color:#000;display:flex;align-items:center;justify-content:center;font-size:13px}
+/* list */
+.az{display:flex;gap:6px;color:var(--mut);font-weight:600;font-size:11px;margin-bottom:6px}.az b{color:var(--acc)}
+.row{display:flex;align-items:center;gap:12px;padding:7px 4px;border-bottom:1px solid #f2f2f4}
+.row:hover{background:#f5f5f7}.row .thumbs{display:flex}.row .thumbs div{width:30px;height:30px;border-radius:4px;margin-right:-10px;border:2px solid #fff}
+.row .n{margin-left:14px;font-weight:500;flex:1}.row .m{color:var(--mut)}.row .chev{color:#c7c7cc;margin-left:10px}
+.bars{width:90px;height:4px;background:#f0f0f2;border-radius:2px;overflow:hidden}.bars span{display:block;height:100%;background:var(--acc);opacity:.6}
+/* genre page */
+.ghero{position:relative;height:260px;overflow:hidden;color:#fff}
+.ghero .mosaic{grid-template-columns:repeat(6,1fr);grid-template-rows:1fr 1fr;filter:blur(0)}
+.ghero:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(20,10,5,.88) 0%,rgba(20,10,5,.55) 55%,rgba(20,10,5,.15))}
+.ghero .in{position:absolute;z-index:2;left:28px;bottom:24px;right:28px}
+.crumb{opacity:.75;font-size:12px}.ghero h1{font:800 52px -apple-system;margin:4px 0}
+.ghero p{max-width:560px;opacity:.85;line-height:1.45;margin:6px 0 14px}
+.btn{display:inline-block;padding:7px 18px;border-radius:16px;font-weight:600;margin-right:8px}.btn.p{background:#fff;color:#000}.btn.s{background:rgba(255,255,255,.18)}
+.chips{display:flex;gap:8px;margin-top:4px}.chips span{border:1px solid var(--line);border-radius:14px;padding:4px 12px;color:#444}
+.artists{display:grid;grid-template-columns:repeat(7,1fr);gap:16px}
+.ar{text-align:center}.ar .art{border-radius:50%;aspect-ratio:1}.ar .n{font-weight:600;margin-top:8px}.ar .m{color:var(--mut);font-size:11px}
+.ar.miss .art{filter:grayscale(1);opacity:.45}.ar.miss .n{color:var(--mut)}
+.albums{display:grid;grid-template-columns:repeat(6,1fr);gap:18px}
+.al .art{aspect-ratio:1;box-shadow:0 2px 6px rgba(0,0,0,.12)}.al .n{font-weight:600;margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.al .m{color:var(--mut);font-size:12px}
+.al.miss .art{opacity:.4;filter:grayscale(.8)}.al.miss .art:after{content:"Not in library";position:absolute;left:6px;bottom:6px;background:rgba(0,0,0,.65);color:#fff;font-size:10px;padding:2px 6px;border-radius:4px}
+.toggle{display:flex;background:#eeeef0;border-radius:7px;padding:2px;font-size:12px}.toggle span{padding:3px 10px;border-radius:5px}.toggle .on{background:#fff;font-weight:600}
+.note{background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;padding:10px 14px;width:1100px;margin-top:12px;color:#7c2d12;line-height:1.5}
+</style></head><body>
+<script>
+const P=[["#f97316","#7c2d12"],["#0ea5e9","#1e3a8a"],["#a855f7","#3b0764"],["#22c55e","#14532d"],["#eab308","#713f12"],["#ef4444","#450a0a"],["#14b8a6","#134e4a"],["#ec4899","#500724"],["#64748b","#0f172a"],["#f59e0b","#431407"],["#6366f1","#1e1b4b"],["#84cc16","#1a2e05"]];
+let k=0;const a=(i)=>{const p=P[(i??k++)%P.length];const ang=(k*47)%360;return `background:linear-gradient(${ang}deg,${p[0]},${p[1]})`};
+const img=(u)=>u?`background:url('${u}') center/cover`:a();
+const AL=(g,i)=>`art/${g}${i}.jpg`;
+const mos=(n,g,off=0)=>`<div class="mosaic">${Array.from({length:n},(_,i)=>`<div style="${g?img(AL(g,(i+off)%(g=='jazz'?12:4))):a()}"></div>`).join("")}</div>`;
+</script>
+
+<h2 class="cap">Mockup A — Library › Genres tab</h2>
+<div class="win"><div class="bar"><i class="r"></i><i class="y"></i><i class="g"></i></div><div class="body">
+ <div class="head"><h1>Library</h1><div class="seg"><span>Overview</span><span>Artists</span><span>Albums</span><span>Songs</span><span class="on">Genres</span></div><div class="search">🔍 Filter genres</div></div>
+ <div class="sec"><h3>Your top genres</h3><div class="toggle"><span>4 weeks</span><span class="on">6 months</span><span>All time</span></div></div>
+ <div class="hero" id="hero"></div>
+ <div class="sec"><h3>All genres <span style="color:var(--mut);font-weight:400;font-size:14px">· 412</span></h3><div class="toggle"><span class="on">A–Z</span><span>Most albums</span><span>Most played</span></div></div>
+ <div class="az" id="az"></div>
+ <div id="list"></div>
+</div></div>
+<div class="note"><b>Notes.</b> Top tiles: 3×3 / 2×2 album-art mosaic from the genre's most-played owned albums, dark gradient, rank + name + stats, hover reveals ▶ (play genre mix). Below the hero, a strip of 6 smaller tiles (ranks 6–11) could follow. All-genres list: 3 stacked album thumbs, name, album/song count, a subtle relative-size bar, chevron → genre page. Junk tags (“13”, “-!-FUNK”, “[Jazz]”) collapse into a “Other tags” disclosure at the bottom.</div>
+
+<h2 class="cap">Mockup B — Genre page (pushed from tile or row)</h2>
+<div class="win"><div class="bar"><i class="r"></i><i class="y"></i><i class="g"></i><span style="margin-left:14px;color:#888">‹ Genres</span></div>
+ <div class="ghero"><script>document.write(mos(12,'jazz'))</script><div class="in">
+  <div class="crumb">Library › Genres</div><h1>Jazz</h1>
+  <p>Jazz is a music genre that originated in the African-American communities of New Orleans in the late 19th and early 20th centuries… <u>Wikipedia</u></p>
+  <span class="btn p">▶ Play</span><span class="btn s">⤮ Shuffle</span><span class="btn s">＋ Radio</span>
+  <span style="float:right;opacity:.85;margin-top:8px">48 albums · 612 songs · 31 artists</span></div></div>
+ <div class="body">
+  <div class="chips"><span>Related:</span><span>Fusion</span><span>Soul Jazz</span><span>Bebop</span><span>Spiritual Jazz</span><span>Free Jazz</span></div>
+  <div class="sec"><h3>Top artists</h3><a>See all 31</a></div>
+  <div class="artists" id="artists"></div>
+  <div class="sec"><h3>Albums</h3><div style="display:flex;gap:10px"><div class="toggle"><span class="on">In library</span><span>All</span></div><div class="toggle"><span class="on">Popular</span><span>Year</span><span>A–Z</span></div></div></div>
+  <div class="albums" id="albums"></div>
+ </div></div>
+<div class="note"><b>Notes.</b> Uses the existing genre-page payload Android Index renders (artists + albums, each with an <code>owned</code> flag). Owned items open their pages; un-owned ones render dimmed with a “Not in library” tag (same as Android) and open the discovery/album preview. Hero mosaic = owned album art; description and related chips appear only if the server provides them.</div>
+
+<script>
+const topG=[["Jazz","48 albums · 612 songs","1,284 plays","jazz"],["Hip-Hop","36 albums","902 plays","hiphop"],["Soul","29 albums","611 plays","soul"],["Electronic","41 albums","540 plays","electronic"],["Afrobeat","12 albums","388 plays","afrobeat"]];
+hero.innerHTML=topG.map((t,i)=>`<div class="tile ${i?"":"big"}">${mos(i?4:9,t[3])}<div class="lbl"><div class="rank">#${i+1} · ${t[2]}</div><div class="nm">${t[0]}</div><div class="st">${t[1]}</div></div>${i?"":'<div class="play">▶</div>'}</div>`).join("");
+az.innerHTML="# A B C D E F G H I J K L M N O P Q R S T U V W X Y Z".split(" ").map((c,i)=>i==1?`<b>${c}</b>`:c).join(" ");
+const g=[["Abstract",2,6],["Acoustic",3,31],["Afrobeat",12,140],["African",3,24],["African Blues",1,13],["Alternative",18,203],["Ambient",9,77],["Americana",4,41]];
+list.innerHTML=g.map((r,j)=>`<div class="row"><div class="thumbs">${[0,1,2].map(q=>`<div style="${img(`art/rows${(j+q*3)%8}.jpg`)}"></div>`).join("")}</div><div class="n">${r[0]}</div><div class="bars"><span style="width:${Math.min(100,r[1]*6+4)}%"></span></div><div class="m" style="width:150px;text-align:right">${r[1]} albums · ${r[2]} songs</div><div class="chev">›</div></div>`).join("");
+const ars=["Miles Davis","John Coltrane","Herbie Hancock","Alice Coltrane","Kamasi Washington","Pharoah Sanders","Sun Ra"];
+artists.innerHTML=ars.map((n,i)=>`<div class="ar ${i==6?"miss":""}"><div class="art" style="${img(`art/artist${i}.jpg`)}"></div><div class="n">${n}</div><div class="m">${i==6?"Not in library":(9-i)+" albums"}</div></div>`).join("");
+const als=[["Kind of Blue","Miles Davis",1959],["A Love Supreme","John Coltrane",1965],["Head Hunters","Herbie Hancock",1973],["Journey in Satchidananda","Alice Coltrane",1971],["The Epic","Kamasi Washington",2015],["Karma","Pharoah Sanders",1969],["Bitches Brew","Miles Davis",1970],["Space Is the Place","Sun Ra",1973],["Mingus Ah Um","Charles Mingus",1959],["Maiden Voyage","Herbie Hancock",1965],["Black Saint","Charles Mingus",1963],["Promises","Floating Points & Pharoah Sanders",2021]];
+albums.innerHTML=als.map((x,i)=>`<div class="al ${i==7||i==10?"miss":""}"><div class="art" style="${img(AL('jazz',i))}"></div><div class="n">${x[0]}</div><div class="m">${x[1]} · ${x[2]}</div></div>`).join("");
+</script>
+</body></html>
