@@ -54,11 +54,36 @@ def find_album(data: OwnedData, artist_key: str, album_key: str, album_id: str |
     """The owned album for a route key; a Navidrome ID breaks ties between albums sharing one."""
     if album_id:
         # A Navidrome ID names the album exactly, even when the song's artist differs from the album's.
-        by_id = next((a for a in data.albums if a["id"] == album_id), None)
+        resolved_id = data.album_id_map.get(album_id, album_id)
+        by_id = next((a for a in data.albums if a["id"] == resolved_id), None)
         if by_id is not None:
             return by_id
     matches = [a for a in data.albums if a["key"] == f"{artist_key}/{album_key}"]
     return matches[0] if matches else None
+
+
+def _resolve_owned_artist(
+    data: OwnedData | None, album: dict[str, Any] | None, artist_key: str,
+) -> dict[str, Any] | None:
+    """Resolve the canonical owned artist for an album page, following artist-crosswalk merges."""
+    if data is None:
+        return None
+    canonical = data.artist_identities.canonical
+    if album and album.get("artist_id"):
+        target_id = canonical.get(album["artist_id"], album["artist_id"])
+        found = data.artists_by_id.get(target_id)
+        if found is not None:
+            return found
+    by_key = next((a for a in data.artists if a["key"] == artist_key), None)
+    if by_key is not None:
+        return by_key
+    for orig in data.original_artists.values():
+        if orig["key"] == artist_key:
+            target_id = canonical.get(orig["id"], orig["id"])
+            found = data.artists_by_id.get(target_id)
+            if found is not None:
+                return found
+    return None
 
 
 def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
@@ -307,7 +332,7 @@ def album_sections(
     cached_year: int | None = None,
 ) -> Iterator[dict[str, Any]]:
     """Yield each section object as it completes. ``album`` is the owned index entry, if any."""
-    owned_artist = next((a for a in (data.artists if data else ()) if a["key"] == artist_key), None)
+    owned_artist = _resolve_owned_artist(data, album, artist_key)
     library_genre = (album or {}).get("genre") or (owned_artist or {}).get("genre")
     place = library_position(data, album)
     yield _available("album", "album", {
@@ -361,6 +386,7 @@ def album_sections(
         return deadline_at - network.clock()
 
     shown_artist = album["artist"] if album else artist
+    lookup_artist = owned_artist["name"] if owned_artist else shown_artist
     shown_name = album["name"] if album else name
     rg_mbid = (album or {}).get("release_group_mbid") or release_group_mbid
 
@@ -388,7 +414,7 @@ def album_sections(
 
     def genre_job() -> dict[str, Any]:
         tags = tag_items(
-            network, shown_artist, artist_id, remaining=remaining, cancelled=cancelled,
+            network, lookup_artist, artist_id, remaining=remaining, cancelled=cancelled,
             known_mbid=(owned_artist or {}).get("mbid"),
         )
         names = tags.get("items") or []
@@ -396,7 +422,7 @@ def album_sections(
 
     def similar_job() -> dict[str, Any]:
         section = similar_items(
-            network, shown_artist, artist_id, owned,
+            network, lookup_artist, artist_id, owned,
             remaining=remaining, cancelled=cancelled,
             known_mbid=(owned_artist or {}).get("mbid"),
         )
