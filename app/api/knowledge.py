@@ -16,7 +16,7 @@ from intelligence.graph.paths import PATH_KINDS
 from intelligence.knowledge import KnowledgeReader
 from intelligence.insights import album_to_record
 from intelligence.knowledge.path_pages import gaps_page, path_page
-from intelligence.knowledge.works import work_maqam
+from integrations.diarmaqar import explicit_maqam, read_maqam_card
 from intelligence.store import open_readonly, open_writer
 from settings.service import navidrome_generation
 
@@ -77,6 +77,12 @@ def person(mbid: str | None = None, navidrome_id: str | None = None,
 @router.get("/api/knowledge/label")
 def label(mbid: str, limit: int = Query(200, ge=1, le=MAX_LIMIT), librarian=Depends(get_librarian)):
     return _read(librarian, lambda r: r.label_page(mbid=mbid, limit=limit))
+
+
+def work_maqam(page, data_dir):
+    """Look up explicitly labeled maqām titles and aliases after the store read."""
+    labels = [page["work"]["canonical_name"], *(alias["alias"] for alias in page["aliases"])]
+    return read_maqam_card(data_dir, [label for label in labels if label and explicit_maqam(label)])
 
 
 @router.get("/api/knowledge/work")

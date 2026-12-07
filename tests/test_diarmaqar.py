@@ -4,9 +4,9 @@ from pathlib import Path
 import httpx
 import pytest
 
+from app.api.knowledge import work_maqam
 from discovery.search.genre_page import genre_maqam
 from integrations.diarmaqar import PREFERRED_TUNINGS, DiArMaqArClient, read_maqam_card
-from intelligence.knowledge.works import work_maqam
 from intelligence.store.maqam_cache import MaqamCache
 
 CAIRO, RONZEVALLE = PREFERRED_TUNINGS
