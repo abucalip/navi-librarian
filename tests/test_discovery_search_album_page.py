@@ -346,6 +346,66 @@ class SimilarTests(unittest.TestCase):
         self.assertTrue(sections["similar_albums"]["available"])
         self.assertEqual(sections["similar_albums"]["items"], [])
 
+    def test_compound_credit_falls_back_to_primary_artist_for_similar_sections(self):
+        class CompoundDeezer(FakeDeezer):
+            def __init__(self):
+                super().__init__()
+                self.seen = []
+
+            def similar(self, artist_name, *, remaining, cancelled):
+                self.seen.append(artist_name)
+                if artist_name == "Orlando Julius":
+                    return [{"name": "Fela Kuti", "mbid": None, "match": None}]
+                return []
+
+        dz = CompoundDeezer()
+        mb = FakeMusicBrainz(
+            artists=[artist_candidate("musicbrainz", "Fela Kuti", "mb-fk")],
+            albums=[album_candidate("musicbrainz", "Zombie", "Fela Kuti", 1976, "rg-fk")],
+        )
+        data = build_owned_data(
+            generation=1, built_at=0,
+            artists=[
+                {"id": "ar-oj", "name": "Orlando Julius", "album_count": 1},
+                {"id": "ar-comp", "name": "Orlando Julius with The Heliocentrics", "album_count": 1},
+            ],
+            albums=[{
+                "id": "al-ja", "artist": "Orlando Julius with The Heliocentrics", "artist_id": "ar-comp",
+                "album": "Jaiyede Afro", "year": 2014, "song_count": 0,
+            }],
+            songs=[],
+        )
+        network = make_network(musicbrainz=mb, deezer=dz, deezer_tracks=lambda a, b: [track(1, "x")])
+        album = find_album(data, "orlando julius with the heliocentrics", "jaiyede afro", None)
+        sections = run(
+            network, data, album=album,
+            artist="Orlando Julius with The Heliocentrics",
+            artist_key="orlando julius with the heliocentrics",
+            name="Jaiyede Afro", year=2014,
+        )
+        self.assertEqual([i["name"] for i in sections["similar_artists"]["items"]], ["Fela Kuti"])
+        self.assertEqual([i["name"] for i in sections["similar_albums"]["items"]], ["Zombie"])
+        self.assertEqual(dz.seen, ["Orlando Julius with The Heliocentrics", "Orlando Julius"])
+
+    def test_compound_credit_does_not_fall_back_when_full_credit_matches(self):
+        class DuoDeezer(FakeDeezer):
+            def __init__(self):
+                super().__init__(related=[{"name": "Nick Drake", "mbid": None, "match": None}])
+                self.seen = []
+
+            def similar(self, artist_name, *, remaining, cancelled):
+                self.seen.append(artist_name)
+                return super().similar(artist_name, remaining=remaining, cancelled=cancelled)
+
+        dz = DuoDeezer()
+        network = make_network(deezer=dz, deezer_tracks=lambda a, b: [track(1, "x")])
+        sections = run(
+            network, artist="Simon & Garfunkel", artist_key="simon garfunkel",
+            name="Bookends", year=1968,
+        )
+        self.assertEqual([i["name"] for i in sections["similar_artists"]["items"]], ["Nick Drake"])
+        self.assertEqual(dz.seen, ["Simon & Garfunkel"])
+
 
 if __name__ == "__main__":
     unittest.main()

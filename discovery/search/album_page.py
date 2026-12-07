@@ -17,6 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
 from typing import Any
 
+from discovery.search.artist_identity import primary_artist_name
 from discovery.search.artist_sections import (
     ArtistNetwork,
     _available,
@@ -399,6 +400,18 @@ def album_sections(
             remaining=remaining, cancelled=cancelled,
             known_mbid=(owned_artist or {}).get("mbid"),
         )
+        if not section.get("items") and not cancelled.is_set() and remaining() > 0:
+            lead = primary_artist_name(shown_artist)
+            if lead:
+                lead_key = normalize_key(lead)
+                lead_owned = next((a for a in (data.artists if data else ()) if a["key"] == lead_key), None)
+                fallback = similar_items(
+                    network, lead, lead_owned["id"] if lead_owned else None, owned,
+                    remaining=remaining, cancelled=cancelled,
+                    known_mbid=(lead_owned or {}).get("mbid"),
+                )
+                if fallback.get("items"):
+                    section = fallback
         section["section"] = "similar_artists"
         return section
 
