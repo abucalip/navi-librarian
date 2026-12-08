@@ -177,6 +177,7 @@ def _library_lookup(librarian, station_id: str):
         except Exception:
             return None
         result = {"in_library": song is not None,
+                  "album": song.get("album") if song else None,
                   "cover_url": artwork_url(song.get("coverArt")) if song else None}
         radio_now.NOW.remember_library(station_id, raw, result)
         return result

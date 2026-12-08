@@ -813,8 +813,8 @@ def test_relay_preserves_external_artwork_when_icy_arrives():
         def __init__(self):
             self.calls = []
 
-        def set_title(self, raw, *, source=None, cover_url=None):
-            self.calls.append((raw, source, cover_url))
+        def set_title(self, raw, *, source=None, cover_url=None, album=None):
+            self.calls.append((raw, source, cover_url, album))
 
         def tick(self):
             pass
@@ -825,6 +825,7 @@ def test_relay_preserves_external_artwork_when_icy_arrives():
     ext_track = metadata_feed.LiveTrack(
         artist="Massive Attack",
         title="Teardrop",
+        album="Mezzanine",
         cover_url="https://cdn.example.org/teardrop.jpg",
         source="auto",
     )
@@ -842,7 +843,8 @@ def test_relay_preserves_external_artwork_when_icy_arrives():
 
     asyncio.run(run())
     assert tracker.calls
-    assert all(cover == "https://cdn.example.org/teardrop.jpg" for _, _, cover in tracker.calls)
+    assert all(cover == "https://cdn.example.org/teardrop.jpg" for _, _, cover, _ in tracker.calls)
+    assert all(album == "Mezzanine" for _, _, _, album in tracker.calls)
 
 
 def test_poller_deduplicates_in_flight_polls():

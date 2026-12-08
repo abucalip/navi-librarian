@@ -37,6 +37,7 @@ class ListenTracker:
         self._raw: str | None = None
         self._source: str | None = "icy" if has_metadata else None
         self._cover_url: str | None = None
+        self._album: str | None = None
         self._since = 0.0
         self._play_id: int | None = None
         self._logged_seconds = 0
@@ -49,18 +50,22 @@ class ListenTracker:
         *,
         source: str | None = None,
         cover_url: str | None = None,
+        album: str | None = None,
     ) -> None:
         raw = (raw or "").strip()
+        album = (album or "").strip() or None
         if source is not None:
             self._source = source
             self.has_metadata = True
         if raw == (self._raw or ""):
-            if cover_url != self._cover_url:
+            if cover_url != self._cover_url or album != self._album:
                 self._cover_url = cover_url
+                self._album = album
                 self._publish()
             return
         self._finish()
         self._cover_url = cover_url
+        self._album = album
         if raw and raw.casefold() != self.station_name.casefold():
             self._raw, self._since = raw, self.clock()
         self._publish()
@@ -117,5 +122,6 @@ class ListenTracker:
             "play_id": self._play_id,
             "source": self._source,
             "cover_url": self._cover_url,
+            "album": self._album,
         })
         self._published_at = self.holder.clock()

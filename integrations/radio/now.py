@@ -162,7 +162,8 @@ def view(snapshot: dict | None, lookup: Callable[[str, str, str], dict | None] |
     when the library could not be asked. Only a song in state ``ok`` is looked up.
     """
     result = {"state": "idle", "raw_title": None, "artist": None, "title": None,
-              "play_id": None, "in_library": False, "cover_url": None, "metadata_source": None}
+              "album": None, "play_id": None, "in_library": False, "cover_url": None,
+              "metadata_source": None}
     if not proxied:
         return {**result, "state": "not_proxied"}
     if snapshot is None:
@@ -184,6 +185,7 @@ def view(snapshot: dict | None, lookup: Callable[[str, str, str], dict | None] |
         return {**result, "state": "unparsed", "cover_url": feed_cover_url, "metadata_source": source}
     found = (lookup(raw, artist, title) if lookup else None) or {}
     return {**result, "state": "ok", "artist": artist, "title": title,
+            "album": found.get("album") or snapshot.get("album"),
             "in_library": bool(found.get("in_library")),
             "cover_url": found.get("cover_url") or feed_cover_url,
             "metadata_source": source}

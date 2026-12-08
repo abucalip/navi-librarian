@@ -32,13 +32,19 @@ async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracke
     saw_icy_title = False
     last_external_title: str | None = None
     last_external_cover: str | None = None
+    last_external_album: str | None = None
     try:
         async for chunk in upstream.aiter_raw():
             if parser is None:
                 if external_poll is not None:
                     track = await external_poll()
                     if track is not None:
-                        tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
+                        tracker.set_title(
+                            track.raw_title,
+                            source=track.source,
+                            cover_url=track.cover_url,
+                            album=track.album,
+                        )
                 tracker.tick()
                 yield chunk
                 continue
@@ -48,14 +54,13 @@ async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracke
                     title = stream_title(data)
                     if title:
                         saw_icy_title = True
-                        cover = (
-                            last_external_cover
-                            if last_external_cover
-                            and last_external_title
+                        matches_external = (
+                            last_external_title is not None
                             and title.casefold() == last_external_title.casefold()
-                            else None
                         )
-                        tracker.set_title(title, source="icy", cover_url=cover)
+                        cover = last_external_cover if matches_external else None
+                        album = last_external_album if matches_external else None
+                        tracker.set_title(title, source="icy", cover_url=cover, album=album)
                     else:
                         tracker.set_title(title)
             if external_poll is not None:
@@ -63,8 +68,14 @@ async def relay_body(upstream, metaint: int, client_wants_metadata: bool, tracke
                 if track is not None:
                     last_external_title = track.raw_title
                     last_external_cover = track.cover_url
-                    if not saw_icy_title or track.cover_url:
-                        tracker.set_title(track.raw_title, source=track.source, cover_url=track.cover_url)
+                    last_external_album = track.album
+                    if not saw_icy_title or track.cover_url or track.album:
+                        tracker.set_title(
+                            track.raw_title,
+                            source=track.source,
+                            cover_url=track.cover_url,
+                            album=track.album,
+                        )
             tracker.tick()
             if client_wants_metadata:
                 yield chunk
