@@ -351,7 +351,7 @@ class NowRouteTests(unittest.TestCase):
         body = self.client.get("/api/radio/stations/1/now").json()
         play = self.store.list_plays()[0]
         self.assertEqual(body, {"state": "ok", "raw_title": "Pink Floyd - Time", "artist": "Pink Floyd",
-                                "title": "Time", "play_id": play["id"], "in_library": True,
+                                "title": "Time", "album": None, "play_id": play["id"], "in_library": True,
                                 "cover_url": "/api/owned/artwork/al-42", "metadata_source": "icy"})
 
     def test_library_is_asked_once_per_song_not_per_request(self):
@@ -398,8 +398,32 @@ class NowRouteTests(unittest.TestCase):
         self.assertEqual(by_id["1"]["state"], "ok")
         self.assertIsNotNone(by_id["1"]["play_id"])
         self.assertEqual(by_id["2"]["state"], "idle")
-        self.assertEqual(set(by_id["2"]), {"id", "state", "raw_title", "artist", "title", "play_id",
-                                           "in_library", "cover_url", "metadata_source"})
+        self.assertEqual(set(by_id["2"]), {"id", "state", "raw_title", "artist", "title", "album",
+                                           "play_id", "in_library", "cover_url", "metadata_source"})
+
+    def test_icy_only_station_resolves_album_in_background_once(self):
+        import threading
+        import time
+
+        self.listen("Massive Attack - Teardrop", 10)
+        done = threading.Event()
+
+        def fake_lookup(artist, title):
+            done.set()
+            return {"album": "Mezzanine", "year": 1998}
+
+        with mock.patch("app.api.radio.lookup_recording_album", side_effect=fake_lookup) as patched:
+            first = self.client.get("/api/radio/stations/1/now").json()
+            self.assertEqual(first["state"], "ok")
+            self.assertTrue(done.wait(timeout=2.0))
+            # Wait briefly for remember_resolved_album after fake_lookup returns.
+            for _ in range(20):
+                second = self.client.get("/api/radio/stations/1/now").json()
+                if second["album"] == "Mezzanine":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(second["album"], "Mezzanine")
+            self.assertEqual(patched.call_count, 1)
 
     def test_metadata_url_persists_validates_and_clears(self):
         self.librarian.api_call.side_effect = lambda endpoint, **kw: (

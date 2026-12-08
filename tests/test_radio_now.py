@@ -84,7 +84,7 @@ class ViewTests(unittest.TestCase):
         result = view(self.snapshot("Pink Floyd - Time", play_id=9), lookup)
         lookup.assert_called_once_with("Pink Floyd - Time", "Pink Floyd", "Time")
         self.assertEqual(result, {"state": "ok", "raw_title": "Pink Floyd - Time", "artist": "Pink Floyd",
-                                  "title": "Time", "play_id": 9, "in_library": True,
+                                  "title": "Time", "album": None, "play_id": 9, "in_library": True,
                                   "cover_url": "/api/owned/artwork/al-1", "metadata_source": None})
 
     def test_song_with_no_library_answer_is_not_in_library_and_has_no_cover(self):
@@ -175,6 +175,29 @@ class EagerLogTests(unittest.TestCase):
         plain.tick()
         plain.close()
         self.assertEqual(store.list_plays()[0]["listened_seconds"], 45)
+
+    def test_album_published_and_exposed_in_view(self):
+        self.tracker.set_title("Miles Davis - So What", source="auto", album="Kind of Blue")
+        snap = self.holder.live("s1")
+        self.assertEqual(snap["album"], "Kind of Blue")
+        out = view(snap)
+        self.assertEqual(out["state"], "ok")
+        self.assertEqual(out["album"], "Kind of Blue")
+
+        # Library match album overrides feed album when present.
+        out_lib = view(
+            snap,
+            lookup=lambda raw, artist, title: {
+                "in_library": True,
+                "album": "Kind of Blue (Legacy Edition)",
+                "cover_url": "/art/1",
+            },
+        )
+        self.assertEqual(out_lib["album"], "Kind of Blue (Legacy Edition)")
+
+        # Updating album for the same title republishes.
+        self.tracker.set_title("Miles Davis - So What", source="auto", album="Kind of Blue (Remaster)")
+        self.assertEqual(self.holder.live("s1")["album"], "Kind of Blue (Remaster)")
 
 
 if __name__ == "__main__":

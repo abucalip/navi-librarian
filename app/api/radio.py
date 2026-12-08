@@ -177,6 +177,7 @@ def _library_lookup(librarian, station_id: str):
         except Exception:
             return None
         result = {"in_library": song is not None,
+                  "album": song.get("album") if song else None,
                   "cover_url": artwork_url(song.get("coverArt")) if song else None}
         radio_now.NOW.remember_library(station_id, raw, result)
         return result
@@ -204,15 +205,46 @@ def _resolve_feed_spec(
     )
 
 
+def _resolve_album_in_background(station_id: str, raw: str, artist: str, title: str) -> None:
+    """Resolve an ICY-only song's album via MusicBrainz once per song without blocking /now."""
+    if not radio_now.NOW.claim_album_lookup(station_id, raw):
+        return
+
+    def _run() -> None:
+        album: str | None = None
+        try:
+            found = lookup_recording_album(artist, title)
+            if found and found.get("album"):
+                album = str(found["album"]).strip() or None
+        except Exception:
+            pass
+        radio_now.NOW.remember_resolved_album(station_id, raw, album)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
 def _now_for(librarian, store, station_id: str) -> dict:
     local = store.get_station(station_id)
     snapshot = radio_now.NOW.live(station_id)
     if snapshot is not None:
         FEED_POLLER.touch(station_id)
-    return radio_now.view(
+    result = radio_now.view(
         snapshot, _library_lookup(librarian, station_id),
         proxied=bool(local and local["enabled"]), unreachable=radio_now.NOW.unreachable(station_id),
         station_id=station_id)
+    if (
+        result["state"] == "ok"
+        and not result.get("album")
+        and result.get("raw_title")
+        and result.get("artist")
+        and result.get("title")
+    ):
+        known, resolved = radio_now.NOW.resolved_album(station_id, result["raw_title"])
+        if known:
+            result["album"] = resolved
+        else:
+            _resolve_album_in_background(station_id, result["raw_title"], result["artist"], result["title"])
+    return result
 
 
 @router.get("/api/radio/stations/{station_id}/now")
