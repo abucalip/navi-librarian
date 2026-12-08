@@ -34,6 +34,8 @@ class NowHolder:
         self._connections: dict[str, dict[object, dict]] = {}
         self._unreachable: dict[str, float] = {}
         self._library: dict[str, tuple[str, dict]] = {}
+        self._resolved_albums: dict[str, tuple[str, str | None]] = {}
+        self._resolving_albums: set[tuple[str, str]] = set()
 
     def publish(self, station_id: str, key: object, snapshot: dict) -> None:
         """Record what one listener's connection currently hears. ``snapshot`` holds has_metadata,
@@ -75,6 +77,31 @@ class NowHolder:
     def remember_library(self, station_id: str, raw: str, result: dict) -> None:
         with self._lock:
             self._library[station_id] = (raw, dict(result))
+
+    def resolved_album(self, station_id: str, raw: str) -> tuple[bool, str | None]:
+        """Return (known, album) for a previously resolved ICY-only song."""
+        with self._lock:
+            cached = self._resolved_albums.get(station_id)
+        if cached and cached[0] == raw:
+            return True, cached[1]
+        return False, None
+
+    def claim_album_lookup(self, station_id: str, raw: str) -> bool:
+        """Claim a one-time background album lookup for (station_id, raw)."""
+        with self._lock:
+            cached = self._resolved_albums.get(station_id)
+            if cached and cached[0] == raw:
+                return False
+            key = (station_id, raw)
+            if key in self._resolving_albums:
+                return False
+            self._resolving_albums.add(key)
+            return True
+
+    def remember_resolved_album(self, station_id: str, raw: str, album: str | None) -> None:
+        with self._lock:
+            self._resolved_albums[station_id] = (raw, album)
+            self._resolving_albums.discard((station_id, raw))
 
 
 class LiveCoverCache:
