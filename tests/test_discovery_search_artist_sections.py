@@ -342,7 +342,7 @@ class CatalogTests(unittest.TestCase):
         self.assertEqual([item["name"] for item in section["items"]], ["Pablo Honey", "The Bends"])
         self.assertEqual(set(section["items"][0]),
                          {"name", "year", "key", "release_group_mbid", "popularity", "popularity_source",
-                          "listeners", "sources"})
+                          "listeners", "sources", "essential"})
         self.assertEqual(section["items"][0]["listeners"], 12)
         self.assertIsNone(section["items"][1]["listeners"])
 

@@ -6558,9 +6558,11 @@ function buildListeningRoomMissingAlbum(item, ctx) {
   addTextElement(copy, 'p', 'lr-meta', [item.artist, item.year].filter(Boolean).join(' · '));
   const sentence = 'You have ' + pluralize(ctx.albumCount, 'album', 'albums') + ' by ' + ctx.name
     + '. This one is not in your library yet.';
-  const chips = item.listeners == null ? [] : [{
-    type: 'listeners', value: item.listeners, label: compactCount(item.listeners) + ' listeners',
-  }];
+  const chips = [];
+  if (item.essential) chips.push({type: 'essential', value: 'Essentials', label: 'Essentials'});
+  if (item.listeners != null) {
+    chips.push({type: 'listeners', value: item.listeners, label: compactCount(item.listeners) + ' listeners'});
+  }
   row.append(window.listeningRoomHome.renderReason({why: {kind: 'deep_dive_missing', sentence, chips}}, 'panel', false, 'Why this pick'));
   const actions = addTextElement(row, 'div', 'lr-actions', '');
   const get = buildAlbumState(item);
@@ -6605,6 +6607,7 @@ function buildOwnedAlbumCard(item) {
   art.append(buildOwnedCheck());
   open.append(art);
   addTextElement(open, 'span', 'owned-album-name', displayAlbumName(item.name));
+  if (item.essential) addTextElement(open, 'span', 'owned-album-year', 'Essentials');
   if (item.year) addTextElement(open, 'span', 'owned-album-year', item.year);
   open.addEventListener('click', () => libraryOpen(albumTarget(item)));
   row.append(open);
@@ -6727,6 +6730,16 @@ function applyArtistSection(section, ctx) {
     setSectionNote('artistTopSongsNote', '');
     paintTopSongs(ctx);
     zineHook('renderZineArtist', ctx);
+  } else if (section.section === 'albums') {
+    if (section.available && section.items?.length && ctx.ownedAlbums?.length) {
+      const essentialKeys = new Set(section.items.filter(a => a.essential).map(a => a.key));
+      if (essentialKeys.size) {
+        const updated = ctx.ownedAlbums.map(a => ({...a, essential: essentialKeys.has(a.key)}));
+        updated.sort((a, b) => Number(Boolean(b.essential)) - Number(Boolean(a.essential)));
+        ctx.ownedAlbums = updated;
+        fillRows($('artistOwnedAlbums'), updated, buildOwnedAlbumCard);
+      }
+    }
   } else if (section.section === 'missing_albums') {
     if (section.available) {
       if (section.complete) {

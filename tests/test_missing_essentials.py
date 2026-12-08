@@ -345,5 +345,72 @@ class MissingEssentialsSectionTests(unittest.TestCase):
         self.assertEqual(with_missing_essentials(legacy, {**missing, "available": False}), legacy)
 
 
+class TestEssentialAlbums(unittest.TestCase):
+    def _album(self, idx: int, *, owned: bool = False) -> dict:
+        entry = {"id": f"al{idx}", "key": f"artist/album-{idx}", "name": f"Album {idx}", "year": 2000 + idx} if owned else None
+        return {
+            "name": f"Album {idx}",
+            "year": 2000 + idx,
+            "release_group_mbid": mbid(idx),
+            "sources": ["musicbrainz"],
+            "owned_entry": entry,
+        }
+
+    def test_marks_top_five_owned_and_missing_above_floor_and_orders_first(self):
+        from discovery.search.artist_sections import _shape_items, unowned_only
+
+        albums = [self._album(i, owned=(i in (1, 3))) for i in range(1, 8)]
+        stats = {
+            mbid(1): {"playcount": 5000, "listeners": 300},
+            mbid(2): {"playcount": 4000, "listeners": 250},
+            mbid(3): {"playcount": 3000, "listeners": 200},
+            mbid(4): {"playcount": 2000, "listeners": 150},
+            mbid(5): {"playcount": 1000, "listeners": 100},
+            mbid(6): {"playcount": 500, "listeners": 50},   # 6th -> outside cutoff
+            mbid(7): {"playcount": 50, "listeners": 10},    # below floor
+        }
+        shaped = _shape_items(albums, stats, artist="Artist", artist_key="artist")
+        self.assertEqual(
+            [(a["name"], a["essential"], a["owned"]) for a in shaped],
+            [
+                ("Album 1", True, True),
+                ("Album 2", True, False),
+                ("Album 3", True, True),
+                ("Album 4", True, False),
+                ("Album 5", True, False),
+                ("Album 6", False, False),
+                ("Album 7", False, False),
+            ],
+        )
+        missing = unowned_only(shaped)
+        self.assertEqual([(a["name"], a["essential"]) for a in missing[:4]], [
+            ("Album 2", True), ("Album 4", True), ("Album 5", True), ("Album 6", False),
+        ])
+
+    def test_skips_essentials_when_all_five_top_albums_are_already_owned(self):
+        from discovery.search.artist_sections import _shape_items
+
+        albums = [self._album(i, owned=(i <= 5)) for i in range(1, 7)]
+        stats = {mbid(i): {"playcount": 1000 * (7 - i), "listeners": 100} for i in range(1, 7)}
+        shaped = _shape_items(albums, stats, artist="Artist", artist_key="artist")
+        self.assertTrue(all(a["essential"] is False for a in shaped))
+
+    def test_enforces_minimum_playcount_and_listener_floors(self):
+        from discovery.search.artist_sections import _shape_items
+
+        albums = [self._album(1, owned=False), self._album(2, owned=False), self._album(3, owned=False)]
+        stats = {
+            mbid(1): {"playcount": 99, "listeners": 50},    # playcount below floor
+            mbid(2): {"playcount": 500, "listeners": 24},   # listeners below floor
+            mbid(3): {"playcount": 100, "listeners": 25},   # meets floor
+        }
+        shaped = _shape_items(albums, stats, artist="Artist", artist_key="artist")
+        self.assertEqual([(a["name"], a["essential"]) for a in shaped], [
+            ("Album 3", True),
+            ("Album 2", False),
+            ("Album 1", False),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()
