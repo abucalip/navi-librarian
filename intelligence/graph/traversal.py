@@ -137,9 +137,13 @@ def explore(
                     truncated = "time"
                     break
                 track_id = track_queue.pop(0)
+                track_kind = _entity_type(db, track_id, entity_types)
                 for neighbour, ev in _edges_at(db, track_id, direction, wanted, gen, credits_only):
-                    if _entity_type(db, neighbour, entity_types) in _TRACK_TYPES:
-                        if neighbour not in seen:
+                    neighbour_kind = _entity_type(db, neighbour, entity_types)
+                    if neighbour_kind in _TRACK_TYPES:
+                        # Only descend from an album's recording into its work; never hop from a
+                        # work back into other recordings of the same composition (or across recordings).
+                        if track_kind == "recording" and neighbour_kind == "work" and neighbour not in seen:
                             seen.add(neighbour)
                             track_queue.append(neighbour)
                         continue
