@@ -246,9 +246,14 @@ def album_catalog(
     return shape(stats)
 
 
+ESSENTIAL_ALBUMS_LIMIT = 5
+ESSENTIAL_ALBUM_MIN_PLAYCOUNT = 100
+ESSENTIAL_ALBUM_MIN_LISTENERS = 25
+
+
 def unowned_only(catalog: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The ``missing_albums`` view of a catalog: albums the library does not own."""
-    keep = ("name", "year", "key", "release_group_mbid", "popularity", "popularity_source", "listeners", "sources")
+    keep = ("name", "year", "key", "release_group_mbid", "popularity", "popularity_source", "listeners", "sources", "essential")
     return [{k: item[k] for k in keep} for item in catalog if not item["owned"]][:MISSING_ALBUMS_LIMIT]
 
 
@@ -312,6 +317,37 @@ def _shape_items(
         i["year"] or 0,
         i["name"].casefold(),
     ))
+    return _apply_essential_albums(items)
+
+
+def _is_essential_candidate(item: Mapping[str, Any]) -> bool:
+    if item.get("popularity_source") != "listenbrainz":
+        return False
+    playcount = item.get("popularity")
+    if not isinstance(playcount, int) or isinstance(playcount, bool) or playcount < ESSENTIAL_ALBUM_MIN_PLAYCOUNT:
+        return False
+    listeners = item.get("listeners")
+    if listeners is not None and (
+        not isinstance(listeners, int) or isinstance(listeners, bool) or listeners < ESSENTIAL_ALBUM_MIN_LISTENERS
+    ):
+        return False
+    return True
+
+
+def _apply_essential_albums(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark up to 5 top ListenBrainz albums as essential and place them first.
+
+    If every qualifying essential album is already owned, the discovery intent
+    does not apply and no albums are marked essential.
+    """
+    candidates = [item for item in items if _is_essential_candidate(item)][:ESSENTIAL_ALBUMS_LIMIT]
+    essential_ids: set[int] = set()
+    if candidates and not all(item.get("owned") for item in candidates):
+        essential_ids = {id(item) for item in candidates}
+    for item in items:
+        item["essential"] = id(item) in essential_ids
+    if essential_ids:
+        items.sort(key=lambda i: not i["essential"])
     return items
 
 
