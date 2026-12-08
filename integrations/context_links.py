@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 import re
 from typing import Any
 import unicodedata
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
@@ -39,7 +39,7 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
     "the_quietus": "https://thequietus.com/artist/{slug}/",
     "new_yorker": "https://www.newyorker.com/tag/{slug}",
     "pan_african_music": "https://pan-african-music.com/en/tag/{slug}/",
-    "jazztimes": "https://www.jazztimes.com/tag/{slug}/",
+    "jazztimes": "https://www.jazztimes.com/?s={slug}",
     "rolling_stone": "https://www.rollingstone.com/t/{slug}/",
     "popmatters": "https://www.popmatters.com/tag/{slug}",
     "crack_mag": "https://crackmagazine.net/tag/{slug}/",
@@ -94,6 +94,36 @@ def candidate_slugs(
     return tuple(slugs)
 
 
+def _slug_targets(
+    provider_id: str,
+    template: str,
+    slug: str,
+    kind: str,
+) -> list[tuple[str, str]]:
+    if provider_id == "imslp":
+        if kind == "group":
+            return []
+        imslp_slug = format_imslp_slug(slug)
+        return [(imslp_slug, template.format(slug=imslp_slug))] if imslp_slug else []
+    if provider_id == "britannica":
+        if kind == "group":
+            return [(slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug))]
+        if kind == "person":
+            return [(slug, template.format(slug=slug))]
+        return [
+            (slug, template.format(slug=slug)),
+            (slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug)),
+        ]
+    if provider_id == "the_quietus":
+        return [
+            (slug, template.format(slug=slug)),
+            (slug, _THE_QUIETUS_TAG_TEMPLATE.format(slug=slug)),
+        ]
+    if provider_id == "jazztimes":
+        return [(slug, template.format(slug=slug.replace("-", "+")))]
+    return [(slug, template.format(slug=slug))]
+
+
 def _probe_targets(
     provider_id: str,
     slugs: Iterable[str],
@@ -106,37 +136,22 @@ def _probe_targets(
     kind = str(artist_type or "").strip().casefold()
     targets: list[tuple[str, str]] = []
     for slug in slugs:
-        if not slug:
-            continue
-        if provider_id == "imslp":
-            if kind == "group":
-                continue
-            imslp_slug = format_imslp_slug(slug)
-            if imslp_slug:
-                targets.append((imslp_slug, template.format(slug=imslp_slug)))
-        elif provider_id == "britannica":
-            if kind == "group":
-                targets.append((slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug)))
-            elif kind == "person":
-                targets.append((slug, template.format(slug=slug)))
-            else:
-                targets.append((slug, template.format(slug=slug)))
-                targets.append((slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug)))
-        elif provider_id == "the_quietus":
-            targets.append((slug, template.format(slug=slug)))
-            targets.append((slug, _THE_QUIETUS_TAG_TEMPLATE.format(slug=slug)))
-        else:
-            targets.append((slug, template.format(slug=slug)))
+        if slug:
+            targets.extend(_slug_targets(provider_id, template, slug, kind))
     return targets
 
 
 def _final_url_matches(provider_id: str, expected_slug: str, final_url: str) -> bool:
     """Reject CMS fuzzy/prefix redirects whose final path segment is not the exact probed slug."""
-    segments = [seg for seg in unquote(urlsplit(final_url).path).split("/") if seg]
+    parts = urlsplit(final_url)
+    expected = expected_slug.casefold()
+    if provider_id == "jazztimes":
+        query_terms = parse_qs(parts.query).get("s", ())
+        return any(slugify_artist_name(term) == expected for term in query_terms)
+    segments = [seg for seg in unquote(parts.path).split("/") if seg]
     if not segments:
         return False
     last = segments[-1].casefold()
-    expected = expected_slug.casefold()
     if provider_id == "imslp":
         return last == f"category:{expected}"
     return last == expected

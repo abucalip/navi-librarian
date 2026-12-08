@@ -325,6 +325,8 @@ def test_context_link_resolver_and_eligibility():
         "https://thequietus.com/artist/sade/": 200,
         "https://thequietus.com/tag/sade/": 200,
         "https://thequietus.com/tag/rare-artist/": 200,
+        "https://www.jazztimes.com/?s=sonny+rollins": 200,
+        "https://www.jazztimes.com/?s=unknown+artist": (200, "https://www.jazztimes.com/"),
     })
     resolver = ContextLinkResolver(client)
     assert resolver.resolve("amar", slugs) == {}
@@ -363,6 +365,11 @@ def test_context_link_resolver_and_eligibility():
     # The Quietus prefers /artist/{slug}/ and falls back to /tag/{slug}/.
     assert resolver.resolve("the_quietus", ("sade",)) == {"url": "https://thequietus.com/artist/sade/"}
     assert resolver.resolve("the_quietus", ("rare-artist",)) == {"url": "https://thequietus.com/tag/rare-artist/"}
+    # JazzTimes uses ?s=<plus-separated artist name> and rejects redirects to the homepage.
+    assert resolver.resolve("jazztimes", ("sonny-rollins",)) == {
+        "url": "https://www.jazztimes.com/?s=sonny+rollins",
+    }
+    assert resolver.resolve("jazztimes", ("unknown-artist",)) == {}
 
     links = artist_context_links(resolved_links={
         "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
