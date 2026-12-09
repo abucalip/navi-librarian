@@ -1,6 +1,7 @@
 """Artwork IDs ranked from the existing owned search index."""
 
 from collections import defaultdict
+from heapq import nsmallest
 from typing import Any
 
 from discovery.search.events import owned_type_available
@@ -26,6 +27,6 @@ def genre_cover_ids(view: IndexView) -> dict[str, list[str]]:
         if tag:
             by_tag[tag].append(album)
     return {
-        tag: [album["id"] for album in sorted(albums, key=cover_rank)[:COVERS_PER_GENRE]]
+        tag: [album["id"] for album in nsmallest(COVERS_PER_GENRE, albums, key=cover_rank)]
         for tag, albums in by_tag.items()
     }

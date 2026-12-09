@@ -289,6 +289,27 @@ class GenreSectionsTests(unittest.TestCase):
         _, _, deadline_hit = genre_sections(owned_view(), genre_network(), "shoegaze")
         self.assertFalse(deadline_hit)
 
+    def test_deadline_hit_when_failed_discogs_masks_a_musicbrainz_timeout(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        class SlowMB(FakeMB):
+            def artists_by_tag(self, tag, *, remaining, cancelled):
+                release.wait(5)
+                return []
+
+        class FailedDiscogs(FakeDiscogs):
+            def style_albums(self, style, *, remaining, cancelled):
+                raise RuntimeError("Discogs unavailable")
+
+        net = genre_network(SlowMB(), FailedDiscogs())
+        net.deadline_seconds = 0.05
+        sections, partial, deadline_hit = genre_sections(owned_view(), net, "shoegaze")
+        self.assertEqual(sections["artists"]["reason"], "source_failed")
+        self.assertEqual(sections["albums"]["reason"], "source_failed")
+        self.assertTrue(partial)
+        self.assertTrue(deadline_hit)
+
     def test_json_sections_drop_the_section_key(self):
         sections, _, _ = genre_sections(owned_view(), genre_network(), "shoegaze")
         self.assertTrue(all("section" not in s for s in json_sections(sections).values()))
