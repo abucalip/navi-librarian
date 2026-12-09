@@ -40,6 +40,15 @@ def _tier(key: str, query: str) -> int | None:
     return None
 
 
+def _matches_artist_title(entry: dict[str, Any], words: set[str]) -> bool:
+    """Require the query to draw words from both fields of the same entry."""
+    artist_words = words.intersection(entry["artist_key"].split())
+    if not artist_words or artist_words == words:
+        return False
+    title_words = words.intersection(entry["name_key"].split())
+    return title_words != words and words <= artist_words | title_words
+
+
 def _artist_result(entry: dict[str, Any]) -> dict[str, Any]:
     return {
         "type": "artist",
@@ -179,6 +188,7 @@ def search_owned(
         "genre": (owned_genres(data) if "genre" in types else (), "name_key"),
     }
     results: dict[str, list[dict[str, Any]]] = {}
+    words = set(query.split())
     for kind in types:
         if kind == "artist":
             ranked = _rank_artists(data, query, raw_query if raw_query is not None else query)
@@ -187,6 +197,8 @@ def search_owned(
             ranked = []
             for entry in entries:
                 tier = _tier(entry[field], query)
+                if tier is None and kind in ("album", "song") and len(words) > 1 and _matches_artist_title(entry, words):
+                    tier = 3
                 if tier is not None:
                     ranked.append((tier, entry["name"].casefold(), entry["id"], entry))
         else:
@@ -270,11 +282,16 @@ def library_albums_page(
 ) -> tuple[list[dict[str, Any]], int | None, int]:
     """Return one page of albums, the next offset (or None), and the filtered total.
 
-    The query matches the album name or its artist's name; ``filter`` (``album_filters``) keeps
+    The query matches the album name, its artist's name or a combination of both; ``filter`` (``album_filters``) keeps
     only unplayed or lossless albums, and the total counts the filtered albums.
     """
     order = order or ALBUM_SORTS[sort]
-    matching = [a for a in data.albums if not query or query in a["name_key"] or query in a["artist_key"]]
+    words = set(query.split())
+    matching = [
+        a for a in data.albums
+        if not query or query in a["name_key"] or query in a["artist_key"]
+        or (len(words) > 1 and _matches_artist_title(a, words))
+    ]
     matching = apply_filter(matching, filter)
     field = {"name": "name_key", "artist": "artist_key"}.get(sort, sort)
     tie = ("name_key", "id") if sort == "artist" else ("artist_key", "name_key", "id")
@@ -304,7 +321,12 @@ def library_songs_page(
 ) -> tuple[list[dict[str, Any]], int | None, int]:
     """Browse the owned track inventory without fetching playback metadata."""
     fields = {"title": "name_key", "artist": "artist_key", "album": "album_key"}
-    matching = [song for song in data.songs if not query or any(query in song[key] for key in fields.values())]
+    words = set(query.split())
+    matching = [
+        song for song in data.songs
+        if not query or any(query in song[key] for key in fields.values())
+        or (len(words) > 1 and _matches_artist_title(song, words))
+    ]
     matching = _sorted(matching, fields.get(sort, sort), order, ("name_key", "artist_key", "album_key", "id"))
     total = len(matching)
     end = offset + limit

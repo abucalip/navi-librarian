@@ -73,7 +73,7 @@ def test_sorts(client, sort, order, expected):
     assert [item["id"] for item in client.get(SONGS_URL, params=params).json()["items"]] == expected
 
 
-@pytest.mark.parametrize(("query", "expected"), [("MELANGE", 2), ("the band", 2), ("nobody", 0)])
+@pytest.mark.parametrize(("query", "expected"), [("MELANGE", 2), ("the band", 2), ("The Band Écho", 2), ("nobody", 0)])
 def test_query_filters_before_counting(client, query, expected):
     body = client.get(SONGS_URL, params={"q": query, "limit": 1}).json()
     assert body["total"] == expected

@@ -454,7 +454,7 @@ Lifecycle rules:
 
 - **Identity**: MBID first, then normalized name plus year. Reuse `_discovery_is_various_artists` and exact artist-credit matching (DISC-05). "Various Artists" never becomes an artist result.
 - **Dedupe**: entities are merged across sources by MBID, then by key plus year. Each result lists every source that contributed.
-- **Ranking**: exact and prefix matches first, then owned before unowned for equal match quality, then the source count. The ranking is simple and documented, and it changes only with evidence.
+- **Ranking**: exact and prefix matches first, then owned before unowned for equal match quality, then the source count. Owned albums and songs also match whole query words across artist and title, below direct title matches. The owned album and song browse filters accept the same combined queries.
 
 ## 5. Sources, roles and cache ownership
 
