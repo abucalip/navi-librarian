@@ -239,6 +239,15 @@ class GenreSectionsTests(unittest.TestCase):
         sections, _, _ = genre_sections(owned_view(), genre_network(mb), "shoegaze")
         self.assertTrue(all("attribution" not in i for i in sections["albums"]["items"]))
 
+    def test_album_aliases_with_the_same_release_group_appear_once(self):
+        mb = FakeMB(albums=[
+            album_candidate("musicbrainz", "Souvlaki", "Slowdive", 1993, "rg1"),
+            album_candidate("musicbrainz", "Souvlaki (Expanded)", "Slowdive", 2005, "rg1"),
+        ])
+        sections, _, _ = genre_sections(owned_view(), genre_network(mb), "shoegaze")
+        unowned = [item for item in sections["albums"]["items"] if not item["owned"]]
+        self.assertEqual([(item["id"], item["name"]) for item in unowned], [("rg1", "Souvlaki")])
+
     def test_failed_source_makes_the_sections_incomplete_and_the_page_partial(self):
         sections, partial, _ = genre_sections(owned_view(), genre_network(FakeMB(fail=True)), "shoegaze")
         self.assertEqual(sections["albums"]["reason"], "source_failed")

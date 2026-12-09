@@ -96,7 +96,7 @@ class OwnedKeys:
 
 
 def same_entity(first: dict[str, Any], second: dict[str, Any]) -> bool:
-    """Two candidates describe one entity: same MBID when both have one, else same key with compatible years.
+    """Two candidates describe one entity by shared ID or by key and compatible years.
 
     Two artists with different known MBIDs stay separate even when their names match.
     """
@@ -104,6 +104,9 @@ def same_entity(first: dict[str, Any], second: dict[str, Any]) -> bool:
         return False
     if first["mbid"] and second["mbid"]:
         return first["mbid"] == second["mbid"]
+    release_group = first.get("release_group_mbid")
+    if release_group and release_group == second.get("release_group_mbid"):
+        return True
     if first["key"] != second["key"]:
         return False
     return _years_match(first["year"], second["year"])

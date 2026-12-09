@@ -21,11 +21,11 @@ def parse_since(raw: str) -> datetime:
         raise ValueError("since must be an ISO-8601 timestamp.")
     try:
         parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError) as exc:
         raise ValueError("since must be an ISO-8601 timestamp.") from exc
-    if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
 
 
 def _optional_timestamp(value: Any) -> datetime | None:
