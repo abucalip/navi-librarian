@@ -188,6 +188,28 @@ def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]
     return items
 
 
+def _tracks_cache_key(artist: str, album: str) -> str:
+    return provider_cache_key("tracks", 0, f"{normalize_key(artist)}/{normalize_key(album)}", "tracks")
+
+
+def _provider_matches_owned(marked: list[dict[str, Any]], provider_count: int, owned_count: int) -> bool:
+    """True when at least one provider track matched an owned library song."""
+    return len(marked) < provider_count + owned_count
+
+
+def _musicbrainz_tracks(
+    network: ArtistNetwork, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
+) -> list[dict[str, Any]]:
+    """Fetch a tracklist directly from MusicBrainz (by release-group MBID or exact name)."""
+    if release_group_mbid:
+        return network.musicbrainz.release_group_tracks(
+            release_group_mbid, remaining=remaining, cancelled=cancelled,
+        )
+    if callable(getattr(network.musicbrainz, "release_groups_named", None)):
+        return _musicbrainz_tracks_by_name(network, artist, album, remaining=remaining, cancelled=cancelled)
+    return []
+
+
 def race_tracks(
     network: ArtistNetwork, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
 ) -> list[dict[str, Any]]:
@@ -195,7 +217,7 @@ def race_tracks(
 
     A tracklist past its week but under ten times it is served while one background race runs (K2).
     """
-    key = provider_cache_key("tracks", 0, f"{normalize_key(artist)}/{normalize_key(album)}", "tracks")
+    key = _tracks_cache_key(artist, album)
     hit = read_or_revalidate(
         network.cache_read, key, submit=network.refresh_submit, positive_ttl=SIMILAR_TTL_SECONDS,
         refetch=lambda remaining, cancelled: _race_and_store(
@@ -418,7 +440,30 @@ def album_sections(
         songs = sorted(
             (s for s in data.songs if s["album_id"] == album["id"]), key=lambda s: s["track_number"] or 0,
         ) if album and data else []
-        return _available("tracks", "items", mark_owned_tracks(provider, songs) if provider else library)
+        if not provider:
+            return _available("tracks", "items", library)
+        marked = mark_owned_tracks(provider, songs)
+        if songs and not _provider_matches_owned(marked, len(provider), len(songs)):
+            # The winning provider tracklist (e.g. a homonymous bootleg on Deezer) has zero overlap
+            # with the owned album's tracks. Try MusicBrainz directly before falling back to the library.
+            if remaining() > 0 and not cancelled.is_set():
+                try:
+                    mb_tracks = _musicbrainz_tracks(
+                        network, shown_artist, shown_name, rg_mbid, remaining=remaining, cancelled=cancelled,
+                    )
+                except Exception:
+                    mb_tracks = []
+                if mb_tracks:
+                    mb_marked = mark_owned_tracks(mb_tracks, songs)
+                    if _provider_matches_owned(mb_marked, len(mb_tracks), len(songs)):
+                        if remaining() > 0:
+                            network.cache_write(
+                                _tracks_cache_key(shown_artist, shown_name),
+                                {"at": time.time(), "results": mb_tracks},
+                            )
+                        return _available("tracks", "items", mb_marked)
+            return _available("tracks", "items", library)
+        return _available("tracks", "items", marked)
 
     def genre_job() -> dict[str, Any]:
         tags = tag_items(

@@ -177,6 +177,44 @@ class TrackOwnershipTests(unittest.TestCase):
         self.assertEqual([(t["title"], t["owned"]) for t in items],
                          [("Everything In Its Right Place", True), ("The National Anthem", True)])
 
+    def test_mismatched_provider_tracklist_falls_back_to_musicbrainz_and_updates_cache(self):
+        data = owned()
+        bogus_deezer = [track(1, "Unrelated Bootleg Track 1", 779), track(2, "Unrelated Bootleg Track 2", 324)]
+        mb_tracks = [track(1, "Everything In Its Right Place", 251), track(2, "Kid A", 284), track(3, "The National Anthem", 351)]
+        network = make_network(
+            deezer_tracks=lambda a, b: bogus_deezer,
+            musicbrainz=FakeMusicBrainz(tracks=mb_tracks, delay=0.05),
+        )
+        items = run(
+            network, data,
+            album=find_album(data, "radiohead", "kid a", None),
+            release_group_mbid="rg-kida",
+        )["tracks"]["items"]
+        self.assertEqual(
+            [(t["title"], t["owned"]) for t in items],
+            [("Everything In Its Right Place", True), ("Kid A", False), ("The National Anthem", True)],
+        )
+        from discovery.search.cache import provider_cache_key
+        cached = network.cache_read(provider_cache_key("tracks", 0, "radiohead/kid a", "tracks"))
+        self.assertEqual(cached["results"], mb_tracks)
+
+    def test_mismatched_provider_tracklist_falls_back_to_library_when_musicbrainz_also_mismatches(self):
+        data = owned()
+        bogus = [track(1, "Unrelated Bootleg Track 1", 779), track(2, "Unrelated Bootleg Track 2", 324)]
+        network = make_network(
+            deezer_tracks=lambda a, b: bogus,
+            musicbrainz=FakeMusicBrainz(tracks=bogus, delay=0.05),
+        )
+        items = run(
+            network, data,
+            album=find_album(data, "radiohead", "kid a", None),
+            release_group_mbid="rg-kida",
+        )["tracks"]["items"]
+        self.assertEqual(
+            [(t["title"], t["owned"]) for t in items],
+            [("Everything In Its Right Place", True), ("The National Anthem", True)],
+        )
+
 
 class EarlyLibraryTracksTests(unittest.TestCase):
     """An owned album's library tracklist goes out first (permanent, docs/plans/efficiency.md K3 "K3 part 2 measured")."""
