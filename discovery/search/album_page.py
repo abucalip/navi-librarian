@@ -17,7 +17,8 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
 from typing import Any
 
-from discovery.search.artist_identity import primary_artist_name
+from discovery.search.album_artists import local_album_artists, network_album_artists
+from discovery.search.artist_identity import compound_credit, primary_artist_name
 from discovery.search.artist_sections import (
     ArtistNetwork,
     _available,
@@ -38,7 +39,7 @@ from discovery.search.normalize import normalize_key
 from discovery.search.quality_label import album_quality_label
 from discovery.search.query import artwork_url, playback_fields
 
-ALBUM_SECTION_ORDER = ("album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums")
+ALBUM_SECTION_ORDER = ("album", "album_artists", "year", "genre", "description", "tracks", "similar_artists", "similar_albums")
 # A provider track and a library song with the same number and a length within this many seconds are one track.
 TRACK_LENGTH_TOLERANCE_SECONDS = 3
 TITLE_LIKENESS = 0.85
@@ -365,6 +366,14 @@ def album_sections(
     if early_tracks:
         yield _available("tracks", "items", early_tracks)
 
+    shown_artist = album["artist"] if album else artist
+    early_artists = local_album_artists(data, album, shown_artist)
+    needs_network_artists = (
+        network is not None and not early_artists and compound_credit(shown_artist)
+    )
+    if not needs_network_artists:
+        yield _available("album_artists", "items", early_artists)
+
     known_year = album["year"] if album else year
     if network is None:
         if not early_tracks:
@@ -385,7 +394,6 @@ def album_sections(
     def remaining() -> float:
         return deadline_at - network.clock()
 
-    shown_artist = album["artist"] if album else artist
     lookup_artist = owned_artist["name"] if owned_artist else shown_artist
     shown_name = album["name"] if album else name
     rg_mbid = (album or {}).get("release_group_mbid") or release_group_mbid
@@ -441,6 +449,12 @@ def album_sections(
         section["section"] = "similar_artists"
         return section
 
+    def album_artists_job() -> dict[str, Any]:
+        found = network_album_artists(
+            network, data, shown_artist, shown_name, rg_mbid, remaining=remaining, cancelled=cancelled,
+        )
+        return _available("album_artists", "items", found)
+
     # The year is in the section at once when the library or the caller knows it; otherwise it is looked up.
     pool = ThreadPoolExecutor(max_workers=6)
 
@@ -454,6 +468,8 @@ def album_sections(
             submit(similar_job): "similar_artists",
             submit(description_job): "description",
         }
+        if needs_network_artists:
+            pending[submit(album_artists_job)] = "album_artists"
         if library_genre:
             yield _available("genre", "genre", library_genre.casefold())
         else:

@@ -437,6 +437,16 @@ class MusicBrainzSearch:
                     })
         return output
 
+    def release_group_credits(self, release_group_mbid: str, *, remaining, cancelled) -> list[dict[str, Any]]:
+        """Artist-credit entries for one release group (one request)."""
+        group = self._request(
+            f"/release-group/{quote(release_group_mbid, safe='')}",
+            {"inc": "artist-credits"},
+            remaining=remaining,
+            cancelled=cancelled,
+        )
+        return [c for c in _as_list(group.get("artist-credit")) if isinstance(c, dict)]
+
     def release_groups_named(self, artist: str, album: str, *, remaining, cancelled) -> list[dict[str, Any]]:
         """Raw release-group results for an exact artist and title query (used to link an album's own page)."""
         payload = self._request(

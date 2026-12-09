@@ -7144,7 +7144,9 @@ function renderAlbum(target) {
   albumPage.tracks = null;
   albumPage.target = target;
   $('albumTracks').replaceChildren();
-  for (const id of ['albumSimilarArtists', 'albumSimilarAlbums']) $(id).replaceChildren();
+  for (const id of ['albumArtists', 'albumSimilarArtists', 'albumSimilarAlbums']) $(id).replaceChildren();
+  const artistsBox = $('albumArtistsSection');
+  if (artistsBox) artistsBox.hidden = true;
   $('albumSimilarAlbumsAll').hidden = true;
   resetAlbumTabs();
   setAlbumDescription(null);
@@ -7440,6 +7442,21 @@ function applyAlbumSection(section, target) {
     setAlbumAction(album);
     zineHook('renderZineAlbum');
     return true;
+  }
+  if (section.section === 'album_artists') {
+    const box = $('albumArtistsSection');
+    const list = $('albumArtists');
+    if (box && list) {
+      const items = section.available && Array.isArray(section.items) ? section.items : [];
+      if (items.length >= 2) {
+        fillRows(list, items, isListeningRoom() ? buildListeningRoomSimilarArtist : buildArtistChip);
+        box.hidden = false;
+      } else {
+        list.replaceChildren();
+        box.hidden = true;
+      }
+    }
+    return false;
   }
   if (section.section === 'year') {
     // The year may come from the library, the caller or a catalogue lookup, whichever knows it.
