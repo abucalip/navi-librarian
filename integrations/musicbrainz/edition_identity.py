@@ -54,7 +54,11 @@ def release_edition(row):
     )
 
 
-def _work(row, mbid):
+def _is_instrumental(rel):
+    return any(str(attr).lower() == "instrumental" for attr in rel.get("attributes") or ())
+
+
+def _work(row, mbid, *, instrumental=False):
     return {
         "mbid": mbid, "title": row.get("title"), "iswcs": sorted(set(row.get("iswcs") or [])),
         "source_url": f"{_MB}/work/{mbid}",
@@ -64,6 +68,7 @@ def _work(row, mbid):
             for rel in row.get("relations") or []
             if rel.get("type") in _WORK_ROLES and rel.get("artist")
         ],
+        "instrumental": instrumental,
     }
 
 
@@ -76,7 +81,8 @@ def recording_works(row):
             ident = normalize_mbid(recording.get("id"))
             if ident:
                 works[ident] = [
-                    _work(rel["work"], mbid) for rel in recording.get("relations") or []
+                    _work(rel["work"], mbid, instrumental=_is_instrumental(rel))
+                    for rel in recording.get("relations") or []
                     if rel.get("type") == "performance"
                     and (mbid := normalize_mbid((rel.get("work") or {}).get("id")))
                 ]

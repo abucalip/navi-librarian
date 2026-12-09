@@ -492,6 +492,16 @@ _V14 = (
     ) WITHOUT ROWID""",
 )
 
+_V15 = (
+    "ALTER TABLE recording_work ADD COLUMN instrumental INTEGER NOT NULL DEFAULT 0",
+    """UPDATE owned_edition_identity SET retry_at = 0
+       WHERE EXISTS (
+           SELECT 1 FROM recording_work
+           WHERE recording_work.generation = owned_edition_identity.generation
+             AND recording_work.album_id = owned_edition_identity.album_id
+       )""",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -507,6 +517,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(12, "Scoped artist crosswalk", _V12),
     Migration(13, "Owned edition, recording and work identities", _V13),
     Migration(14, "Cached Wikisource poems for owned works", _V14),
+    Migration(15, "Instrumental performance flag on recording_work", _V15),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

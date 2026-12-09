@@ -18,7 +18,7 @@ from discovery.edition_identity import (
     Edition, Track, align, barcode_key, catalog_label, edition_score, recording_evidence, select_edition,
     select_recordings,
 )
-from integrations.musicbrainz.edition_identity import IdentityProvider, release_edition
+from integrations.musicbrainz.edition_identity import IdentityProvider, recording_works, release_edition
 from intelligence.store import ensure_store, open_writer
 from intelligence.store import edition_identity as store
 
@@ -297,3 +297,56 @@ def test_broad_release_results_are_never_scored_without_complete_narrow_search()
         assert f"barcode:{_BARCODE}" in queries[1]
         assert provider.releases(replace(local, barcode="")) == []
         assert len(queries) == 3
+
+
+def test_instrumental_performance_omits_lyricist_without_affecting_vocal_recording(tmp_path):
+    work_mbid = "11111111-1111-1111-1111-111111111111"
+    rec_vocal = "22222222-2222-2222-2222-222222222222"
+    rec_inst = "33333333-3333-3333-3333-333333333333"
+    rel_mbid = "44444444-4444-4444-4444-444444444444"
+    work_payload = {
+        "id": work_mbid, "title": "God Bless the Child", "iswcs": ["T-070.067.619-0"],
+        "relations": [
+            {"type": "composer", "artist": {"name": "Arthur Herzog, Jr."}},
+            {"type": "lyricist", "artist": {"name": "Billie Holiday"}},
+            {"type": "poet", "artist": {"name": "Poet"}},
+        ],
+    }
+    release = {
+        "id": rel_mbid,
+        "media": [{"tracks": [
+            {"recording": {"id": rec_vocal, "relations": [
+                {"type": "performance", "attributes": [], "work": work_payload},
+            ]}},
+            {"recording": {"id": rec_inst, "relations": [
+                {"type": "performance", "attributes": ["cover", "instrumental"], "work": work_payload},
+            ]}},
+        ]}],
+    }
+    extracted = recording_works(release)
+    assert extracted[rec_vocal][0]["instrumental"] is False
+    assert extracted[rec_inst][0]["instrumental"] is True
+
+    db_path = tmp_path / "knowledge.db"
+    ensure_store(db_path)
+    vocal_album = {"id": "album-vocal", "album": "Vocal", "artist": "Billie Holiday", "song_count": 1}
+    inst_album = {"id": "album-inst", "album": "Instrumental", "artist": "Sonny Rollins", "song_count": 1}
+    decision = {"status": "confirmed", "release_mbid": rel_mbid, "candidates": [], "fields": {}}
+    with closing(open_writer(db_path)) as db:
+        store.save_album(
+            db, (0, "album-vocal"), store.album_basis(vocal_album), (1000, 2000), decision,
+            {"song-vocal": (rec_vocal, "tagged_recording", rel_mbid, extracted[rec_vocal])},
+        )
+        store.save_album(
+            db, (0, "album-inst"), store.album_basis(inst_album), (1000, 2000), decision,
+            {"song-inst": (rec_inst, "tagged_recording", rel_mbid, extracted[rec_inst])},
+        )
+        assert db.execute("SELECT COUNT(*) FROM music_work").fetchone()[0] == 1
+
+    vocal_loaded = store.load_album(db_path, 0, vocal_album)
+    inst_loaded = store.load_album(db_path, 0, inst_album)
+    assert [c["role"] for c in vocal_loaded["recordings"]["song-vocal"]["works"][0]["credits"]] == [
+        "composer", "lyricist", "poet",
+    ]
+    assert [c["role"] for c in inst_loaded["recordings"]["song-inst"]["works"][0]["credits"]] == ["composer"]
+    assert "instrumental" not in inst_loaded["recordings"]["song-inst"]["works"][0]
