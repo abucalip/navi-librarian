@@ -6,6 +6,8 @@ import sqlite3
 
 from intelligence.store.db import open_readonly
 
+_VOCAL_ROLES = frozenset({"lyricist", "poet"})
+
 
 def album_basis(album):
     """Common version marker for the library snapshot and its owned-index representation."""
@@ -78,12 +80,15 @@ def save_album(db, key, basis, times, decision, recordings, *, preserve_sleeve=F
             db.execute("INSERT INTO owned_recording_identity VALUES (?, ?, ?, ?, ?, ?)",
                        (*key, song_id, recording, evidence, release))
             for work in {work["mbid"]: work for work in works}.values():
+                instrumental = int(bool(work.get("instrumental")))
+                payload = {k: v for k, v in work.items() if k != "instrumental"}
                 db.execute(
                     """INSERT INTO music_work VALUES (?, ?, ?)
                        ON CONFLICT (generation, work_mbid) DO UPDATE SET payload = excluded.payload""",
-                    (key[0], work["mbid"], json.dumps(work)),
+                    (key[0], work["mbid"], json.dumps(payload)),
                 )
-                db.execute("INSERT INTO recording_work VALUES (?, ?, ?, ?)", (*key, song_id, work["mbid"]))
+                db.execute("INSERT INTO recording_work VALUES (?, ?, ?, ?, ?)",
+                           (*key, song_id, work["mbid"], instrumental))
 
 
 def prune(db, generation, active):
@@ -143,11 +148,17 @@ def _recordings(db, key):
         "SELECT * FROM owned_recording_identity WHERE generation = ? AND album_id = ? ORDER BY song_id", key,
     )}
     for row in db.execute(
-        """SELECT link.song_id, work.payload FROM recording_work AS link
+        """SELECT link.song_id, link.instrumental, work.payload FROM recording_work AS link
            JOIN music_work AS work USING (generation, work_mbid)
            WHERE link.generation = ? AND link.album_id = ? ORDER BY link.song_id, link.work_mbid""", key,
     ):
-        tracks[row["song_id"]]["works"].append(json.loads(row["payload"]))
+        work = json.loads(row["payload"])
+        if row["instrumental"]:
+            work["credits"] = [
+                credit for credit in work.get("credits", ())
+                if credit.get("role") not in _VOCAL_ROLES
+            ]
+        tracks[row["song_id"]]["works"].append(work)
     return tracks
 
 
