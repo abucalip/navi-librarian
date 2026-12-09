@@ -425,6 +425,41 @@ class NowRouteTests(unittest.TestCase):
             self.assertEqual(second["album"], "Mezzanine")
             self.assertEqual(patched.call_count, 1)
 
+    def test_icy_album_lookup_retries_after_transient_error(self):
+        import threading
+        import time
+
+        self.listen("Black Roots - Tribal war", 10)
+        attempts = 0
+        first_done = threading.Event()
+        second_done = threading.Event()
+
+        def flaky_lookup(artist, title):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                first_done.set()
+                raise RuntimeError("503")
+            second_done.set()
+            return {"album": "In session", "year": 1984}
+
+        with mock.patch("app.api.radio.lookup_recording_album", side_effect=flaky_lookup):
+            self.client.get("/api/radio/stations/1/now")
+            self.assertTrue(first_done.wait(timeout=2.0))
+            for _ in range(20):
+                res = self.client.get("/api/radio/stations/1/now").json()
+                if second_done.is_set() and res["album"] == "In session":
+                    break
+                time.sleep(0.01)
+            self.assertTrue(second_done.wait(timeout=2.0))
+            for _ in range(20):
+                res = self.client.get("/api/radio/stations/1/now").json()
+                if res["album"] == "In session":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(res["album"], "In session")
+            self.assertEqual(attempts, 2)
+
     def test_metadata_url_persists_validates_and_clears(self):
         self.librarian.api_call.side_effect = lambda endpoint, **kw: (
             {"internetRadioStations": {"internetRadioStation": [

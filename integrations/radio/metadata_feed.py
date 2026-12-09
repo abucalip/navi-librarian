@@ -181,7 +181,7 @@ def detect_from_stream_url(
             if mount.startswith(prefix):
                 return FeedSpec(
                     kind="radio_france",
-                    url=f"https://api.radiofrance.fr/livemeta/live/{station_id}/webrf_fip_player",
+                    url=f"https://api.radiofrance.fr/livemeta/pull/{station_id}",
                     source="auto",
                     channel=station_id,
                 )
@@ -280,7 +280,7 @@ def resolve_custom_metadata_url(
             if path == prefix or path.startswith(prefix + "/"):
                 return FeedSpec(
                     kind="radio_france",
-                    url=f"https://api.radiofrance.fr/livemeta/live/{station_id}/webrf_fip_player",
+                    url=f"https://api.radiofrance.fr/livemeta/pull/{station_id}",
                     source="custom",
                     channel=station_id,
                 )
@@ -347,7 +347,36 @@ def parse_radio_france(
     wall_clock: Callable[[], float] = time.time,
 ) -> LiveTrack | None:
     payload = json.loads(data.decode("utf-8"))
-    now = payload.get("now") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return None
+    steps = payload.get("steps")
+    levels = payload.get("levels")
+    if isinstance(steps, dict) and isinstance(levels, list) and levels:
+        level = levels[-1] if isinstance(levels[-1], dict) else None
+        items = level.get("items") if level else None
+        pos = level.get("position") if level else None
+        if isinstance(items, list) and isinstance(pos, int) and 0 <= pos < len(items):
+            step = steps.get(items[pos])
+            if isinstance(step, dict):
+                title = _clean_text(step.get("title"))
+                if not title:
+                    return None
+                artist = _clean_text(step.get("authors")) or _clean_text(step.get("performers"))
+                album = _clean_text(step.get("titreAlbum"))
+                cover = _clean_http_url(step.get("visual")) or _radio_france_cover_url({"cover": step.get("coverUuid")})
+                next_refresh: float | None = None
+                end_time = step.get("end")
+                if isinstance(end_time, (int, float)) and end_time > 0:
+                    next_refresh = max(0.0, float(end_time) - wall_clock())
+                return LiveTrack(
+                    artist=artist,
+                    title=title,
+                    album=album,
+                    cover_url=cover,
+                    next_refresh_seconds=next_refresh,
+                    source=source,
+                )
+    now = payload.get("now")
     if not isinstance(now, dict):
         return None
     title = _extract_radio_france_line(now.get("firstLine"))

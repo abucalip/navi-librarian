@@ -103,6 +103,11 @@ class NowHolder:
             self._resolved_albums[station_id] = (raw, album)
             self._resolving_albums.discard((station_id, raw))
 
+    def release_album_lookup(self, station_id: str, raw: str) -> None:
+        """Release an in-flight lookup after a transient error so a later poll can retry."""
+        with self._lock:
+            self._resolving_albums.discard((station_id, raw))
+
 
 class LiveCoverCache:
     """Bounded in-memory LRU for proxied live track cover images (never exposes upstream URLs)."""
