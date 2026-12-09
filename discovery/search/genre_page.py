@@ -229,7 +229,7 @@ def genre_sections(
         elif wanted & timed_out:
             section.update(complete=False, reason="deadline")
     partial = partial or any(s["reason"] is not None for s in sections.values())
-    return sections, partial, any(s["reason"] == "deadline" for s in sections.values())
+    return sections, partial, bool(timed_out)
 
 
 def json_sections(sections: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:

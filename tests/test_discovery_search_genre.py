@@ -239,6 +239,15 @@ class GenreSectionsTests(unittest.TestCase):
         sections, _, _ = genre_sections(owned_view(), genre_network(mb), "shoegaze")
         self.assertTrue(all("attribution" not in i for i in sections["albums"]["items"]))
 
+    def test_album_aliases_with_the_same_release_group_appear_once(self):
+        mb = FakeMB(albums=[
+            album_candidate("musicbrainz", "Souvlaki", "Slowdive", 1993, "rg1"),
+            album_candidate("musicbrainz", "Souvlaki (Expanded)", "Slowdive", 2005, "rg1"),
+        ])
+        sections, _, _ = genre_sections(owned_view(), genre_network(mb), "shoegaze")
+        unowned = [item for item in sections["albums"]["items"] if not item["owned"]]
+        self.assertEqual([(item["id"], item["name"]) for item in unowned], [("rg1", "Souvlaki")])
+
     def test_failed_source_makes_the_sections_incomplete_and_the_page_partial(self):
         sections, partial, _ = genre_sections(owned_view(), genre_network(FakeMB(fail=True)), "shoegaze")
         self.assertEqual(sections["albums"]["reason"], "source_failed")
@@ -288,6 +297,27 @@ class GenreSectionsTests(unittest.TestCase):
     def test_no_deadline_hit_when_every_source_answers(self):
         _, _, deadline_hit = genre_sections(owned_view(), genre_network(), "shoegaze")
         self.assertFalse(deadline_hit)
+
+    def test_deadline_hit_when_failed_discogs_masks_a_musicbrainz_timeout(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        class SlowMB(FakeMB):
+            def artists_by_tag(self, tag, *, remaining, cancelled):
+                release.wait(5)
+                return []
+
+        class FailedDiscogs(FakeDiscogs):
+            def style_albums(self, style, *, remaining, cancelled):
+                raise RuntimeError("Discogs unavailable")
+
+        net = genre_network(SlowMB(), FailedDiscogs())
+        net.deadline_seconds = 0.05
+        sections, partial, deadline_hit = genre_sections(owned_view(), net, "shoegaze")
+        self.assertEqual(sections["artists"]["reason"], "source_failed")
+        self.assertEqual(sections["albums"]["reason"], "source_failed")
+        self.assertTrue(partial)
+        self.assertTrue(deadline_hit)
 
     def test_json_sections_drop_the_section_key(self):
         sections, _, _ = genre_sections(owned_view(), genre_network(), "shoegaze")

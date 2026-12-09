@@ -33,7 +33,7 @@ class DiscoveryNewCountTests(unittest.TestCase):
             "items": [
                 {"artist": "A", "album": "Old", "added_at": "2026-11-27T07:00:00Z"},
                 {"artist": "B", "album": "New", "added_at": "2026-11-27T10:00:00Z"},
-                {"artist": "C", "album": "Fallback"},
+                {"artist": "C", "album": "Fallback", "added_at": "0001-01-01T00:00:00+01:00"},
             ],
         }
         self.assertEqual(count_new_items(payload, parse_since("2026-11-27T09:00:00Z")), 1)

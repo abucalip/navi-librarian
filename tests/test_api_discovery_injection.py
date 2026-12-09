@@ -73,8 +73,10 @@ class DiscoveryDependencyInjectionTests(unittest.TestCase):
         self.assertEqual(older.status_code, 200)
         self.assertEqual(older.json()["new_count"], 0)
 
-        invalid = self.client.get("/api/discovery/personal?since=not-a-timestamp")
-        self.assertEqual(invalid.status_code, 400)
+        for since in ("not-a-timestamp", "0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"):
+            with self.subTest(since=since):
+                invalid = self.client.get("/api/discovery/personal", params={"since": since})
+                self.assertEqual(invalid.status_code, 400)
 
     def test_refresh_and_feedback_use_injected_service(self):
         refreshed = self.client.post("/api/discovery/classics/refresh", json={"count": 8})

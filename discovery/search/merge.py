@@ -48,7 +48,7 @@ class OwnedKeys:
     """
 
     def __init__(self, data: OwnedData | None):
-        self._artists: dict[str, list[str | None]] = {}
+        self._artists_by_mbid: dict[str, dict[str, Any]] = {}
         self._albums: dict[str, list[tuple[int | None, str | None]]] = {}
         self._albums_by_rg: dict[str, dict[str, Any]] = {}
         self._artist_entries: dict[str, list[dict[str, Any]]] = {}
@@ -56,7 +56,8 @@ class OwnedKeys:
         if data is None:
             return
         for artist in data.artists:
-            self._artists.setdefault(artist["key"], []).append(artist.get("mbid"))
+            if mbid := artist.get("mbid"):
+                self._artists_by_mbid.setdefault(mbid, artist)
             self._artist_entries.setdefault(artist["key"], []).append(artist)
         for album in data.albums:
             if album.get("genre"):
@@ -69,8 +70,11 @@ class OwnedKeys:
 
     def owned_artist(self, candidate: dict[str, Any]) -> dict[str, Any] | None:
         """The owned artist entry this artist candidate matches, or None. Same rule as ``owns``."""
+        mbid = candidate["mbid"]
+        if mbid in self._artists_by_mbid:
+            return self._artists_by_mbid[mbid]
         for entry in self._artist_entries.get(candidate["key"], []):
-            if _mbid_match(candidate["mbid"], [entry.get("mbid")]):
+            if _mbid_match(mbid, [entry.get("mbid")]):
                 return entry
         return None
 
@@ -83,8 +87,7 @@ class OwnedKeys:
         if candidate["type"] == "genre":
             return candidate["key"] in self._genres
         if candidate["type"] == "artist":
-            owned = self._artists.get(candidate["key"])
-            return bool(owned) and _mbid_match(candidate["mbid"], owned)
+            return self.owned_artist(candidate) is not None
         if candidate.get("release_group_mbid") in self._albums_by_rg:
             return True
         keys = {candidate["key"], _album_lookup_key(candidate["artist_key"], candidate["name"])}
@@ -96,7 +99,7 @@ class OwnedKeys:
 
 
 def same_entity(first: dict[str, Any], second: dict[str, Any]) -> bool:
-    """Two candidates describe one entity: same MBID when both have one, else same key with compatible years.
+    """Two candidates describe one entity by shared ID or by key and compatible years.
 
     Two artists with different known MBIDs stay separate even when their names match.
     """
@@ -104,6 +107,9 @@ def same_entity(first: dict[str, Any], second: dict[str, Any]) -> bool:
         return False
     if first["mbid"] and second["mbid"]:
         return first["mbid"] == second["mbid"]
+    release_group = first.get("release_group_mbid")
+    if release_group and release_group == second.get("release_group_mbid"):
+        return True
     if first["key"] != second["key"]:
         return False
     return _years_match(first["year"], second["year"])
