@@ -42,7 +42,7 @@ class OwnershipTests(unittest.TestCase):
 class DedupeTests(unittest.TestCase):
     def test_same_mbid_is_one_entity(self):
         first = artist_candidate("musicbrainz", "Ash", "mb-1")
-        second = artist_candidate("lastfm", "ASH", "mb-1")
+        second = artist_candidate("lastfm", "Ash Band", "mb-1")
         self.assertTrue(same_entity(first, second))
 
     def test_homonyms_with_different_known_mbids_stay_separate(self):
@@ -131,6 +131,12 @@ class StoredMbidOwnershipTests(unittest.TestCase):
         keys = self.owned_with_mbids()
         self.assertTrue(keys.owns(artist_candidate("musicbrainz", "Ash", "mb-ash")))
         self.assertFalse(keys.owns(artist_candidate("musicbrainz", "Ash", "mb-other")))
+
+    def test_artist_alias_with_an_owned_mbid_is_not_emitted(self):
+        keys = self.owned_with_mbids()
+        alias = artist_candidate("musicbrainz", "Ash Band", "mb-ash")
+        self.assertEqual(keys.owned_artist(alias)["id"], "ar1")
+        self.assertEqual(fresh_candidates([alias], query="ash", owned=keys, emitted=[]), [])
 
     def test_album_matches_by_release_group_mbid(self):
         keys = self.owned_with_mbids()
