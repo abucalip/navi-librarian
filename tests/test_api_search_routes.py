@@ -487,11 +487,10 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         body = self.client.get("/api/albums/radiohead/kid a").json()
         self.assertEqual(body["sections"]["album"]["album"]["id"], "al1")
         self.assertTrue(body["sections"]["album"]["album"]["owned"])
-        # The provider lists "Found"; the library's song "Kid A" matches no track and is appended as owned.
+        # The provider lists only "Found" with zero overlap against the owned album, so it is rejected in favor of the index tracks.
         self.assertEqual([(t["title"], t["owned"]) for t in body["sections"]["tracks"]["items"]],
-                         [("Found", False), ("Kid A", True)])
-        self.assertNotIn("navidrome_id", body["sections"]["tracks"]["items"][0])
-        self.assertEqual(body["sections"]["tracks"]["items"][1]["navidrome_id"], "s1")
+                         [("Kid A", True)])
+        self.assertEqual(body["sections"]["tracks"]["items"][0]["navidrome_id"], "s1")
         self.assertEqual(set(body["sections"]), {"album", "album_artists", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
 
     def test_provider_matched_track_uses_local_playback_metadata(self):
