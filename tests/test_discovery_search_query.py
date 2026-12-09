@@ -94,6 +94,7 @@ class LibraryAlbumsPageTests(unittest.TestCase):
     def test_query_matches_album_or_artist_name(self):
         self.assertEqual(self.names(query="radio"), ["Kid A", "Pablo Honey"])
         self.assertEqual(self.names(query="1977"), ["1977"])
+        self.assertEqual(self.names(query="radiohead kid a"), ["Kid A"])
 
     def test_artist_added_is_the_newest_album(self):
         items, _, _ = library_page(self.data(), query="", sort="added", offset=0, limit=60)
@@ -135,6 +136,27 @@ def sample_data():
 
 
 class SearchOwnedTests(unittest.TestCase):
+    def test_artist_and_title_words_can_match_across_fields(self):
+        data = sample_data()
+        self.assertEqual(
+            [row["id"] for row in search_owned(data, "kid a radiohead", ["album"])["album"]],
+            ["al1"],
+        )
+        self.assertEqual(
+            [row["id"] for row in search_owned(data, "radiohead karma police", ["song"])["song"]],
+            ["s1"],
+        )
+        self.assertEqual(search_owned(data, "radiohead kid a unrelated", ["album", "song"]),
+                         {"album": [], "song": []})
+
+    def test_exact_title_ranks_before_a_combined_match(self):
+        data = build_owned_data(generation="g", built_at=0, artists=[], songs=[], albums=[
+            {"id": "mixed", "artist": "Miles Davis", "album": "'Round About Midnight"},
+            {"id": "exact", "artist": "Another Artist", "album": "Miles Davis Round About Midnight"},
+        ])
+        found = search_owned(data, "miles davis round about midnight", ["album"])["album"]
+        self.assertEqual([row["id"] for row in found], ["exact", "mixed"])
+
     def test_exact_then_prefix_then_contains_then_name(self):
         data = sample_data()
         found = search_owned(data, "ash", ["artist"], limit=10)["artist"]
