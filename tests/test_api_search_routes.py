@@ -492,7 +492,7 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
                          [("Found", False), ("Kid A", True)])
         self.assertNotIn("navidrome_id", body["sections"]["tracks"]["items"][0])
         self.assertEqual(body["sections"]["tracks"]["items"][1]["navidrome_id"], "s1")
-        self.assertEqual(set(body["sections"]), {"album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
+        self.assertEqual(set(body["sections"]), {"album", "album_artists", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
 
     def test_provider_matched_track_uses_local_playback_metadata(self):
         self.network.deezer_tracks = lambda *_: [
@@ -535,7 +535,7 @@ class AlbumAndUnownedArtistRouteTests(SearchRouteTests):
         self.assertEqual(names[0], "capabilities")
         self.assertEqual(names[-1], "done")
         self.assertEqual({d["section"] for n, d in parse_sse(response.text) if n == "section"},
-                         {"album", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
+                         {"album", "album_artists", "year", "genre", "description", "tracks", "similar_artists", "similar_albums"})
 
     def test_unknown_key_with_a_name_is_served_as_an_unowned_artist(self):
         body = self.client.get("/api/artists/portishead", params={"name": "Portishead", "mbid": "mb-p"}).json()
