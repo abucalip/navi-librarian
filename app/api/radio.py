@@ -211,13 +211,12 @@ def _resolve_album_in_background(station_id: str, raw: str, artist: str, title: 
         return
 
     def _run() -> None:
-        album: str | None = None
         try:
             found = lookup_recording_album(artist, title)
-            if found and found.get("album"):
-                album = str(found["album"]).strip() or None
         except Exception:
-            pass
+            radio_now.NOW.release_album_lookup(station_id, raw)
+            return
+        album = str(found["album"]).strip() or None if found and found.get("album") else None
         radio_now.NOW.remember_resolved_album(station_id, raw, album)
 
     threading.Thread(target=_run, daemon=True).start()

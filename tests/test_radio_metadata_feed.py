@@ -38,7 +38,7 @@ def test_detect_from_stream_url_broadcasters():
     fip = metadata_feed.detect_from_stream_url("https://icecast.radiofrance.fr/fip-midfi.mp3")
     assert fip == metadata_feed.FeedSpec(
         kind="radio_france",
-        url="https://api.radiofrance.fr/livemeta/live/7/webrf_fip_player",
+        url="https://api.radiofrance.fr/livemeta/pull/7",
         source="auto",
         channel="7",
     )
@@ -88,10 +88,32 @@ def test_resolve_custom_metadata_url_and_ssrf_refusal():
     rf = metadata_feed.resolve_custom_metadata_url("https://www.radiofrance.fr/fip/radio-monde")
     assert rf == metadata_feed.FeedSpec(
         kind="radio_france",
-        url="https://api.radiofrance.fr/livemeta/live/69/webrf_fip_player",
+        url="https://api.radiofrance.fr/livemeta/pull/69",
         source="custom",
         channel="69",
     )
+
+
+def test_parse_radio_france_pull_extracts_album():
+    payload = json.dumps({
+        "levels": [{"items": ["s1", "s2"], "position": 1}],
+        "steps": {
+            "s2": {
+                "title": "Tribal war",
+                "authors": "Black Roots",
+                "titreAlbum": "In session",
+                "visual": "https://www.radiofrance.fr/s3/example/400x400.jpg",
+                "end": 1700000120,
+            }
+        },
+    }).encode("utf-8")
+    track = metadata_feed.parse_radio_france(payload, wall_clock=lambda: 1700000000.0)
+    assert track is not None
+    assert track.artist == "Black Roots"
+    assert track.title == "Tribal War"
+    assert track.album == "In Session"
+    assert track.cover_url == "https://www.radiofrance.fr/s3/example/400x400.jpg"
+    assert track.next_refresh_seconds == 120.0
 
     ice = metadata_feed.resolve_custom_metadata_url("https://radio.example.org/status-json.xsl")
     assert ice.kind == "icecast_shoutcast"
