@@ -1,6 +1,7 @@
 """Album page sections: owned tracks, the tracklist race, and similar albums."""
 import time
 import unittest
+from unittest.mock import patch
 
 from discovery.search.album_page import album_sections, find_album, mark_owned_tracks, owned_tracks
 from discovery.search.artist_sections import ArtistNetwork
@@ -109,6 +110,41 @@ class OwnedAlbumTests(unittest.TestCase):
         tracks = owned_tracks(owned(), "al1")
         self.assertEqual([t["title"] for t in tracks], ["Everything In Its Right Place", "The National Anthem"])
         self.assertEqual(tracks[0]["duration_seconds"], 251)
+
+    def test_compilation_skips_artist_enrichment_and_keeps_library_genre(self):
+        data = owned()
+        album = {**data.albums[0], "artist": "Various Artists"}
+        with (
+            patch("discovery.search.album_page.similar_items") as similar,
+            patch("discovery.search.album_page.similar_albums") as similar_albums,
+            patch("discovery.search.album_page.tag_items") as tags,
+        ):
+            for genre in (None, "Jazz"):
+                sections = run(make_network(), data, album={**album, "genre": genre})
+                for section in ("genre", "similar_artists", "similar_albums"):
+                    self.assertTrue(sections[section]["available"])
+                    self.assertTrue(sections[section]["complete"])
+                self.assertEqual(sections["genre"]["genre"], genre.lower() if genre else None)
+                self.assertEqual(sections["similar_artists"]["items"], [])
+                self.assertEqual(sections["similar_albums"]["items"], [])
+            similar.assert_not_called()
+            similar_albums.assert_not_called()
+            tags.assert_not_called()
+
+    def test_track_artists_survive_provider_matching_and_library_extras(self):
+        data = owned()
+        provider = [
+            track(1, "Everything In Its Right Place"),
+            {**track(3, "Bonus Track"), "artist": "Provider Artist"},
+        ]
+        self.assertEqual([song["artist"] for song in owned_tracks(data, "al1")], ["Radiohead", "Radiohead"])
+        marked = mark_owned_tracks(provider, list(data.songs))
+        self.assertEqual([(item["artist"], item["owned"]) for item in marked], [
+            ("Radiohead", True), ("Provider Artist", False), ("Radiohead", True),
+        ])
+        provider[0]["artist"] = "Guest Artist"
+        placeholder = {**data.songs[1], "artist": "Various Artists"}
+        self.assertEqual(mark_owned_tracks(provider, [placeholder])[0]["artist"], "Guest Artist")
 
     def test_owned_album_page_needs_no_tracklist_provider(self):
         data = owned()

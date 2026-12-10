@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from discovery.search.album_artists import local_album_artists, network_album_artists
 from discovery.search.album_page import album_sections
 from discovery.search.artist_identity import ArtistIdentities
-from discovery.search.index import OwnedData
+from discovery.search.index import OwnedData, song_entry
 from discovery.search.normalize import normalize_key
 
 
@@ -16,14 +16,16 @@ def _artist(aid: str, name: str, *, mbid: str | None = None) -> dict:
     return {"id": aid, "name": name, "key": normalize_key(name), "album_count": 1, "mbid": mbid}
 
 
-def _owned_data(artists: list[dict], albums: list[dict] | None = None) -> OwnedData:
+def _owned_data(
+    artists: list[dict], albums: list[dict] | None = None, *, songs: tuple[dict, ...] = (),
+) -> OwnedData:
     by_id = {a["id"]: a for a in artists}
     return OwnedData(
         generation=1,
         built_at=0.0,
         artists=tuple(artists),
         albums=tuple(albums or ()),
-        songs=(),
+        songs=songs,
         artists_by_id=by_id,
         original_artists=by_id,
         artist_identities=ArtistIdentities(),
@@ -131,6 +133,33 @@ def test_network_album_artists_does_not_split_single_mb_band_credit():
 
 def test_various_artists_never_splits():
     assert local_album_artists(None, None, "Various Artists") == []
+
+
+def test_various_artists_resolves_owned_track_artists_in_disc_and_track_order():
+    album = {"id": "al1", "artist": "Various Artists"}
+    artists = [_artist("a1", "Bill Evans"), _artist("a2", "Jim Hall"), _artist("va", "Various Artists")]
+    rows = [
+        ("al1", 2, 1, "Bill Evans"),
+        ("al1", 1, 3, "bill evans"),
+        ("al1", 1, 2, "Jim Hall"),
+        ("al1", 1, 1, "Various Artists"),
+        ("al1", 1, 4, ""),
+        ("al1", 1, 5, "Unknown artist"),
+        ("other", 1, 1, "Another Artist"),
+    ]
+    songs = tuple(
+        song_entry({"id": str(i), "title": f"Song {i}", "albumId": aid, "discNumber": disc,
+                    "track": track, "artist": name})
+        for i, (aid, disc, track, name) in enumerate(rows)
+    )
+    data = _owned_data([*artists, _artist("a3", "Another Artist")], [album], songs=songs)
+
+    items = local_album_artists(data, album, album["artist"])
+    assert [(item["id"], item["name"], item["owned"]) for item in items] == [
+        ("a2", "Jim Hall", True), ("a1", "Bill Evans", True),
+    ]
+    one_artist = _owned_data(artists[:1], [album], songs=songs)
+    assert local_album_artists(one_artist, album, album["artist"]) == []
 
 
 def test_album_sections_emits_album_artists_for_owned_without_network():

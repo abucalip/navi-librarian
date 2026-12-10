@@ -18,6 +18,12 @@ def disc_of(song: dict[str, Any]) -> int:
     return song.get("disc_number") or 1
 
 
+def track_order(song: dict[str, Any]) -> tuple[int, bool, int, str]:
+    """Order library songs by disc, then track number, with unnumbered songs last on each disc."""
+    number = song.get("track_number")
+    return disc_of(song), number is None, number or 0, song["name"].casefold()
+
+
 def is_multi_disc(songs: Iterable[dict[str, Any]]) -> bool:
     return len({disc_of(song) for song in songs}) > 1
 
