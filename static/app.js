@@ -7119,6 +7119,18 @@ function buildListeningRoomSimilarArtist(item) {
   return row;
 }
 
+function isVariousArtists(name) {
+  const normalized = (name || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim();
+  return ['various artists', 'various artist', 'various', 'v a'].includes(normalized);
+}
+
+function setAlbumSimilarSections(artist) {
+  const hidden = isVariousArtists(artist);
+  for (const id of ['albumSimilarArtistsHeading', 'albumSimilarAlbumsHeading']) {
+    $(id).closest('section').hidden = hidden;
+  }
+}
+
 function renderAlbum(target) {
   const view = libraryView;
   const seq = ++view.albumSeq;
@@ -7148,6 +7160,7 @@ function renderAlbum(target) {
   const artistsBox = $('albumArtistsSection');
   if (artistsBox) artistsBox.hidden = true;
   $('albumSimilarAlbumsAll').hidden = true;
+  setAlbumSimilarSections(target.artist);
   resetAlbumTabs();
   setAlbumDescription(null);
   if (isListeningRoom()) {
@@ -7379,10 +7392,14 @@ function buildTrackRow(track, index) {
   const row = document.createElement('li');
   row.className = 'track';
   addTextElement(row, 'span', 'track-number', track.track_number || index + 1);
-  addTextElement(row, 'span', 'track-title', track.title);
+  const album = albumPage.album;
+  const title = addTextElement(row, 'span', 'track-title', track.title);
+  const trackArtist = track.artist?.trim();
+  if (isVariousArtists(album?.artist) && trackArtist && !isVariousArtists(trackArtist)) {
+    addTextElement(title, 'span', 'track-artist', trackArtist);
+  }
   addTextElement(row, 'span', 'track-duration', formatDuration(track.duration_seconds));
   // A song the library lacks gets its own Get, once the album it belongs to is known.
-  const album = albumPage.album;
   row.append(track.owned ? buildOwnedCheck()
     : album && !albumPage.target.browseOnly ? wrapInActionGroup(createTrackGetButton({
         artist: album.artist, album: album.name, title: track.title,
@@ -7439,6 +7456,7 @@ function applyAlbumSection(section, target) {
     if (isListeningRoom() && album.artist) artist.prepend(window.listeningRoomHome.artistPhoto(album.artist));
     setAlbumPagePlatformLinks(album.artist, album.name, album.release_group_mbid);
     albumPage.album = album;
+    setAlbumSimilarSections(album.artist);
     setAlbumAction(album);
     zineHook('renderZineAlbum');
     return true;

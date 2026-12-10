@@ -17,6 +17,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
 from typing import Any
 
+from discovery.recommendations import is_various_artists
 from discovery.search.album_artists import local_album_artists, network_album_artists
 from discovery.search.artist_identity import compound_credit, primary_artist_name
 from discovery.search.artist_sections import (
@@ -31,7 +32,7 @@ from discovery.search.artist_sections import (
 from discovery.search.cache import (
     SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate, run_noting_stale, with_fetched_at,
 )
-from discovery.search.disc_layout import disc_of, is_multi_disc, place_unmatched
+from discovery.search.disc_layout import disc_of, is_multi_disc, place_unmatched, track_order
 from discovery.search.album_position import library_position
 from discovery.search.index import OwnedData
 from discovery.search.merge import OwnedKeys
@@ -90,7 +91,7 @@ def _resolve_owned_artist(
 def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
     songs = sorted(
         (s for s in data.songs if s["album_id"] == album_id),
-        key=lambda s: (disc_of(s), s["track_number"] is None, s["track_number"] or 0, s["name"].casefold()),
+        key=track_order,
     )
     seen_on_disc: dict[int, int] = {}
     tracks = []
@@ -98,7 +99,7 @@ def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
         disc = disc_of(s)
         seen_on_disc[disc] = seen_on_disc.get(disc, 0) + 1
         track = {**playback_fields(s), "track_number": s["track_number"] or seen_on_disc[disc], "title": s["name"],
-                 "duration_seconds": s["duration"] or 0, "owned": True}
+                 "duration_seconds": s["duration"] or 0, "artist": s.get("artist"), "owned": True}
         tracks.append(track)
     return tracks
 
@@ -116,6 +117,13 @@ def titles_alike(a: str, b: str) -> bool:
     if len(short) >= 2 and short <= long:
         return True
     return SequenceMatcher(None, a, b).ratio() >= TITLE_LIKENESS
+
+
+def _matched_artist(track: dict[str, Any], song: dict[str, Any]) -> str | None:
+    local = song.get("artist")
+    if local and not is_various_artists(local):
+        return local
+    return track.get("artist") or local
 
 
 def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -168,6 +176,7 @@ def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]
         {
             **track, **playback_fields(matched[index]), "owned": True,
             "track_number": matched[index]["track_number"] or track["track_number"],
+            "artist": _matched_artist(track, matched[index]),
         } if index in matched else {**track, "owned": False}
         for index, track in enumerate(provider)
     ]
@@ -175,12 +184,13 @@ def mark_owned_tracks(provider: list[dict[str, Any]], songs: list[dict[str, Any]
         known = {i: (disc_of(song), song["track_number"] or provider[i]["track_number"]) for i, song in matched.items()}
         for index, (disc, number) in place_unmatched(len(provider), known).items():
             items[index]["disc_number"], items[index]["track_number"] = disc, number
-    extras = sorted(unmatched, key=lambda s: (disc_of(s), s["track_number"] is None, s["track_number"] or 0, s["name"].casefold()))
+    extras = sorted(unmatched, key=track_order)
     for song in extras:
         extra = {
             **playback_fields(song),
             "track_number": song["track_number"] or len(items) + 1,
-            "title": song["name"], "duration_seconds": song["duration"] or 0, "owned": True,
+            "title": song["name"], "duration_seconds": song["duration"] or 0,
+            "artist": song.get("artist"), "owned": True,
         }
         items.append(extra)
     if multi and matched:
@@ -389,19 +399,24 @@ def album_sections(
         yield _available("tracks", "items", early_tracks)
 
     shown_artist = album["artist"] if album else artist
+    various_artists = is_various_artists(shown_artist)
     early_artists = local_album_artists(data, album, shown_artist)
     needs_network_artists = (
-        network is not None and not early_artists and compound_credit(shown_artist)
+        network is not None and not various_artists and not early_artists and compound_credit(shown_artist)
     )
     if not needs_network_artists:
         yield _available("album_artists", "items", early_artists)
+
+    if various_artists:
+        yield _available("similar_artists", "items", [])
+        yield _available("similar_albums", "items", [])
+    if library_genre or various_artists:
+        yield _available("genre", "genre", library_genre.casefold() if library_genre else None)
 
     known_year = album["year"] if album else year
     if network is None:
         if not early_tracks:
             yield _available("tracks", "items", [])
-        if library_genre:
-            yield _available("genre", "genre", library_genre.casefold())
         if known_year is not None or cached_year is not None:
             yield _available("year", "year", known_year if known_year is not None else cached_year)
         if cached_description:
@@ -510,15 +525,14 @@ def album_sections(
     try:
         pending = {
             submit(tracks_job): "tracks",
-            submit(similar_job): "similar_artists",
             submit(description_job): "description",
         }
         if needs_network_artists:
             pending[submit(album_artists_job)] = "album_artists"
-        if library_genre:
-            yield _available("genre", "genre", library_genre.casefold())
-        else:
-            pending[submit(genre_job)] = "genre"
+        if not various_artists:
+            pending[submit(similar_job)] = "similar_artists"
+            if not library_genre:
+                pending[submit(genre_job)] = "genre"
         if known_year is not None:
             yield _available("year", "year", known_year)
         else:

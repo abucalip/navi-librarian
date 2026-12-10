@@ -13,6 +13,7 @@ from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import _VARIOUS_ARTISTS, compound_credit
 from discovery.search.artist_sections import ArtistNetwork
 from discovery.search.cache import SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate
+from discovery.search.disc_layout import track_order
 from discovery.search.index import OwnedData
 from discovery.search.normalize import normalize_key, normalize_mbid
 from discovery.search.query import artwork_url
@@ -93,12 +94,25 @@ def _split_compound_names(name: str) -> list[str]:
     return candidates
 
 
+def _track_artists(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
+    songs = sorted((song for song in data.songs if song["album_id"] == album_id), key=track_order)
+    artists: dict[str, dict[str, Any]] = {}
+    for song in songs:
+        name = song.get("artist")
+        if not name or is_various_artists(name):
+            continue
+        owned = _find_owned_artist(data, name)
+        if owned is not None and not is_various_artists(owned["name"]):
+            artists[owned["id"]] = owned
+    return [_artist_item(artist, artist["name"]) for artist in artists.values()] if len(artists) >= 2 else []
+
+
 def local_album_artists(
     data: OwnedData | None, album: dict[str, Any] | None, shown_artist: str,
 ) -> list[dict[str, Any]]:
-    """Resolve 2+ artists from Navidrome's structured artist_ids or a guarded local split."""
+    """Resolve 2+ artists from compilation tracks, structured artist IDs, or a guarded local split."""
     if is_various_artists(shown_artist):
-        return []
+        return _track_artists(data, album["id"]) if data is not None and album is not None else []
     if data is not None and album is not None:
         canonical = data.artist_identities.canonical
         resolved: list[dict[str, Any]] = []
