@@ -13,6 +13,8 @@ import unicodedata
 from pathlib import Path
 from typing import Callable, Any
 
+from acquisition.multi_peer import valid_inventory
+
 _INVALID_FS_CHARS = frozenset('<>:"|?*')
 
 
@@ -84,9 +86,11 @@ def match_completed_album_files(
     matched: dict[str, Path] = {}
     expected_by_name: dict[str, tuple[str, int]] = {}
 
+    if not valid_inventory(candidate):
+        return None
     for item in candidate.get("files", []):
-        if item.get("skipped"):
-            continue
+        if item.get("skipped") or item.get("unassigned"):
+            return None
         name = str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1]
         if not name:
             continue
@@ -98,7 +102,7 @@ def match_completed_album_files(
         # A missing/zero size could mistake a partial transfer for a completed track.
         if size <= 0:
             return None
-        if key in expected_by_name and expected_by_name[key][1] != size:
+        if key in expected_by_name:
             return None
         expected_by_name.setdefault(key, (name, size))
 

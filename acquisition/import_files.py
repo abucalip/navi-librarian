@@ -7,7 +7,9 @@ when it is safe to do so.
 """
 from __future__ import annotations
 
+from collections import Counter
 import errno
+import hashlib
 import json
 import os
 import shutil
@@ -16,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+from acquisition.multi_peer import valid_inventory
 from acquisition.completion import match_completed_album_files
 
 
@@ -139,7 +142,8 @@ def import_matched_album_files(
 
     matcher = match_files or match_completed_album_files
     matched = matcher(source_root, candidate)
-    if not matched:
+    if not matched or (candidate.get("files") and (
+            not valid_inventory(candidate) or len(matched) != len(candidate["files"]))):
         raise OSError("Expected tracks no longer match files in the completed folder")
 
     manifest_name = ".navidrome-import.json"
@@ -240,6 +244,25 @@ def import_matched_album_files(
                 }
             finally:
                 os.close(file_fd)
+
+        # Only equal-length files can be byte-identical. Read through the pinned
+        # directory before staging so a refusal leaves every original untouched.
+        sizes = Counter(info["size"] for info in source_files.values())
+        digests = set()
+        for info in source_files.values():
+            if sizes[info["size"]] < 2:
+                continue
+            fd = os.open(info["source_name"], os.O_RDONLY | _NOFOLLOW | os.O_NONBLOCK, dir_fd=source_fd)
+            with os.fdopen(fd, "rb") as stream:
+                opened = os.fstat(fd)
+                if (opened.st_dev, opened.st_ino) != (info["device"], info["inode"]):
+                    raise OSError("Track changed before duplicate verification")
+                digest = hashlib.sha256()
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(block)
+                if digest.digest() in digests:
+                    raise OSError("Byte-identical album tracks require review")
+                digests.add(digest.digest())
 
         manifest_data = {
             "source": str(source_root),

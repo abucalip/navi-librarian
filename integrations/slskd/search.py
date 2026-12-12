@@ -263,17 +263,13 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
             if track_identity(item["filename"])
         }
         unique_track_count = len(unique_tracks)
-        # Allow modest search/catalog mismatch: require at least 70% of an expected
-        # track count (minimum 3), or 5 unique tracks when catalog count is unknown.
-        # This still rejects tiny partial folders without blocking short releases.
-        minimum_required = (
-            max(3, (int(expected_track_count) * 7 + 9) // 10)
-            if expected_track_count else 5
-        )
+        # Keep partial folders in the results for review and multi-peer assembly.
+        minimum_required = int(expected_track_count or 5)
         score = 0.55 * (1.0 if any(x["album_in_path"] for x in files) else 0.65)
         score += 0.25 * (1.0 if any(x["artist_match"] for x in files) else 0.0)
         score += 0.20 * min(unique_track_count / 8.0, 1.0)
-        complete_enough = unique_track_count >= minimum_required
+        complete_enough = (unique_track_count == minimum_required if expected_track_count
+                           else unique_track_count >= minimum_required)
         candidates.append({
             "username": username,
             "folder": folder_path.rsplit("/", 1)[-1],
@@ -281,6 +277,7 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
             "unique_track_count": unique_track_count,
             "expected_track_count": expected_track_count,
             "complete_enough": complete_enough,
+            "artist_match": artist_evidence,
             "files": files,
             "average_quality_rank": round(avg_rank, 3),
             "upload_speed": max((x["upload_speed"] for x in files), default=0),
@@ -290,6 +287,8 @@ def extract_candidates(payload, artist, album, priority, expected_track_count=No
             "clear_match": bool(artist_evidence and album_evidence and complete_enough and score >= 0.72),
             "eligibility_reason": (
                 "eligible" if artist_evidence and album_evidence and complete_enough and score >= 0.72
+                else f"{unique_track_count} unique tracks; expected {minimum_required}"
+                if expected_track_count and not complete_enough
                 else f"only {unique_track_count} unique tracks; need at least {minimum_required}"
                 if not complete_enough else "album/artist match confidence below threshold"
             ),

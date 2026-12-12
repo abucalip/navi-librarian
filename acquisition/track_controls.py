@@ -4,11 +4,11 @@ from __future__ import annotations
 import os
 import re
 import threading
-from urllib.parse import quote
 
 import httpx
 
 from acquisition import multi_peer
+from acquisition.lifecycle import queue_failure_action
 from integrations.slskd import transfers
 
 AUTO_SWITCH_SPEED_THRESHOLD_BPS = 102_400  # 100 KB/s
@@ -306,43 +306,6 @@ def _find_job(runtime, artist: str, album: str) -> dict | None:
     return None
 
 
-def _cancel_single_transfer(base_url: str, headers: dict, peer: str, track_id: str, *, runtime, http_client=httpx) -> bool:
-    """Cancel a single file transfer on slskd if currently tracked."""
-    try:
-        tracked = runtime.download_transfer_files(base_url, headers, peer)
-    except Exception:
-        return False
-    for rec in tracked:
-        if basename_key(rec.get("filename")) == track_id and rec.get("id"):
-            try:
-                resp = http_client.delete(
-                    f"{base_url}/api/v0/transfers/downloads/{quote(peer, safe='')}/{quote(str(rec['id']), safe='')}",
-                    params={"remove": "false"},
-                    headers=headers,
-                    timeout=8,
-                )
-                return resp.status_code < 400 or resp.status_code == 404
-            except Exception:
-                return False
-    return True
-
-
-def _match_track_in_peer_files(target_track_id: str, target_title: str, target_num: str, peer_files: list[dict]) -> dict | None:
-    """Find the best matching file in a candidate peer's file list."""
-    for f in peer_files:
-        if basename_key(f.get("filename")) == target_track_id:
-            return f
-    norm_title = re.sub(r"[^a-z0-9]+", " ", target_title.casefold()).strip()
-    for f in peer_files:
-        num, title = parse_track_display(f.get("filename") or "")
-        cand_title = re.sub(r"[^a-z0-9]+", " ", title.casefold()).strip()
-        if norm_title and cand_title and (norm_title == cand_title or norm_title in cand_title or cand_title in norm_title):
-            return f
-        if target_num and num and target_num == num:
-            return f
-    return None
-
-
 def list_track_candidates(runtime, artist: str, album: str, track_id: str) -> dict:
     """Return ranked alternate peer candidates for a single track in an active download."""
     job = _find_job(runtime, artist, album)
@@ -424,25 +387,37 @@ def swap_track_source(
         target_file = files[idx]
         old_peer = str(target_file.get("peer_override") or candidate.get("username") or "")
 
-        if not target_username or not target_filename:
-            cands = list_track_candidates(runtime, artist, album, track_key)
-            if not cands.get("ok") or not cands.get("candidates"):
-                return {"ok": False, "error": "No alternate peer available for this track."}
-            chosen = cands["candidates"][0]
-            target_username = chosen["username"]
-            target_filename = chosen["filename"]
-            target_size = chosen["size"]
+        options = list_track_candidates(runtime, artist, album, track_key).get("candidates", [])
+        chosen = next((option for option in options
+                       if (not target_username or option["username"] == target_username)
+                       and (not target_filename or option["filename"] == target_filename)), None)
+        if not chosen or target_file.get("retained") or not multi_peer.valid_inventory(candidate):
+            return {"ok": False, "error": "No verified alternate peer available for this track."}
+        target_username = chosen["username"]
+        target_filename = chosen["filename"]
+        target_size = chosen["size"]
+        candidate.setdefault("intended_tracks", multi_peer.album_keys(files))
 
         base_url, api_key, _ = runtime.slskd_config()
         headers = {"X-API-KEY": api_key}
+        if not multi_peer.available_on_peer(base_url, headers, target_username, target_filename,
+                                            runtime.download_transfer_files):
+            return {"ok": False, "error": "Alternate transfer already present or unavailable."}
         if old_peer and not target_file.get("unassigned"):
             # Guardrail: cancel and confirm before enqueueing on a new peer.
-            if not _cancel_single_transfer(base_url, headers, old_peer, track_key, runtime=runtime, http_client=http_client):
+            if not multi_peer.cancel_peer_track_transfer(
+                    base_url, headers, old_peer, target_file["filename"],
+                    download_transfer_files=runtime.download_transfer_files, http_client=http_client):
                 return {"ok": False, "error": f"Could not confirm cancellation on {old_peer}; aborted swap to avoid duplicate downloads."}
 
         queue_payload = [{"filename": target_filename, "size": int(target_size or target_file.get("size") or 0)}]
+        uncertain = False
         try:
             transfers.queue_download_files(base_url, headers, target_username, queue_payload, http_client=http_client)
+        except httpx.HTTPError as exc:
+            if queue_failure_action(exc) != "uncertain":
+                return {"ok": False, "error": f"Could not enqueue track on {target_username}: {type(exc).__name__}"}
+            uncertain = True
         except Exception as exc:
             return {"ok": False, "error": f"Could not enqueue track on {target_username}: {type(exc).__name__}"}
 
@@ -453,6 +428,8 @@ def swap_track_source(
         target_file["skipped"] = False
         target_file["unassigned"] = False
         target_file["note"] = "Auto-switched (<100 KB/s for 10s)" if auto else "Swapped source"
+        if uncertain:
+            target_file["note"] = "Monitoring unconfirmed queue request"
         files[idx] = target_file
         candidate["files"] = files
         peer_folders = dict(candidate.get("peer_folders") or {})
@@ -504,6 +481,16 @@ def retry_track(runtime, artist: str, album: str, track_id: str, *, http_client=
 
         base_url, api_key, _ = runtime.slskd_config()
         headers = {"X-API-KEY": api_key}
+        if target_file.get("unassigned") and target_file.get("skipped"):
+            target_file["skipped"] = False
+            target_file["note"] = "Waiting for assignment"
+            candidate["files"] = files
+            runtime.save_job(artist, album, "downloading", dict(job.get("details") or {}),
+                             candidate=candidate, settings=job.get("settings"))
+            return {"ok": True, "status": "retried", "track_id": track_key, "peer": peer}
+        if target_file.get("retained") or target_file.get("unassigned") or not multi_peer.available_on_peer(
+                base_url, headers, peer, target_file["filename"], runtime.download_transfer_files):
+            return {"ok": False, "error": "Track is already present or unavailable for retry."}
         queue_payload = [{"filename": target_file["filename"], "size": int(target_file.get("size") or 0)}]
         try:
             transfers.queue_download_files(base_url, headers, peer, queue_payload, http_client=http_client)
@@ -538,8 +525,11 @@ def skip_track(runtime, artist: str, album: str, track_id: str, *, http_client=h
         peer = str(target_file.get("peer_override") or candidate.get("username") or "")
         base_url, api_key, _ = runtime.slskd_config()
         headers = {"X-API-KEY": api_key}
-        if peer:
-            _cancel_single_transfer(base_url, headers, peer, track_key, runtime=runtime, http_client=http_client)
+        if peer and not target_file.get("unassigned"):
+            if not multi_peer.cancel_peer_track_transfer(
+                    base_url, headers, peer, target_file["filename"],
+                    download_transfer_files=runtime.download_transfer_files, http_client=http_client):
+                return {"ok": False, "error": "Could not confirm track cancellation."}
 
         target_file["skipped"] = True
         target_file["note"] = "Skipped"

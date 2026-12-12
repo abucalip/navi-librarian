@@ -17,7 +17,8 @@ class _FakeResponse:
 
 
 class _FakeHTTP:
-    def __init__(self):
+    def __init__(self, runtime=None):
+        self.runtime = runtime
         self.posts = []
         self.deletes = []
 
@@ -27,6 +28,11 @@ class _FakeHTTP:
 
     def delete(self, url, params=None, headers=None, timeout=None):
         self.deletes.append((url, params))
+        if self.runtime:
+            for rows in self.runtime._tracked.values():
+                for row in rows:
+                    if url.endswith("/" + row["id"]):
+                        row["state"] = "Completed, Cancelled"
         return _FakeResponse(200)
 
 
@@ -125,7 +131,7 @@ def test_swap_track_source_cancels_old_and_queues_new_peer():
         ]
     }
     runtime = _FakeRuntime([job], tracked)
-    http = _FakeHTTP()
+    http = _FakeHTTP(runtime)
 
     cands = track_controls.list_track_candidates(runtime, "Portishead", "Dummy", "01 mysterons.flac")
     assert cands["ok"] is True
@@ -157,7 +163,7 @@ def test_retry_and_skip_track():
         },
     }
     runtime = _FakeRuntime([job], {"vinyl_ripper": [{"id": "uuid-1", "filename": "Dummy/01 Mysterons.flac"}]})
-    http = _FakeHTTP()
+    http = _FakeHTTP(runtime)
 
     skip_res = track_controls.skip_track(runtime, "Portishead", "Dummy", "01 mysterons.flac", http_client=http)
     assert skip_res["ok"] is True

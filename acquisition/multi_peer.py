@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import os
 import re
+import unicodedata
 from statistics import median
 from typing import Any, Callable
 from urllib.parse import quote
 
+import httpx
+
+from acquisition.lifecycle import queue_failure_action
 from acquisition.peer_reputation import ActivePeerRegistry, PeerReputationStore
 from integrations.slskd import transfers
 
@@ -56,15 +60,62 @@ def _is_safe_relative_remote_path(filename: Any) -> bool:
 
 def _parse_track_parts(filename: Any) -> tuple[str, str]:
     base = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-    stem = os.path.splitext(base)[0]
-    match = re.match(r"^\s*(\d{1,3})\s*[-._)\s]+\s*(.+)$", stem)
-    if match:
-        return match.group(1).zfill(2), match.group(2).strip()
-    return "", stem.strip() or base
+    stem = unicodedata.normalize("NFKC", os.path.splitext(base)[0]).casefold().strip()
+    disc = re.match(r"^(?:(?:cd|disc)\s*)?(\d{1,2})[-._](\d{1,3})[-._)\s]+(.+)$", stem)
+    if disc:
+        return f"{int(disc[1])}:{int(disc[2])}", disc[3]
+    track = re.match(r"^(\d{1,3})(?:[-._)\s]+(.+))?$", stem)
+    if track:
+        return str(int(track[1])), track[2] or ""
+    return "", stem
 
 
-def _norm_title(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", title.casefold()).strip()
+def title_words(title):
+    return " ".join(re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold()))
+
+
+def track_key(filename: str) -> str:
+    """Keep disc/track position and the entire Unicode title independent of peer paths."""
+    position, title = _parse_track_parts(filename)
+    words = title_words(title)
+    return f"{position}|{words}" if position or words else ""
+
+
+def album_keys(files):
+    return [track_key(item.get("filename")) for item in files]
+
+
+def valid_inventory(candidate):
+    """Compare the transfer inventory with the original selection, including after recovery."""
+    files = candidate.get("files") or []
+    keys = album_keys(files)
+    if not keys or not all(keys) or len(set(keys)) != len(keys):
+        return False
+    if "intended_tracks" in candidate and sorted(keys) != sorted(candidate["intended_tracks"]):
+        return False
+    try:
+        expected = int(candidate.get("expected_track_count") or 0)
+    except (ValueError, TypeError):
+        return False
+    if expected and len(keys) != expected:
+        return False
+    positions = [key.split("|", 1)[0] for key in keys]
+    numbered = [pos for pos in positions if pos]
+    if len(set(numbered)) != len(numbered):
+        return False
+    if numbered and (expected or "intended_tracks" in candidate or candidate.get("assembled_from_partials")):
+        if len(numbered) != len(keys):
+            return False
+        discs = {}
+        for pos in numbered:
+            disc, _, number = pos.rpartition(":")
+            discs.setdefault(disc, set()).add(int(number))
+        if "" in discs and len(discs) > 1:
+            return False
+        if "" not in discs and set(discs) != {str(i + 1) for i in range(len(discs))}:
+            return False
+        return all(nums == set(range(1, len(nums) + 1)) for nums in discs.values())
+    return True
 
 
 def _canonical_tier(tier: str) -> str:
@@ -131,11 +182,9 @@ def match_track_in_files(
 ) -> dict[str, Any] | None:
     """Find a format- and size-compatible matching track in another peer's file list."""
     target_name = str(target_file.get("filename") or "")
-    target_key = basename_key(target_name)
+    target_key = track_key(target_name)
     target_ext = _file_extension(target_name)
     target_size = max(0, int(target_file.get("size") or 0))
-    target_num, target_title = _parse_track_parts(target_name)
-    norm_target_title = _norm_title(target_title)
 
     def _compatible(cand: dict[str, Any]) -> bool:
         cand_name = str(cand.get("filename") or "")
@@ -148,24 +197,9 @@ def match_track_in_files(
             return False
         return True
 
-    for cand in peer_files:
-        if basename_key(cand.get("filename")) == target_key and _compatible(cand):
-            return cand
-
-    for cand in peer_files:
-        if not _compatible(cand):
-            continue
-        cand_num, cand_title = _parse_track_parts(cand.get("filename") or "")
-        norm_cand = _norm_title(cand_title)
-        if norm_target_title and norm_cand and (
-            norm_target_title == norm_cand
-            or norm_target_title in norm_cand
-            or norm_cand in norm_target_title
-        ):
-            return cand
-        if target_num and cand_num and target_num == cand_num:
-            return cand
-    return None
+    matches = [cand for cand in peer_files if target_key
+               and track_key(cand.get("filename")) == target_key and _compatible(cand)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def _extract_speed_bps(item: dict[str, Any]) -> int:
@@ -214,6 +248,9 @@ def build_multi_peer_plan(
         {"filename": item["filename"], "size": int(item.get("size") or 0)}
         for item in (primary.get("files") or [])
     ]
+    primary = dict(primary, intended_tracks=primary.get("intended_tracks", album_keys(primary_files)))
+    if not valid_inventory(primary):
+        raise ValueError("Incomplete or ambiguous album inventory")
     if not primary_user or len(primary_files) <= 1 or max_peers <= 1:
         selected = dict(primary)
         selected["files"] = primary_files
@@ -345,25 +382,21 @@ def assemble_partial_album_candidate(
     """Assemble a complete multi-peer album candidate when no single peer has all tracks."""
     if not candidates:
         return None
-    minimum_required = (
-        max(3, (int(expected_track_count) * 7 + 9) // 10)
-        if expected_track_count
-        else 5
-    )
+    minimum_required = int(expected_track_count or 5)
 
     def _track_id(filename: str) -> str:
         if track_identity is not None:
             return track_identity(filename)
-        num, title = _parse_track_parts(filename)
-        norm = _norm_title(title)
-        return norm or num or basename_key(filename)
+        return track_key(filename)
 
     # Filter to candidates with real album/artist evidence and valid files.
     eligible = [
         c for c in candidates
         if float(c.get("confidence") or 0.0) >= 0.65
+        and c.get("artist_match", True)
         and c.get("username")
         and c.get("files")
+        and valid_inventory({"files": c["files"]})
     ]
     if len(eligible) < 2:
         return None
@@ -372,7 +405,7 @@ def assemble_partial_album_candidate(
     by_sig: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for cand in eligible:
         sig = candidate_format_signature(cand)
-        if not sig[0]:
+        if not sig[0] or any(_file_extension(f["filename"]) != sig[0] for f in cand["files"]):
             continue
         by_sig.setdefault(sig, []).append(cand)
 
@@ -404,6 +437,11 @@ def assemble_partial_album_candidate(
                         continue
                     tid = _track_id(fname)
                     bkey = basename_key(fname)
+                    position, title = track_key(fname).split("|", 1)
+                    if any((position and old.partition("|")[0] == position)
+                           or (title and old.partition("|")[2] == title)
+                           for old in covered_tracks):
+                        continue
                     if not tid or tid in covered_tracks or bkey in used_basenames:
                         continue
                     gain.append((tid, item))
@@ -448,6 +486,11 @@ def assemble_partial_album_candidate(
                 assembled_files.append(entry)
 
             assembled_files.sort(key=lambda f: basename_key(f["filename"]))
+            if not valid_inventory({
+                "files": assembled_files, "expected_track_count": expected_track_count,
+                "assembled_from_partials": True,
+            }):
+                continue
             remaining_fallbacks = [
                 c for c in candidates
                 if str(c.get("username") or "").strip().casefold() not in used_users
@@ -460,6 +503,7 @@ def assemble_partial_album_candidate(
                 "expected_track_count": expected_track_count,
                 "complete_enough": True,
                 "files": assembled_files,
+                "intended_tracks": album_keys(assembled_files),
                 "average_quality_rank": primary.get("average_quality_rank", 1.0),
                 "upload_speed": max((int(p.get("upload_speed") or 0) for p in chosen_peers), default=0),
                 "has_free_upload_slot": any(bool(p.get("has_free_upload_slot", True)) for p in chosen_peers),
@@ -841,11 +885,7 @@ class MultiPeerCoordinator:
             for idx in list(unassigned_indices):
                 if idx in touched_indices:
                     continue
-                match = (
-                    files[idx]
-                    if pkey == main_peer.casefold()
-                    else match_track_in_files(files[idx], peer_obj.get("files") or [])
-                )
+                match = match_track_in_files(files[idx], peer_obj.get("files") or [])
                 if match is None:
                     continue
                 touched_indices.add(idx)
@@ -937,29 +977,67 @@ def cancel_peer_track_transfer(
     base_url: str,
     headers: dict[str, str],
     peer: str,
-    track_basename_key: str,
+    filename: str,
     *,
     download_transfer_files: Callable[..., list[dict[str, Any]]],
     http_client: Any,
 ) -> bool:
-    """Cancel a single track on a peer and confirm cancellation before re-queuing."""
+    """Require a unique remote path and fresh cancellation evidence before moving."""
+    def matching():
+        rows = download_transfer_files(base_url, headers, peer)
+        return [row for row in rows if remote_path(row) == filename.replace("\\", "/")]
+
     try:
-        tracked = download_transfer_files(base_url, headers, peer)
+        rows = matching()
+        live = [row for row in rows if not transfers.state_tokens(row.get("state")) & transfers.FAILED_TOKENS]
+        if not live:
+            return bool(rows)
+        if len(live) != 1:
+            return False
+        rec = live[0]
+        state = transfers.state_tokens(rec.get("state"))
+        if not rec.get("id") or state & _COMPLETED_STATES:
+            return False
+        if rec.get("size") and _extract_transferred(rec, int(rec["size"]), False) >= int(rec["size"]):
+            return False
+        resp = http_client.delete(
+            f"{base_url}/api/v0/transfers/downloads/{quote(peer, safe='')}/{quote(str(rec['id']), safe='')}",
+            params={"remove": "false"}, headers=headers, timeout=8,
+        )
+        if not 200 <= resp.status_code < 300:
+            return False
+        after = matching()
+        return (any(row.get("id") == rec["id"] for row in after)
+                and all(transfers.state_tokens(row.get("state")) & transfers.FAILED_TOKENS
+                        for row in after))
     except Exception:
         return False
-    for rec in tracked:
-        if basename_key(rec.get("filename")) == track_basename_key and rec.get("id"):
-            try:
-                resp = http_client.delete(
-                    f"{base_url}/api/v0/transfers/downloads/{quote(peer, safe='')}/{quote(str(rec['id']), safe='')}",
-                    params={"remove": "false"},
-                    headers=headers,
-                    timeout=8,
-                )
-                return resp.status_code < 400 or resp.status_code == 404
-            except Exception:
+
+
+def remote_path(row):
+    name = str(row.get("filename") or "").replace("\\", "/")
+    directory = str(row.get("_transfer_directory") or "").replace("\\", "/").rstrip("/")
+    if directory and "/" in name and name.rsplit("/", 1)[0] != directory:
+        return None
+    return f"{directory}/{name}" if directory and "/" not in name else name
+
+
+def available_on_peer(base_url, headers, peer, filename, download_transfer_files):
+    """Do not submit another copy of an active or successful transfer."""
+    try:
+        rows = download_transfer_files(base_url, headers, peer)
+        wanted = filename.replace("\\", "/").casefold()
+        for row in rows:
+            if transfers.state_tokens(row.get("state")) & transfers.FAILED_TOKENS:
+                continue
+            path = remote_path(row)
+            if path is None or path.casefold() == wanted:
                 return False
-    return True
+            if "/" not in path and basename_key(path) == basename_key(wanted):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def apply_coordinator_actions(
@@ -985,6 +1063,7 @@ def apply_coordinator_actions(
     active_peers = list(candidate.get("active_peers") or [str(candidate.get("username") or "")])
     main_peer = str(candidate.get("username") or "").strip()
     applied = 0
+    touched = set()
 
     reason_labels = {
         "failed_auto_repair": "Auto-repaired on alternate peer",
@@ -1003,19 +1082,39 @@ def apply_coordinator_actions(
         target_file = act["target_file"]
         to_peer = act["to_peer"]
 
+        if (idx in touched or files[idx].get("skipped") or files[idx].get("retained")
+                or not match_track_in_files(files[idx], [target_file])):
+            continue
+        if act["action"] == "assign" and not files[idx].get("unassigned"):
+            continue
+        if act["action"] == "reassign" and act["from_peer"] != (files[idx].get("peer_override") or main_peer):
+            continue
+        if any(i != idx and track_key(f["filename"]) == track_key(target_file["filename"])
+               for i, f in enumerate(files)):
+            continue
+        if not available_on_peer(base_url, headers, to_peer, target_file["filename"], download_transfer_files):
+            continue
+        touched.add(idx)
         if act["action"] == "reassign":
             from_peer = act["from_peer"]
-            old_bkey = basename_key(files[idx].get("filename"))
+            old_path = files[idx]["filename"]
             # Guardrail #3: cancel and confirm BEFORE queueing on the new peer.
             if not cancel_peer_track_transfer(
-                base_url, headers, from_peer, old_bkey,
+                base_url, headers, from_peer, old_path,
                 download_transfer_files=download_transfer_files,
                 http_client=http_client,
             ):
                 continue
 
+        uncertain = False
         try:
             queue_files(base_url, headers, to_peer, [target_file])
+        except httpx.HTTPError as exc:
+            if queue_failure_action(exc) != "uncertain":
+                continue
+            # The POST may have succeeded. Persist the new owner instead of
+            # retrying the cancelled peer or immediately assigning another copy.
+            uncertain = True
         except Exception:
             continue
 
@@ -1029,7 +1128,8 @@ def apply_coordinator_actions(
             entry["peer_override"] = to_peer
         else:
             entry.pop("peer_override", None)
-        entry["note"] = reason_labels.get(act["reason"], act["reason"])
+        entry["note"] = ("Monitoring unconfirmed queue request" if uncertain
+                         else reason_labels.get(act["reason"], act["reason"]))
         files[idx] = entry
 
         if act.get("folder"):
@@ -1039,6 +1139,7 @@ def apply_coordinator_actions(
         applied += 1
 
     if applied:
+        updated.setdefault("intended_tracks", album_keys(candidate["files"]))
         updated["files"] = files
         updated["peer_folders"] = peer_folders
         updated["active_peers"] = active_peers
