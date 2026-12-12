@@ -195,7 +195,9 @@ def _resolve_feed_spec(
     custom_url = store.get_metadata_url(station_id)
     if custom_url:
         try:
-            return metadata_feed.resolve_custom_metadata_url(custom_url, station_name=station_name)
+            return metadata_feed.resolve_custom_metadata_url(
+                custom_url, station_name=station_name, stream_url=stream_url,
+            )
         except (safe_fetch.UnsafeURL, safe_fetch.FetchFailed):
             return None
     return metadata_feed.detect_from_stream_url(
