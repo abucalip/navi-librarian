@@ -85,7 +85,7 @@ _RADIO_PARADISE_CHANNELS: tuple[tuple[str, str], ...] = (
     ("rock", "2"),
     ("eclectic", "3"),
     ("world", "3"),
-    ("global", "5"),
+    ("global", "3"),
 )
 
 
@@ -161,6 +161,30 @@ def _normalize_mount(path: str) -> str:
     return re.sub(r"[^a-z0-9]", "", segment)
 
 
+def _ella_feed(host: str, path: str, source: str) -> FeedSpec | None:
+    """Map Ella's player and stream mounts to the AzuraCast feeds used by its player."""
+    if host in ("ella-radio.de", "www.ella-radio.de"):
+        match = re.fullmatch(r"/streams/([a-z0-9-]+)/?", path)
+    elif host in ("stream.ella-radio.de", "ella.stream44.radiohost.de"):
+        match = re.fullmatch(r"/ella-([a-z0-9-]+)(?:[/_]mp3-\d+)?/?", path)
+    else:
+        return None
+    if not match or match[1] == "livestream":
+        return None
+    slug = match[1]
+    server = "extraradio" if slug in ("berlin-jazz", "live-jazz") else "jazz"
+    channel = {
+        "berlin-jazz": "11", "live-jazz": "12", "christmas-jazz": "christmas",
+        "dave-koz": "dave_koz__friends", "straight-ahead": "straight-ahead",
+        "swing-big-band": "swing__big_band",
+    }.get(slug, slug.replace("-", "_"))
+    return FeedSpec(
+        kind="generic_json",
+        url=f"https://{server}.streams.radio-app.eu/api/nowplaying/{channel}",
+        source=source,
+    )
+
+
 def detect_from_stream_url(
     stream_url: str,
     *,
@@ -173,6 +197,9 @@ def detect_from_stream_url(
         return None
     host = parts.hostname.lower()
     path = parts.path or "/"
+
+    if ella := _ella_feed(host, path.lower(), "auto"):
+        return ella
 
     # Radio France / FIP
     if host in ("icecast.radiofrance.fr", "stream.radiofrance.fr"):
@@ -266,6 +293,7 @@ def detect_from_stream_url(
 def resolve_custom_metadata_url(
     metadata_url: str,
     *,
+    stream_url: str | None = None,
     station_name: str | None = None,
 ) -> FeedSpec:
     """Validate and classify a user-supplied metadata URL."""
@@ -285,6 +313,9 @@ def resolve_custom_metadata_url(
                     channel=station_id,
                 )
 
+    if ella := _ella_feed(host, path, "custom"):
+        return ella
+
     if host in ("www.radioparadise.com", "radioparadise.com"):
         segments = [seg for seg in path.split("/") if seg]
         chan = "0"
@@ -301,7 +332,8 @@ def resolve_custom_metadata_url(
         )
 
     if path.endswith("status-json.xsl") or (path.endswith("/stats") and "json=1" in parts.query.lower()):
-        return FeedSpec(kind="icecast_shoutcast", url=url, source="custom")
+        mount = urlsplit(stream_url or "").path.rstrip("/") or None
+        return FeedSpec(kind="icecast_shoutcast", url=url, source="custom", channel=mount)
 
     if path.endswith((".xml", ".rss", ".atom")):
         return FeedSpec(kind="rss_atom", url=url, source="custom")
@@ -311,7 +343,7 @@ def resolve_custom_metadata_url(
         url=url,
         source="custom",
         channel=feed_discovery.extract_query_channel(url),
-        channel_hints=feed_discovery.extract_channel_hints(url, station_name=station_name),
+        channel_hints=feed_discovery.extract_channel_hints(url, stream_url=stream_url, station_name=station_name),
     )
 
 
@@ -502,8 +534,10 @@ def _pick_icecast_source(sources: object, mount: str | None) -> dict | None:
     if mount:
         for item in dicts:
             listenurl = _clean_text(item.get("listenurl")) or ""
-            if urlsplit(listenurl).path == mount:
+            if urlsplit(listenurl).path.rstrip("/") == mount.rstrip("/"):
                 return item
+        if len(dicts) > 1:
+            return None
     for item in dicts:
         if _clean_text(item.get("title")) or _clean_text(item.get("yp_currently_playing")):
             return item
@@ -851,7 +885,8 @@ class MetadataFeedPoller:
 
         try:
             loaded_from_store = False
-            if active_url is None and store is not None:
+            # Fixed broadcaster endpoints supersede discoveries saved by older versions.
+            if active_url is None and store is not None and spec.kind in ("auto_url", "icecast_shoutcast"):
                 saved = store.get_discovered_feed(station_id)
                 if saved and saved.get("active_url") and saved.get("resolved_kind"):
                     active_url = saved["active_url"]

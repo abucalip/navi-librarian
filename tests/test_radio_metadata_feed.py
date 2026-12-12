@@ -702,9 +702,9 @@ def test_resolve_custom_metadata_url_radio_paradise_web_player():
     rp_global = metadata_feed.resolve_custom_metadata_url("https://radioparadise.com/player/info/global")
     assert rp_global == metadata_feed.FeedSpec(
         kind="radio_paradise",
-        url="https://api.radioparadise.com/api/now_playing?chan=5",
+        url="https://api.radioparadise.com/api/now_playing?chan=3",
         source="custom",
-        channel="5",
+        channel="3",
     )
 
 
@@ -1037,3 +1037,75 @@ def test_poller_invalidates_stale_persisted_feed_and_rediscovers(tmp_path):
     assert track is not None
     assert track.raw_title == "Artist D - Track D"
     assert store.get_discovered_feed("s1")["active_url"] == "https://station.example.org/api/new.json"
+
+
+def test_ella_player_and_mount_use_same_live_song():
+    page = metadata_feed.resolve_custom_metadata_url("https://www.ella-radio.de/streams/afro-jazz")
+    for url in (
+        "https://stream.ella-radio.de/ella-afro-jazz/mp3-192/?ref=ffa0",
+        "https://ella.stream44.radiohost.de/ella-afro-jazz_mp3-192",
+    ):
+        spec = metadata_feed.detect_from_stream_url(url)
+        assert spec.url == page.url == "https://jazz.streams.radio-app.eu/api/nowplaying/afro_jazz"
+        assert spec.source == "auto"
+    payload = {"now_playing": {"remaining": 17, "song": {
+        "artist": "The Sorcerers", "title": "Arid Plain", "art": "https://example.org/art.jpg",
+    }}}
+    assert metadata_feed.parse_feed_payload(page, json.dumps(payload).encode()) == metadata_feed.LiveTrack(
+        "The Sorcerers", "Arid Plain", cover_url="https://example.org/art.jpg",
+        next_refresh_seconds=17, source="custom",
+    )
+
+
+def test_global_replaces_old_saved_channel(tmp_path):
+    from integrations.radio.store import RadioStore
+
+    store = RadioStore(tmp_path / "radio.sqlite3")
+    spec = metadata_feed.detect_from_stream_url("https://stream.radioparadise.com/global-128")
+    store.save_discovered_feed("rp", "https://api.radioparadise.com/api/now_playing?chan=5", spec.kind, 1)
+
+    def handler(request):
+        assert request.url.params["chan"] == "3"
+        return httpx.Response(200, json={"artist": "Guinga", "title": "Cheio de Dedos"})
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(client=client)
+        poller.touch("rp")
+        assert poller.poll_if_due("rp", spec, store=store).artist == "Guinga"
+        assert store.get_discovered_feed("rp")["active_url"] == spec.url
+
+
+def test_relay_does_not_roll_back_new_stream_title_to_cached_feed():
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+    from integrations.radio import relay
+
+    class Stream:
+        async def aiter_raw(self):
+            yield b"aaaa"
+            yield b"bbbb\x02" + b"StreamTitle='New - Song';".ljust(32, b"\0")
+            yield b"cccc"
+
+    tracker = Mock()
+    cached = metadata_feed.LiveTrack("Old", "Song", album="Old Album", source="custom")
+
+    async def run():
+        return [chunk async for chunk in relay.relay_body(
+            Stream(), 8, False, tracker, external_poll=AsyncMock(return_value=cached),
+        )]
+
+    assert b"".join(asyncio.run(run())) == b"aaaabbbbcccc"
+    assert tracker.set_title.call_count == 2
+    tracker.set_title.assert_called_with("New - Song", source="icy", cover_url=None, album=None)
+
+
+def test_custom_icecast_uses_stream_mount_and_avoids_unrelated_channels():
+    spec = metadata_feed.resolve_custom_metadata_url(
+        "https://example.org/status-json.xsl", stream_url="https://example.org/jazz/?ref=player",
+    )
+    data = json.dumps({"icestats": {"source": [
+        {"listenurl": "https://example.org/pop", "title": "Other - Song"},
+        {"listenurl": "https://example.org/jazz", "title": "Jazz - Live"},
+    ]}}).encode()
+    assert metadata_feed.parse_feed_payload(spec, data).raw_title == "Jazz - Live"
+    assert metadata_feed.parse_icecast_shoutcast(data, mount="/rock") is None
