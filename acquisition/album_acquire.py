@@ -12,6 +12,38 @@ from integrations.slskd import search as slskd_search
 from integrations.slskd import search_polling
 
 
+def _catalog_titles(metadata):
+    """Use a complete ordered release tracklist when supplied with the request."""
+    pending = [metadata]
+    while pending:
+        current = pending.pop()
+        for field in ("tracks", "tracklist", "track_list", "album", "release", "metadata"):
+            value = current.get(field)
+            if isinstance(value, dict):
+                pending.append(value)
+            elif isinstance(value, list) and value and all(isinstance(row, dict) for row in value):
+                titles = [row.get("title") or row.get("name") for row in value]
+                if all(isinstance(title, str) and title.strip() for title in titles):
+                    return [multi_peer.title_words(title) for title in titles]
+    return []
+
+
+def _matches_catalog(candidate, titles, artist):
+    if not titles:
+        return True
+    keys = multi_peer.album_keys(candidate["files"])
+    if len(keys) != len(titles):
+        return False
+    prefix = multi_peer.title_words(artist) + " "
+    if all(key.startswith("|") for key in keys):
+        names = [key[1:] for key in keys]
+        return (sorted(names) == sorted(titles)
+                or sorted(name.removeprefix(prefix) for name in names) == sorted(titles))
+    ordered = sorted(keys, key=lambda key: tuple(int(n) for n in key.partition("|")[0].split(":")))
+    return all(key.partition("|")[2] in (title, prefix + title)
+               for key, title in zip(ordered, titles))
+
+
 def acquire_album_impl(
     artist: str,
     album: str,
@@ -63,7 +95,14 @@ def acquire_album_impl(
         candidate_diagnostics = search_diagnostics.candidate_diagnostics(candidates)
         if not candidates:
             return _handle_no_candidates(artist, album, metadata, search_result, services=services)
-        clear_candidates = [candidate for candidate in candidates if candidate["clear_match"]]
+        titles = _catalog_titles(metadata)
+        clear_candidates = []
+        for candidate in candidates:
+            selected = dict(candidate, expected_track_count=expected_track_count or candidate.get("expected_track_count"))
+            selected["intended_tracks"] = multi_peer.album_keys(selected["files"])
+            if (candidate["clear_match"] and multi_peer.valid_inventory(selected)
+                    and _matches_catalog(selected, titles, artist)):
+                clear_candidates.append(selected)
         runtime = getattr(services.get("slskd_config"), "__self__", None)
         reputation = services.get("peer_reputation") or getattr(runtime, "peer_reputation", None)
         active_peers = services.get("active_peers") or getattr(runtime, "active_peers", None)
@@ -91,11 +130,11 @@ def acquire_album_impl(
                 candidates,
                 expected_track_count=expected_track_count,
             )
-            if assembled is not None:
+            if assembled is not None and _matches_catalog(assembled, titles, artist):
                 clear_candidates = [assembled]
         if not clear_candidates:
             best = candidates[0]
-            message = "Potential files were found, but none met the relaxed artist, album, and track-count checks. You can try again later."
+            message = "Potential files were found, but none provided a complete, unambiguous album match. You can try again later."
             services["update_status"](
                 artist, album, "no_matches",
                 {"message": message, "search_id": search_id, "metadata": metadata,
@@ -165,6 +204,18 @@ def _handle_no_candidates(artist, album, metadata, search_result, *, services):
         "search_queries_attempted": search_attempts,
         "path_diagnostics": path_diagnostics,
     }, ensure_ascii=False)
+
+
+def _primary_only(plan):
+    """Keep the original seed and return never-submitted helper work to the pool."""
+    if not plan.get("multi_peer"):
+        return plan
+    pending = dict(plan)
+    pending["files"] = [
+        dict(item, unassigned=True) if item.get("peer_override") else item
+        for item in plan["files"]
+    ]
+    return pending
 
 
 def _attempt_queue_candidates(
@@ -259,7 +310,7 @@ def _attempt_queue_candidates(
             # A timeout or server error can happen after slskd accepted
             # the queue request. Monitor this peer before considering a
             # fallback, otherwise two sources could download the album.
-            candidate_for_monitor = prepare_candidate_for_monitor(candidate, fallbacks)
+            candidate_for_monitor = _primary_only(planned_candidate)
             services["start_import_watcher"](
                 artist, album, candidate_for_monitor, settings, metadata
             )
@@ -322,7 +373,7 @@ def _attempt_queue_candidates(
             })
             continue
         if start_state is None:
-            uncertain = candidate
+            uncertain = _primary_only(planned_candidate)
             break
 
         # Queue helper peers' initial batches when multi-peer is active.
@@ -339,7 +390,11 @@ def _attempt_queue_candidates(
                         "ok": False, "status": "dismissed", "artist": artist, "album": album,
                         "message": "This acquisition was dismissed before helper sources could be queued.",
                     }, ensure_ascii=False)
-            except (httpx.HTTPError, ValueError, TypeError):
+            except httpx.HTTPError as exc:
+                if services["queue_failure_action"](exc) == "retry_source":
+                    failed_helpers.add(helper_peer.casefold())
+                # Monitor an uncertain submission on its original peer.
+            except (ValueError, TypeError):
                 failed_helpers.add(helper_peer.casefold())
 
         if failed_helpers:
@@ -347,7 +402,9 @@ def _attempt_queue_candidates(
             for item in planned_candidate.get("files") or []:
                 owner = str(item.get("peer_override") or "").strip().casefold()
                 if owner and owner in failed_helpers:
-                    updated_item = dict(item)
+                    inventory = planned_candidate["peer_inventories"].get(candidate["username"].casefold(), [])
+                    original = multi_peer.match_track_in_files(item, inventory)
+                    updated_item = dict(original or item)
                     updated_item.pop("peer_override", None)
                     updated_item["unassigned"] = True
                     updated_item["note"] = "Waiting for fastest peer"
@@ -392,9 +449,7 @@ def _attempt_queue_candidates(
         }, ensure_ascii=False)
 
     if uncertain is not None:
-        candidate_for_monitor = prepare_candidate_for_monitor(
-            uncertain, clear_candidates[clear_candidates.index(uncertain) + 1:10]
-        )
+        candidate_for_monitor = uncertain
         services["start_import_watcher"](
             artist, album, candidate_for_monitor, settings, metadata
         )

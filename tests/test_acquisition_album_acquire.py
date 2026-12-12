@@ -184,3 +184,22 @@ def test_source_switch_requires_safe_cleanup_before_second_queue(services, tmp_p
         assert [entry[0] for entry in events.mock_calls] == ["queue", "clean", "queue", "watch"]
         assert events.mock_calls[2].args[4] == events.mock_calls[3].args[2]["username"] == "second"
         assert not track.exists()
+
+
+def test_seventy_percent_match_is_review_only(services):
+    candidate = services["extract_candidates"].return_value[0]
+    candidate["files"] = [{"filename": f"Album/{i} Song {i}.flac", "size": 4} for i in range(1, 8)]
+    services["extract_candidates"].return_value = [candidate]
+    result = json.loads(album_acquire.acquire_album_impl(
+        "Artist", "Album", '{"track_count": 10}', True, services=services))
+    assert result["status"] == "no_matches"
+    services["queue_candidate_unless_dismissed"].assert_not_called()
+
+
+def test_catalog_rejects_wrong_title_at_correct_position(services):
+    for peer in services["extract_candidates"].return_value:
+        peer["files"][0]["filename"] = "Album/01 Love.flac"
+    result = json.loads(album_acquire.acquire_album_impl(
+        "Artist", "Album", '{"release":{"tracks":[{"title":"Love Again"}]}}', True, services=services))
+    assert result["status"] == "no_matches"
+    services["queue_candidate_unless_dismissed"].assert_not_called()

@@ -1,4 +1,5 @@
 """Injected acquisition watcher lifecycle; no app/MCP initialization on import."""
+from contextlib import nullcontext
 from pathlib import Path
 import time
 
@@ -51,6 +52,16 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
     active_peers = services.get("active_peers") or getattr(runtime, "active_peers", None)
     save_job = services.get("save_job") or getattr(runtime, "save_job", None)
     list_jobs = services.get("list_jobs") or getattr(runtime, "list_jobs", None)
+    transition_lock = getattr(runtime, "transition_lock", None) or nullcontext()
+
+    def current_candidate():
+        if list_jobs is None:
+            return None
+        from recommendation.music_key import music_key
+        target_id = (music_key(artist), music_key(album))
+        return next((j.get("candidate") for j in list_jobs()
+                     if (j.get("artist_key"), j.get("album_key")) == target_id), None)
+
     job_id = f"{str(artist).strip().casefold()}:{str(album).strip().casefold()}"
     coordinator = services.get("multi_peer_coordinator") or multi_peer.MultiPeerCoordinator(
         reputation=reputation,
@@ -115,14 +126,9 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                     return
                 if list_jobs is not None:
                     try:
-                        from recommendation.music_key import music_key
-                        target_id = (music_key(artist), music_key(album))
-                        persisted = next(
-                            (j for j in list_jobs() if (j.get("artist_key"), j.get("album_key")) == target_id),
-                            None,
-                        )
-                        if persisted and isinstance(persisted.get("candidate"), dict) and persisted["candidate"].get("files"):
-                            candidate = persisted["candidate"]
+                        persisted = current_candidate()
+                        if isinstance(persisted, dict) and persisted.get("files"):
+                            candidate = persisted
                             expected, expected_sizes = _expected_maps(candidate)
                     except Exception:
                         pass
@@ -176,32 +182,39 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                         candidate, tracked_by_peer, now=now_mono
                     )
                     if planned_actions:
-                        updated_cand, applied = multi_peer.apply_coordinator_actions(
-                            candidate,
-                            planned_actions,
-                            base_url=base_url,
-                            headers=headers,
-                            download_transfer_files=_slskd_download_transfer_files,
-                            queue_files=queue_files,
-                            http_client=http_client,
-                        )
-                        if applied:
-                            candidate = updated_cand
-                            expected, expected_sizes = _expected_maps(candidate)
-                            if save_job is not None:
-                                save_job(
-                                    artist, album, "downloading",
-                                    {
-                                        "source_username": candidate.get("username"),
-                                        "active_peers": list(candidate.get("active_peers") or [candidate.get("username")]),
-                                        "multi_peer": bool(candidate.get("multi_peer")),
-                                        "folder": candidate.get("folder"),
-                                        "quality_summary": list(candidate.get("quality_summary") or []),
-                                    },
-                                    candidate=candidate,
-                                    settings=settings,
-                                )
-                            continue
+                        # Manual swaps and slow-track automation use the same lock.
+                        # Discard plans computed against an obsolete ownership snapshot.
+                        with transition_lock:
+                            if _discovery_is_dismissed(artist, album):
+                                return
+                            if list_jobs is not None and current_candidate() != candidate:
+                                continue
+                            updated_cand, applied = multi_peer.apply_coordinator_actions(
+                                candidate,
+                                planned_actions,
+                                base_url=base_url,
+                                headers=headers,
+                                download_transfer_files=_slskd_download_transfer_files,
+                                queue_files=queue_files,
+                                http_client=http_client,
+                            )
+                            if applied:
+                                candidate = updated_cand
+                                expected, expected_sizes = _expected_maps(candidate)
+                                if save_job is not None:
+                                    save_job(
+                                        artist, album, "downloading",
+                                        {
+                                            "source_username": candidate.get("username"),
+                                            "active_peers": list(candidate.get("active_peers") or [candidate.get("username")]),
+                                            "multi_peer": bool(candidate.get("multi_peer")),
+                                            "folder": candidate.get("folder"),
+                                            "quality_summary": list(candidate.get("quality_summary") or []),
+                                        },
+                                        candidate=candidate,
+                                        settings=settings,
+                                    )
+                                continue
 
                 matching_by_name = {}
                 for file in candidate.get("files", []):
@@ -269,7 +282,18 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                         for owner, owner_files in files_by_peer.items():
                             retried_count += len(owner_files)
                             try:
-                                queue_files(base_url, headers, owner, owner_files)
+                                with transition_lock:
+                                    if _discovery_is_dismissed(artist, album):
+                                        return
+                                    if list_jobs is not None and current_candidate() != candidate:
+                                        continue
+                                    retry_files = [
+                                        {"filename": f["filename"], "size": f["size"]}
+                                        for f in owner_files if multi_peer.available_on_peer(
+                                            base_url, headers, owner, f["filename"], _slskd_download_transfer_files)
+                                    ]
+                                    if retry_files:
+                                        queue_files(base_url, headers, owner, retry_files)
                             except Exception:
                                 pass  # counted as an attempt; the next poll re-evaluates
                         _discovery_update_acquisition_status(artist, album, "downloading", {

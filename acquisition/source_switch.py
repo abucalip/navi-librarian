@@ -1,6 +1,7 @@
 """Switch peers while keeping verified completed tracks in the album inventory."""
 from urllib.parse import quote
 
+from acquisition.multi_peer import valid_inventory
 from acquisition.retained_tracks import FallbackFolderOccupied, carry_files, plan_files
 
 
@@ -26,6 +27,10 @@ def switch_to_next_source_locked(
         retained.clear()
         return cleanup_source(download_root, candidate, base_url, headers, retained=retained)
 
+    if "intended_tracks" in candidate:
+        fallbacks = [peer for peer in fallbacks if valid_inventory(dict(
+            peer, intended_tracks=candidate["intended_tracks"],
+            expected_track_count=candidate.get("expected_track_count")))]
     if not fallbacks:
         stop("download_stalled_no_fallback", "No other complete eligible source is available.")
         return None
@@ -46,6 +51,11 @@ def switch_to_next_source_locked(
             continue
         inventory, pending = plan
         monitor = dict(peer, files=inventory, fallback_candidates=fallbacks[index + 1:])
+        if "intended_tracks" in candidate:
+            monitor["intended_tracks"] = candidate["intended_tracks"]
+            monitor["expected_track_count"] = candidate.get("expected_track_count")
+            if not valid_inventory(monitor):
+                continue
         details = {
             "source_username": peer["username"], "folder": peer.get("folder"),
             "file_count": len(inventory), "retained_tracks": len(retained),

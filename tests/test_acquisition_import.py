@@ -267,3 +267,25 @@ class ImportCompletionServiceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_invalid_album_never_published(tmp_path):
+    import pytest
+
+    source = tmp_path / "download"
+    source.mkdir()
+    destination = tmp_path / "album"
+    files = [{"filename": name, "size": 4} for name in ("01 One.flac", "02 Two.flac")]
+    for item in files:
+        (source / item["filename"]).write_bytes(b"same")
+    for candidate in [
+        {"files": [files[0], files[0]]},
+        {"files": files, "expected_track_count": 3},
+        {"files": files, "intended_tracks": ["1|one", "2|other"]},
+        {"files": [files[0], dict(files[1], skipped=True)]},
+        {"files": files},
+    ]:
+        with pytest.raises(OSError):
+            import_matched_album_files(source, destination, candidate)
+        assert not destination.exists()
+        assert len(list(source.iterdir())) == 2

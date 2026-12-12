@@ -80,7 +80,7 @@ def test_reviewed_candidate_queues_normalized_files_then_starts_watcher(queue_se
         headers={"X-API-KEY": "test-key"}, json=files, timeout=12,
     )
     watcher.assert_called_once_with("Artist", "Album", {
-        "username": "peer", "folder": "Album", "files": files,
+        "username": "peer", "folder": "Album", "files": files, "intended_tracks": ["1|"],
         "quality_summary": [{"tier": "FLAC"}],
     }, {"setting": "value"})
 

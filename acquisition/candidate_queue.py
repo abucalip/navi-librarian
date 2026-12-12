@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from acquisition.multi_peer import album_keys, valid_inventory
 from integrations.slskd.transfers import queue_download_files
 
 
@@ -57,6 +58,9 @@ def queue_reviewed_candidate(
         )
         if validation_error:
             return json.dumps({"ok": False, "error": validation_error})
+        intended = album_keys(normalized)
+        if not valid_inventory({"files": normalized, "intended_tracks": intended}):
+            return json.dumps({"ok": False, "error": "Duplicate or ambiguous album tracks."})
         base_url, api_key, settings = services["slskd_config"]()
         queue_download_files(
             base_url, {"X-API-KEY": api_key}, username, normalized, http_client=http_client
@@ -67,6 +71,7 @@ def queue_reviewed_candidate(
                 "username": username,
                 "folder": folder or Path(normalized[0]["filename"].replace("\\", "/")).parent.name,
                 "files": normalized,
+                "intended_tracks": intended,
                 "quality_summary": quality_summary,
             }
             services["start_import_watcher"](artist.strip(), album.strip(), candidate, settings)
