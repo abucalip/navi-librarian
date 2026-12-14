@@ -944,8 +944,8 @@ class MetadataFeedPoller:
                 return self.cached(station_id)
             return self._commit_success(station_id, *discovered, store=store)
 
-        result: _FetchResult | None = None
-        used_url: str | None = None
+        is_initial_icecast = active_url is None and spec.kind == "icecast_shoutcast"
+        empty_feed: tuple[str, _FetchResult] | None = None
         last_error: Exception | None = None
         for url in candidate_urls:
             try:
@@ -955,62 +955,63 @@ class MetadataFeedPoller:
                     etag=etag,
                     last_modified=last_modified,
                 )
-                used_url = url
-                break
             except (FetchFailed, UnsafeURL) as exc:
                 last_error = exc
+                continue
 
-        if result is None:
-            if active_url is not None and loaded_from_store:
-                self._invalidate_discovered(station_id, spec, store)
-            if (
-                active_url is None
-                and spec.kind == "icecast_shoutcast"
-                and spec.discovery_url
-            ):
-                discovered = self._discover_from_url(spec.discovery_url, spec)
-                if discovered is not None:
-                    return self._commit_success(station_id, *discovered, store=store)
-            self._record_failure(station_id, spec, last_error)
-            return self.cached(station_id)
+            if result.not_modified:
+                with self._lock:
+                    state = self._states.setdefault(station_id, _StationPollState())
+                    state.failures = 0
+                    state.etag = result.etag
+                    state.last_modified = result.last_modified
+                    state.next_poll_at = self.clock() + DEFAULT_POLL_SECONDS
+                    return state.track
 
-        if result.not_modified:
-            with self._lock:
-                state = self._states.setdefault(station_id, _StationPollState())
-                state.failures = 0
-                state.etag = result.etag
-                state.last_modified = result.last_modified
-                state.next_poll_at = self.clock() + DEFAULT_POLL_SECONDS
-                return state.track
-
-        effective_spec = (
-            FeedSpec(
-                kind=resolved_kind,
-                url=used_url or spec.url,
-                source=spec.source,
-                channel=spec.channel,
-                channel_hints=spec.channel_hints,
+            effective_spec = (
+                FeedSpec(
+                    kind=resolved_kind,
+                    url=url,
+                    source=spec.source,
+                    channel=spec.channel,
+                    channel_hints=spec.channel_hints,
+                )
+                if resolved_kind
+                else spec
             )
-            if resolved_kind
-            else spec
-        )
-        try:
-            track = parse_feed_payload(effective_spec, result.body, wall_clock=self.wall_clock)
-        except (ValueError, ET.ParseError, UnicodeDecodeError):
-            if active_url is not None and loaded_from_store:
-                self._invalidate_discovered(station_id, spec, store)
-            self._record_failure(station_id, spec, None)
-            return self.cached(station_id)
+            try:
+                track = parse_feed_payload(effective_spec, result.body, wall_clock=self.wall_clock)
+            except (ValueError, ET.ParseError, UnicodeDecodeError) as exc:
+                last_error = exc
+                continue
 
-        return self._commit_success(
-            station_id,
-            used_url or spec.url,
-            resolved_kind or spec.kind,
-            track,
-            result.etag,
-            result.last_modified,
-            store=None if loaded_from_store else store,
-        )
+            # A successful HTTP response does not prove this endpoint describes our mount.
+            if is_initial_icecast and track is None:
+                if empty_feed is None:
+                    empty_feed = (url, result)
+                continue
+
+            return self._commit_success(
+                station_id, url, effective_spec.kind, track, result.etag, result.last_modified,
+                store=None if loaded_from_store else store,
+            )
+
+        if is_initial_icecast and spec.discovery_url:
+            discovered = self._discover_from_url(spec.discovery_url, spec)
+            if discovered is not None:
+                return self._commit_success(station_id, *discovered, store=store)
+
+        if empty_feed is not None:
+            url, result = empty_feed
+            # A valid but temporarily empty endpoint can still yield titles on a later poll.
+            return self._commit_success(
+                station_id, url, spec.kind, None, result.etag, result.last_modified,
+            )
+
+        if loaded_from_store:
+            self._invalidate_discovered(station_id, spec, store)
+        self._record_failure(station_id, spec, last_error)
+        return self.cached(station_id)
 
     def _commit_success(
         self,
