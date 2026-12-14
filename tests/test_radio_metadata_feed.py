@@ -417,6 +417,59 @@ def test_poller_generic_icecast_fallback_and_single_probe():
         assert len(fail_hits) == 2
 
 
+@pytest.mark.parametrize("primary", [
+    b"<html>Radio server status</html>",
+    b'{"icestats":{"source":{"listenurl":"https://radio.example.org/live"}}}',
+    b'{"icestats":{"source":[{"listenurl":"https://radio.example.org/news","title":"News"},'
+    b'{"listenurl":"https://radio.example.org/jazz","title":"Other Artist - Other Song"}]}}',
+])
+def test_poller_tries_alternate_when_primary_has_no_usable_track(primary):
+    mono = _FakeClock()
+    urls_hit: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls_hit.append(request.url.path)
+        if request.url.path == "/status-json.xsl":
+            return httpx.Response(200, content=primary)
+        return httpx.Response(200, json={"songtitle": "Moby - Porcelain"})
+
+    spec = metadata_feed.detect_from_stream_url("https://radio.example.org/live")
+    assert spec is not None
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-ice")
+        track = poller.poll_if_due("st-ice", spec)
+        assert track is not None and track.raw_title == "Moby - Porcelain"
+        mono.advance(20.0)
+        poller.touch("st-ice")
+        assert poller.poll_if_due("st-ice", spec) == track
+    assert urls_hit == ["/status-json.xsl", "/stats", "/stats"]
+
+
+def test_poller_rechecks_temporarily_empty_primary_when_no_alternate_works():
+    mono = _FakeClock()
+    urls_hit: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        urls_hit.append(request.url.path)
+        if request.url.path == "/stats":
+            return httpx.Response(404)
+        title = "Moby - Porcelain" if mono.now > 1000.0 else ""
+        return httpx.Response(200, json={"icestats": {"source": {"title": title}}})
+
+    spec = metadata_feed.detect_from_stream_url("https://radio.example.org/live")
+    assert spec is not None
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        poller = metadata_feed.MetadataFeedPoller(clock=mono, client=client)
+        poller.touch("st-ice")
+        assert poller.poll_if_due("st-ice", spec) is None
+        mono.advance(20.0)
+        poller.touch("st-ice")
+        track = poller.poll_if_due("st-ice", spec)
+        assert track is not None and track.raw_title == "Moby - Porcelain"
+    assert urls_hit == ["/status-json.xsl", "/stats", "/status-json.xsl"]
+
+
 def test_parse_generic_json_shapes():
     wall = _FakeClock(1700000000.0)
 
@@ -579,7 +632,8 @@ def test_custom_html_discovers_alternate_rss_and_jsonld():
         assert track == metadata_feed.LiveTrack(artist="Massive Attack", title="Teardrop", source="custom")
 
 
-def test_cdn_stream_falls_back_to_homepage_discovery():
+@pytest.mark.parametrize("origin_status", [403, 200])
+def test_cdn_stream_falls_back_to_homepage_discovery(origin_status):
     mono = _FakeClock(100.0)
     wall = _FakeClock(1700000000.0)
     hits: list[str] = []
@@ -599,7 +653,7 @@ def test_cdn_stream_falls_back_to_homepage_discovery():
     def handler(request: httpx.Request) -> httpx.Response:
         hits.append(str(request.url))
         if request.url.host == "radionova.ice.infomaniak.ch":
-            return httpx.Response(403)
+            return httpx.Response(origin_status, json={"icestats": {"source": []}})
         if request.url.host == "www.nova.fr" and request.url.path == "/":
             return httpx.Response(200, content=homepage_html, headers={"Content-Type": "text/html"})
         if request.url.host == "www.nova.fr" and request.url.path == "/cetait-quoi-ce-titre":
