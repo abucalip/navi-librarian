@@ -18,7 +18,7 @@ class ListeningRoomShellTests(unittest.TestCase):
     def test_rail_and_tab_bar_expose_named_navigation_and_routes(self):
         self.assertIn('href="/static/listening-room/shell.css"', self.html)
         for variant, names in (
-            ("rail", ["Home", "Discover", "Library", "Saved", "Radio", "Acquisitions", "Blocklist", "Settings"]),
+            ("rail", ["Home", "Discover", "Cover Color", "Artist Deep Dives", "Library", "Saved", "Radio", "Acquisitions", "Blocklist", "Settings"]),
             ("tabbar", ["Home", "Discover", "Library", "Getting"]),
         ):
             nav = self.html.split(f'<nav class="lr-{variant}" aria-label="Main" hidden>', 1)[1].split("</nav>", 1)[0]
@@ -28,6 +28,26 @@ class ListeningRoomShellTests(unittest.TestCase):
                 self.assertIn(f'<section id="{page}"', self.html)
         self.assertIn("link.setAttribute('aria-current', 'page')", self.js)
         self.assertIn("lrMore.setAttribute('aria-current', 'page')", self.js)
+
+    def test_featured_artist_and_library_shelf_precede_daily_picks(self):
+        home = self.html.split('id="lrHome"', 1)[1]
+        self.assertLess(home.index('id="lrDive"'), home.index('id="lrAdded"'))
+        self.assertLess(home.index('id="lrAdded"'), home.index('id="lrLead"'))
+        script = (ROOT / "static/listening-room/home.js").read_text(encoding="utf-8")
+        self.assertIn("loadAlbumShelf($('lrAdded'), 'newest'", script)
+        self.assertIn("namedArtistTarget(artist)", script)
+        self.assertIn("albumLink(albums[0]", script)
+        self.assertIn("artwork_url: item.artwork_url, owned: true", script)
+        self.assertIn("album.returnPage = 'dashboard'", script)
+        self.assertIn("restoreFocus.focus({preventScroll: true})", script)
+
+    def test_library_preferences_override_listening_room_grid_defaults(self):
+        prefs = self.js.split("function loadLibraryPrefs()", 1)[1].split("localStorage.getItem", 1)
+        self.assertIn("if (isListeningRoom())", prefs[0])
+        self.assertIn("view.tab = 'albums'", prefs[0])
+        self.assertIn("view.display = 'grid'", prefs[0])
+        self.assertIn("view.tab = stored.tab", prefs[1])
+        self.assertIn("view.display = stored.display", prefs[1])
 
     def test_phone_navigation_precedes_search_in_keyboard_order(self):
         skip_link = self.html.index('class="skip-link"')

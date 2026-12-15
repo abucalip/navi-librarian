@@ -5,7 +5,11 @@
 }
 
 :root[data-layout="listeningroom"] {
-  --lr-shell-rail: var(--lr-rail-width);
+  --lr-shell-rail: 232px;
+  --lr-accent: #ffbf57;
+  --lr-radius-cover: 10px;
+  --lr-radius-cover-lead: 12px;
+  --lr-radius-panel: 20px;
   --lr-shell-pad: var(--lr-space-32);
   --focus: var(--lr-focus);
 }
@@ -52,7 +56,8 @@
 }
 
 :root[data-layout="listeningroom"] .lr-rail:not([hidden]) {
-  position: absolute;
+  position: fixed;
+  overflow-y: auto;
   inset: 0 auto 0 0;
   box-sizing: border-box;
   width: var(--lr-shell-rail);
@@ -73,7 +78,7 @@
   padding: 0 var(--lr-space-16) var(--lr-space-16);
   margin-bottom: var(--lr-space-8);
   color: var(--lr-text);
-  font: 700 20px/24px var(--lr-font-display);
+  font: 700 26px/30px var(--lr-font-display);
   letter-spacing: -0.02em;
   text-decoration: none;
 }
@@ -113,6 +118,11 @@
   color: var(--lr-text);
 }
 
+:root[data-layout="listeningroom"] .lr-rail .lr-nav[aria-current="page"] {
+  color: var(--lr-accent);
+  background: color-mix(in srgb, var(--lr-accent) 10%, transparent);
+}
+
 .lr-badge:not([hidden]) {
   position: absolute;
   top: var(--lr-space-4);
@@ -136,7 +146,7 @@
   position: relative;
   order: 0;
   flex: 1 1 320px;
-  max-width: 520px;
+  max-width: 400px;
   margin: 0;
 }
 
@@ -154,8 +164,8 @@
   height: auto;
   min-height: var(--lr-target);
   padding: 0 36px 0 var(--lr-target);
-  border: 1px solid var(--lr-edge-strong);
-  border-radius: var(--lr-radius-control);
+  border: 1px solid var(--lr-edge);
+  border-radius: var(--lr-radius-chip);
   background: var(--lr-surface-2);
   color: var(--lr-text);
   font: 400 16px/20px var(--lr-font-text);

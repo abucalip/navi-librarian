@@ -106,7 +106,8 @@ function syncListeningRoomShell() {
   const primary = inDiscover || fromDiscover ? 'recommendations' : activePage;
   for (const link of lrLinks) {
     if (link.classList.contains('lr-brand')) continue;
-    const page = lrDiscovery.contains(link) ? activePage : primary;
+    const dedicated = link.closest('.lr-rail') && ['coverColor', 'artistDeepDive'].includes(activePage);
+    const page = dedicated || lrDiscovery.contains(link) ? activePage : primary;
     if (link.dataset.lrPage === page) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
@@ -5539,6 +5540,10 @@ function libraryOrder() {
 // unavailable or hold bad data, so each value is checked and a failure only means the defaults.
 function loadLibraryPrefs() {
   const view = libraryView;
+  if (isListeningRoom()) {
+    view.tab = 'albums';
+    view.display = 'grid';
+  }
   try {
     const stored = JSON.parse(localStorage.getItem(LIBRARY_PREFS_KEY) || '{}') || {};
     if (stored.tab in LIBRARY_TABS) view.tab = stored.tab;

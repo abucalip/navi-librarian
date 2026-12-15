@@ -23,13 +23,13 @@
 }
 :root[data-layout="listeningroom"] .album-head {
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
-  align-items: start;
+  align-items: center;
   justify-items: stretch;
   text-align: start;
   gap: var(--lr-space-32);
   padding: var(--lr-space-32);
   border-radius: var(--lr-radius-panel);
-  background: var(--lr-hero-tint, var(--lr-hero-fallback));
+  background: linear-gradient(125deg, var(--lr-hero-tint, #302e2c), var(--lr-surface-2));
   color: var(--lr-hero-text);
   transition: background-color var(--lr-motion-hero-tint);
 }
@@ -58,7 +58,7 @@
   align-items: center;
   gap: var(--lr-space-16);
   margin: 0;
-  font: 600 16px/20px var(--lr-font-text);
+  font: 700 22px/28px var(--lr-font-display);
 }
 :root[data-layout="listeningroom"] :is(.album-hero-artist, .album-modal-artist) .lr-chip-avatar {
   width: 44px;
