@@ -159,3 +159,57 @@ def box_set_disc_songs(
         ),
         key=lambda song: song.get("track_number") or 0,
     )
+
+
+def box_set_sub_albums(
+    data: OwnedData | None,
+    artist_id: str,
+    artist_key: str,
+    existing_match_keys: set[str],
+    artwork_for: Any,
+) -> list[dict[str, Any]]:
+    """Return titled box-set discs as virtual owned albums for an artist page."""
+    if data is None:
+        return []
+    norm_artist = normalize_key(artist_key)
+    member_ids = _artist_member_ids(data, artist_id)
+    seen_keys = set(existing_match_keys)
+    sub_albums: list[dict[str, Any]] = []
+    for album in data.albums:
+        disc_titles = album.get("disc_titles") or ()
+        if len(disc_titles) < 2:
+            continue
+        owned_discs = _discs_for_artist(data, album, member_ids, norm_artist)
+        if not owned_discs:
+            continue
+        for entry in disc_titles:
+            disc_num = entry.get("disc")
+            disc_title = str(entry.get("title") or "").strip()
+            if not disc_title or disc_num not in owned_discs:
+                continue
+            match_key = album_match_key(disc_title)
+            if not match_key or match_key in seen_keys:
+                continue
+            seen_keys.add(match_key)
+            via = {
+                "album_id": album["id"],
+                "album_key": album["key"],
+                "album_title": album["name"],
+                "disc_number": disc_num,
+                "disc_title": disc_title,
+            }
+            disc_songs = box_set_disc_songs(data, via)
+            years = [s["year"] for s in disc_songs if isinstance(s.get("year"), int)]
+            disc_year = min(years) if years else album.get("year")
+            cover_id = entry.get("cover_art") or album["id"]
+            sub_albums.append({
+                "name": disc_title,
+                "year": disc_year,
+                "song_count": len(disc_songs),
+                "key": f"{norm_artist}/{normalize_key(disc_title)}",
+                "id": None,
+                "artwork_url": artwork_for(cover_id) if cover_id else None,
+                "release_group_mbid": None,
+                "owned_via": via,
+            })
+    return sub_albums
