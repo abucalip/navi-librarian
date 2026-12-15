@@ -112,6 +112,33 @@ class LayeredCacheStaleTests(_Case):
         return cache.get_or_load_state("k", load, store_key="s", store_ttl=7 * DAY, stored_ttl=3600,
                                        max_stale=70 * DAY, **extra)
 
+    def test_fresh_store_hits_without_a_memory_ttl_skip_memory(self):
+        self.store.set("s", "fresh")
+        for limit in (None, 70 * DAY):
+            with self.subTest(max_stale=limit):
+                cache = LayeredCache("t")
+                value = cache.get_or_load("k", self.fail, store_key="s", max_stale=limit)
+                self.assertEqual(value, "fresh")
+                self.assertNotIn("k", cache)
+
+    def test_memory_hit_becomes_stale_at_the_store_deadline(self):
+        cache = LayeredCache("t")
+        self.store.set("s", "old")
+        self.store.age("s", 7 * DAY - 1)
+        self.assertEqual(self.lookup(cache, self.fail), ("old", False))
+        self.now += 2
+        self.assertEqual(self.lookup(cache, self.fail), ("old", True))
+        self.assertEqual(len(self.executor.tasks), 1)
+
+    def test_stale_memory_cannot_outlive_maximum_age_after_refresh_miss(self):
+        cache = LayeredCache("t")
+        self.store.set("s", "old")
+        self.store.age("s", 70 * DAY - 1)
+        self.assertEqual(self.lookup(cache, lambda: Loaded(None)), ("old", True))
+        self.executor.run_all()
+        self.now += 2
+        self.assertEqual(self.lookup(cache, lambda: Loaded("new")), ("new", False))
+
     def test_a_stale_value_is_returned_at_once_and_refreshed_once(self):
         cache = LayeredCache("t")
         self.store.set("s", "old")

@@ -135,8 +135,8 @@ class LayeredCache:
                           stale_fetched_at=False):
         """``(value, stale)``: memory, then the store, then `load()` under single-flight.
 
-        A stored value that `accept_stored` approves is kept in memory for `stored_ttl` seconds and
-        returned. `load()` returns a `Loaded`; its exceptions reach every caller waiting on it and
+        A stored value that `accept_stored` approves is returned. Fresh hits enter memory only
+        with `stored_ttl`, capped at remaining freshness when the stale policy reports age. `load()` returns a `Loaded`; its exceptions reach every caller waiting on it and
         nothing is cached for them. With `max_stale`, a stored value older than `store_ttl` is returned
         with ``stale`` True and refreshed in the background (see the module docstring); with
         `stale_fetched_at`, that answer is a copy stating when it was fetched.
@@ -179,19 +179,22 @@ class LayeredCache:
                 if found is not None and accept_stored(found[0]):
                     stored, age = found
                     if age <= store_ttl:
-                        self.put(key, stored, stored_ttl)
+                        if stored_ttl is not None and age < store_ttl:
+                            self.put(key, stored, min(stored_ttl, store_ttl - age))
                         return stored, False
                     memory_ttl = STALE_MEMORY_TTL if stored_ttl is None else min(stored_ttl, STALE_MEMORY_TTL)
                     if stale_fetched_at:
                         # A copy: the stored value and a later fresh answer never carry the field.
                         stored = with_fetched_at(stored, time.time() - age)
-                    self.put(key, stored, memory_ttl, stale=True)
+                    if age < max_stale:
+                        self.put(key, stored, min(memory_ttl, max_stale - age), stale=True)
                     self._schedule_refresh(key, refresh or load, store_key)
                     return stored, True
             else:
                 stored = persistent_metadata.read(store_key, store_ttl)
                 if accept_stored(stored):
-                    self.put(key, stored, stored_ttl)
+                    if stored_ttl is not None:
+                        self.put(key, stored, stored_ttl)
                     return stored, False
         return self._apply(key, load(), store_key), False
 
