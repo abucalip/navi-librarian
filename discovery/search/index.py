@@ -18,6 +18,7 @@ from typing import Any
 from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import ArtistIdentities, aggregate_artist, artist_evidence, compound_credit, edition_mbids
 from discovery.search.artist_lookup import ArtistLookup
+from discovery.search.box_sets import normalize_disc_titles
 from discovery.search.multilingual_norm import LookupKeys, index_keys
 from discovery.search.normalize import normalize_key, normalize_mbid
 from discovery.search.quality_label import album_quality_label
@@ -177,6 +178,7 @@ def _album_entry(album: Mapping[str, Any], artist_keys: Mapping[str, str]) -> di
         "release_mbid": str(album.get("release_mbid") or "").strip() or None,
         "release_group_mbid": None,
         "added": str(album.get("created") or "").strip() or None,
+        "disc_titles": normalize_disc_titles(album.get("disc_titles") or album.get("discTitles")),
     }
 
 

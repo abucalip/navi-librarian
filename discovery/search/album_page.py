@@ -32,6 +32,7 @@ from discovery.search.artist_sections import (
 from discovery.search.cache import (
     SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate, run_noting_stale, with_fetched_at,
 )
+from discovery.search.box_sets import box_set_disc_songs, find_box_set_ownership
 from discovery.search.disc_layout import disc_of, is_multi_disc, place_unmatched, track_order
 from discovery.search.album_position import library_position
 from discovery.search.index import OwnedData
@@ -368,6 +369,12 @@ def album_sections(
     owned_artist = _resolve_owned_artist(data, album, artist_key)
     library_genre = (album or {}).get("genre") or (owned_artist or {}).get("genre")
     place = library_position(data, album)
+    owned_via = (
+        find_box_set_ownership(data, owned_artist["id"] if owned_artist else None, artist_key, name)
+        if album is None and data is not None
+        else None
+    )
+    album_discs = album.get("disc_titles") if album else None
     yield _available("album", "album", {
         "name": album["name"] if album else name,
         "artist": album["artist"] if album else artist,
@@ -375,7 +382,7 @@ def album_sections(
         "artist_id": album["artist_id"] if album else None,
         "key": album["key"] if album else f"{artist_key}/{normalize_key(name)}",
         "year": album["year"] if album else year,
-        "owned": album is not None,
+        "owned": album is not None or owned_via is not None,
         "id": album["id"] if album else None,
         "artwork_url": artwork_url(album["id"]) if album else None,
         # The owner's picked cover (an artwork ``image_id``), or null; the picked image is what ``artwork_url`` serves.
@@ -383,6 +390,8 @@ def album_sections(
         "release_group_mbid": (album or {}).get("release_group_mbid") or release_group_mbid,
         "song_count": album["song_count"] if album else None,
         **({"edition_identity": edition_identity} if edition_identity else {}),
+        **({"discs": album_discs} if album_discs else {}),
+        **({"owned_via": owned_via} if owned_via else {}),
         # Place in the library by album name, "0418 / 1284" (Index theme); null for an album not owned.
         "library_position": place[0] if place else None,
         "library_total": place[1] if place else None,
@@ -452,9 +461,13 @@ def album_sections(
                 raise
             # No provider answered: an owned album still lists what the library has.
             return _available("tracks", "items", library)
-        songs = sorted(
-            (s for s in data.songs if s["album_id"] == album["id"]), key=lambda s: s["track_number"] or 0,
-        ) if album and data else []
+        songs = (
+            sorted(
+                (s for s in data.songs if s["album_id"] == album["id"]), key=lambda s: s["track_number"] or 0,
+            )
+            if album and data
+            else box_set_disc_songs(data, owned_via)
+        )
         if not provider:
             return _available("tracks", "items", library)
         marked = mark_owned_tracks(provider, songs)

@@ -7,6 +7,8 @@ import time
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from discovery.search.box_sets import normalize_disc_titles
+
 RECHECK_SECONDS = 30.0
 MAX_AGE_SECONDS = 5 * 60.0
 
@@ -168,6 +170,7 @@ def build_library_snapshot(
                 and "genre" in cached["payload"]["albums"][0]
                 and "release_mbid" in cached["payload"]["albums"][0]
                 and "created" in cached["payload"]["albums"][0]
+                and "disc_titles" in cached["payload"]["albums"][0]
             )
         )
     ):
@@ -205,6 +208,7 @@ def build_library_snapshot(
             "release_mbid": album.get("musicBrainzId") or None,
             # When Navidrome first saw the album (ISO 8601); the library sorts by it as "date added".
             "created": album.get("created") or None,
+            "disc_titles": normalize_disc_titles(album.get("discTitles")),
         }
         for album in raw_albums
     ]
