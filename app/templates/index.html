@@ -89,9 +89,11 @@
   <symbol id="lr-signal" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="2"/><path d="M8 8a5.7 5.7 0 0 0 0 8M16 8a5.7 5.7 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/></symbol>
 </svg>
 <nav class="lr-rail" aria-label="Main" hidden>
-  <a class="lr-brand" href="#dashboard" data-lr-page="dashboard" aria-label="Discair home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><circle cx="14" cy="14" r="13" fill="var(--lr-accent)"/><circle cx="14" cy="14" r="4" fill="var(--lr-rail)"/></svg><span class="lr-brand-word">discair</span></a>
+  <a class="lr-brand" href="#dashboard" data-lr-page="dashboard" aria-label="Discair home"><svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true" focusable="false"><g fill="none" stroke="var(--lr-accent)" stroke-width="2"><circle cx="14" cy="14" r="13"/><circle cx="14" cy="14" r="9"/><circle cx="14" cy="14" r="5"/></g></svg><span class="lr-brand-word">Discair</span></a>
   <a class="lr-nav" href="#dashboard" data-lr-page="dashboard" aria-label="Home"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-home"></use></svg><span class="lr-nav-label">Home</span></a>
   <a class="lr-nav" href="#recommendations" data-lr-page="recommendations" aria-label="Discover"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-discover"></use></svg><span class="lr-nav-label">Discover</span></a>
+  <a class="lr-nav" href="#coverColor" data-lr-page="coverColor" aria-label="Cover Color"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-palette"></use></svg><span class="lr-nav-label">Cover Color</span></a>
+  <a class="lr-nav" href="#artistDeepDive" data-lr-page="artistDeepDive" aria-label="Artist Deep Dives"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-people"></use></svg><span class="lr-nav-label">Artist Deep Dives</span></a>
   <a class="lr-nav" href="#library" data-lr-page="library" aria-label="Library"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-library"></use></svg><span class="lr-nav-label">Library</span></a>
   <a class="lr-nav" href="#saved" data-lr-page="saved" aria-label="Saved"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-saved"></use></svg><span class="lr-nav-label">Saved</span></a>
   <a class="lr-nav" href="#radio" data-lr-page="radio" aria-label="Radio"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-radio"></use></svg><span class="lr-nav-label">Radio</span></a>
@@ -321,6 +323,21 @@
       <div class="zine-index-foot"><span class="zine-index-label">Index:</span><span id="zineIndexChips" class="zine-index-chips"></span><span class="zine-keys">J / K next story</span></div>
     </div>
     <div id="lrHome" class="lr-home" hidden>
+      <section class="lr-section" id="lrDive" aria-labelledby="lrDiveTitle"></section>
+      <section class="lr-section" aria-labelledby="lrAddedTitle">
+        <div class="lr-section-head">
+          <h2 class="lr-section-title" id="lrAddedTitle">Recently added</h2>
+          <a href="#library" data-lr-page="library">View library →</a>
+        </div>
+        <div id="lrAdded"></div>
+      </section>
+      <section class="lr-section" id="lrRotation" aria-labelledby="lrRotationTitle" hidden>
+        <div class="lr-section-head">
+          <h2 class="lr-section-title" id="lrRotationTitle">Artists in rotation</h2>
+          <a href="#artistDeepDive" data-lr-page="artistDeepDive">All deep dives →</a>
+        </div>
+        <div class="lr-grid lr-portraits"></div>
+      </section>
       <div id="lrLead"></div>
       <section class="lr-section" aria-labelledby="lrDailyHeading">
         <div class="lr-section-head">
@@ -330,7 +347,6 @@
         </div>
         <div id="lrDailyPanels"></div>
       </section>
-      <section class="lr-section" id="lrDive" aria-labelledby="lrDiveTitle"></section>
       <section class="lr-section" aria-labelledby="lrPersonalTitle">
         <div class="lr-section-head">
           <div><h2 class="lr-section-title" id="lrPersonalTitle">Personal Discoveries</h2>

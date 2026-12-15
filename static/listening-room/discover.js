@@ -201,6 +201,13 @@
       if (!groups.has(key)) groups.set(key, new Map());
       groups.get(key).set(recommendationKey(item), item);
     }
+    if (groups.size > 1) {
+      const portraits = addTextElement(target, 'div', 'lr-grid lr-portraits', '');
+      for (const group of [...groups.values()].slice(0, 6)) {
+        const item = group.values().next().value;
+        portraits.append(window.listeningRoomHome.artistPortrait(item.artist || item.album_artist || 'Unknown artist'));
+      }
+    }
     for (const group of groups.values()) {
       const albums = [...group.values()];
       const artist = albums[0].artist || albums[0].album_artist || 'Unknown artist';

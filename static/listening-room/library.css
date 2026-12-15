@@ -13,7 +13,7 @@
   #libraryHeading:has(~ #libraryListView:not([hidden])) {
     margin: 0;
     color: var(--lr-text);
-    font: 700 40px/44px var(--lr-font-display);
+    font: 700 46px/50px var(--lr-font-display);
     letter-spacing: -0.02em;
   }
   #libraryHeading:has(~ #libraryListView:not([hidden]))::after { display: none; }
@@ -107,7 +107,7 @@
   .library-show .text-button { flex: 1; min-width: 88px; }
   .library-toolbar .action-group .icon, #libraryMore .icon { display: none; }
   .library-toolbar .action-group .lr-icon { width: 18px; height: 18px; }
-  #libraryTileSize { min-height: var(--lr-target); width: 140px; margin: 0; accent-color: var(--lr-text); }
+  #libraryTileSize { min-height: var(--lr-target); width: 140px; margin: 0; accent-color: var(--lr-accent); }
 
   #libraryStatus {
     margin: var(--lr-space-16) 0;
@@ -155,7 +155,9 @@
     gap: var(--lr-space-8);
     background: transparent;
   }
-  #libraryList.is-grid .library-artist:hover .library-artist-name { text-decoration: underline; }
+  #libraryList.is-grid .library-artist:hover .library-artist-name { color: var(--lr-accent); }
+  #libraryList.is-grid .library-art { box-shadow: 0 6px 16px #0003; overflow: hidden; }
+  #libraryList.is-grid:not(.is-albums) .library-artist-text { justify-items: center; text-align: center; }
   #libraryList.is-grid .library-art { width: 100%; height: auto; }
   #libraryList.is-grid .library-artist-text { justify-items: start; text-align: left; gap: var(--lr-space-4); }
   #libraryList.is-grid :is(.library-artist-name, .library-artist-count) {

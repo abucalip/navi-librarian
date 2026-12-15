@@ -587,7 +587,13 @@
     return [...groups.values()];
   }
 
-  function renderDive(target, groups, index = 0, focusNext = false) {
+  function artistPortrait(artist) {
+    const portrait = link('', namedArtistTarget(artist), 'lr-card');
+    portrait.append(artistPhoto(artist), element('span', 'lr-card-title', artist));
+    return portrait;
+  }
+
+  function renderDive(target, groups, index = 0, focusStep = 0) {
     const albums = groups[index];
     const artist = artistName(albums[0]);
     const heading = element('h2', 'lr-dive-name');
@@ -600,30 +606,40 @@
     const reason = reasonItem && renderReason(reasonItem, 'card', albums.length > 1);
     if (reason) copy.append(reason);
 
-    const grid = element('div', 'lr-dive-albums');
-    for (const item of albums) {
-      const card = albumLink(item, '', 'artist_deep_dive');
-      card.className = 'lr-card';
-      card.append(artwork(item, 'lr-cover'), element('p', 'lr-card-title', albumName(item)));
-      const year = firstReleaseYear(item.year, item.release_year, item.first_release_year);
-      if (year !== null) card.append(element('p', 'lr-meta', String(year)));
-      grid.append(card);
-    }
     const actions = element('div', 'lr-actions');
-    const open = element('a', 'lr-btn', 'Open the deep dive');
-    bindPageLink(open, 'artistDeepDive');
-    actions.append(open);
-    const next = button('Next artist', 'next', 'lr-btn');
-    if (groups.length > 1) {
-      next.addEventListener('click', () => renderDive(target, groups, (index + 1) % groups.length, true));
-      actions.append(next);
+    const featured = albumLink(albums[0], 'Featured album', 'artist_deep_dive');
+    featured.className = 'lr-btn';
+    featured.title = albumName(albums[0]);
+    actions.append(link('Explore artist', namedArtistTarget(artist), 'lr-btn lr-btn-primary'), featured);
+    copy.append(actions);
+    if (albums.length > 1) {
+      const more = element('div', 'lr-dive-more');
+      for (const item of albums.slice(1)) {
+        const anchor = albumLink(item, albumName(item), 'artist_deep_dive');
+        more.append(anchor);
+      }
+      copy.append(more);
     }
-    copy.append(grid, actions);
-    target.classList.add('lr-panel', 'lr-dive');
+    target.classList.add('lr-dive');
     target.replaceChildren(artistPhoto(artist, 'lr-dive-photo'), copy);
-    if (focusNext) {
-      next.focus();
-      $('lrPickStatus').textContent = artist;
+    if (groups.length > 1) {
+      const controls = element('div', 'lr-dive-controls');
+      controls.append(element('span', '', (index + 1) + ' / ' + groups.length));
+      let restoreFocus;
+      for (const step of [-1, 1]) {
+        const previous = step < 0;
+        const control = button('', previous ? 'back' : 'next', 'lr-btn lr-btn-icon');
+        control.setAttribute('aria-label', previous ? 'Previous artist' : 'Next artist');
+        control.addEventListener('click', () =>
+          renderDive(target, groups, (index + step + groups.length) % groups.length, step));
+        controls.append(control);
+        if (focusStep === step) restoreFocus = control;
+      }
+      target.append(controls);
+      if (focusStep) {
+        restoreFocus.focus({preventScroll: true});
+        $('lrPickStatus').textContent = artist;
+      }
     }
   }
 
@@ -642,6 +658,7 @@
   }
 
   function renderDiveStatus(target, note) {
+    target.classList.remove('lr-dive');
     const heading = element('h2', 'lr-section-title', 'Artist Deep Dives');
     heading.id = 'lrDiveTitle';
     target.replaceChildren(heading, note);
@@ -712,18 +729,31 @@
     target.replaceChildren(links);
   }
 
+  function loadAlbumShelf(container, source, label) {
+    loadSection(container, '/api/dashboard/albums/' + source + '?count=6',
+      label, 'Nothing to show yet.', (target, items) => {
+        const grid = element('div', 'lr-grid lr-shelf');
+        for (const item of items.slice(0, 6)) {
+          const album = namedAlbumTarget(artistName(item), albumName(item), item);
+          if (container === $('lrAdded')) album.returnPage = 'dashboard';
+          const card = link('', album, 'lr-card');
+          // Navidrome cover IDs can differ from the album ID.
+          const cover = artwork({artwork_url: item.artwork_url, owned: true}, 'lr-cover');
+          card.append(cover, element('span', 'lr-card-title', albumName(item)),
+            element('span', 'lr-meta', artistName(item)));
+          grid.append(card);
+        }
+        target.replaceChildren(grid);
+      }, showNote, sectionItems);
+  }
+
   function loadLibraryShelves() {
     for (const [id, source, label] of [
       ['Recent', 'recent', 'Recently played'],
       ['Frequent', 'frequent', 'Most played'],
       ['Newest', 'newest', 'Newly added'],
     ]) {
-      loadSection($('lrShelf' + id), '/api/dashboard/albums/' + source + '?count=6',
-        label, 'Nothing to show yet.', (target, items) => {
-          const grid = element('div', 'lr-grid lr-shelf');
-          grid.append(...items.slice(0, 6).map(item => renderMiniCard(item)));
-          target.replaceChildren(grid);
-        }, showNote, sectionItems);
+      loadAlbumShelf($('lrShelf' + id), source, label);
     }
   }
 
@@ -776,9 +806,17 @@
   }
 
   function loadHomeSections() {
+    loadAlbumShelf($('lrAdded'), 'newest', 'Recently added');
     loadSection($('lrDive'), '/api/discovery/artist_deep_dive?count=150',
       'Artist Deep Dives', 'No artist deep dives yet.',
-      (target, items) => renderDive(target, groupDiveAlbums(items)), renderDiveStatus);
+      (target, items) => {
+        const groups = groupDiveAlbums(items);
+        renderDive(target, groups);
+        const rotation = $('lrRotation');
+        rotation.querySelector('.lr-grid').replaceChildren(
+          ...groups.slice(0, 6).map(group => artistPortrait(artistName(group[0]))));
+        rotation.hidden = groups.length < 2;
+      }, renderDiveStatus);
     const showRows = listName => (target, items) => {
       const rows = element('div', 'lr-rows');
       rows.append(...items.slice(0, 3).map(item => renderPreview(item, listName)));
@@ -1014,7 +1052,7 @@
   }
 
   window.listeningRoomHome = {refresh, updateGetting, syncGettingVisibility,
-    renderReason, artistPhoto, icon, sampleTint};
+    renderReason, artistPhoto, artistPortrait, icon, sampleTint};
   bindPageLink($('lrRadioGrab'), 'radio');
   $('lrRadioHeard').addEventListener('click', event => {
     if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
