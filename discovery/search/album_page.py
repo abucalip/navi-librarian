@@ -89,11 +89,7 @@ def _resolve_owned_artist(
     return None
 
 
-def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
-    songs = sorted(
-        (s for s in data.songs if s["album_id"] == album_id),
-        key=track_order,
-    )
+def _format_owned_tracks(songs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     seen_on_disc: dict[int, int] = {}
     tracks = []
     for s in songs:
@@ -103,6 +99,14 @@ def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
                  "duration_seconds": s["duration"] or 0, "artist": s.get("artist"), "owned": True}
         tracks.append(track)
     return tracks
+
+
+def owned_tracks(data: OwnedData, album_id: str) -> list[dict[str, Any]]:
+    songs = sorted(
+        (s for s in data.songs if s["album_id"] == album_id),
+        key=track_order,
+    )
+    return _format_owned_tracks(songs)
 
 
 def titles_alike(a: str, b: str) -> bool:
@@ -403,7 +407,11 @@ def album_sections(
     # provider's tracklist follows as a second `tracks` section and replaces it; clients keep the last section of each name.
     # Permanent (owner decision 2026-11-17, docs/plans/efficiency.md K3 "K3 part 2 measured"): after the owned prefetch a stored
     # provider tracklist arrives about 3 ms later, but albums no provider has, and albums not yet prefetched, still race.
-    early_tracks = owned_tracks(data, album["id"]) if album and data else []
+    early_tracks = (
+        owned_tracks(data, album["id"])
+        if album and data
+        else _format_owned_tracks(box_set_disc_songs(data, owned_via))
+    )
     if early_tracks:
         yield _available("tracks", "items", early_tracks)
 
@@ -453,7 +461,11 @@ def album_sections(
         return {**_available("description", "description", found or {"paragraphs": [], "source": "Apple Music", "url": None})}
 
     def tracks_job() -> dict[str, Any]:
-        library = owned_tracks(data, album["id"]) if album and data else []
+        library = (
+            owned_tracks(data, album["id"])
+            if album and data
+            else _format_owned_tracks(box_set_disc_songs(data, owned_via))
+        )
         try:
             provider = race_tracks(network, shown_artist, shown_name, rg_mbid, remaining=remaining, cancelled=cancelled)
         except Exception:

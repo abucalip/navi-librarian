@@ -10,7 +10,8 @@ from typing import Any
 
 from discovery.search.album_filters import apply_filter
 from discovery.search.index import OwnedData
-from discovery.search.normalize import normalize_key
+from discovery.search.box_sets import box_set_sub_albums
+from discovery.search.normalize import album_match_key, normalize_key
 from discovery.search.quality_label import quality_label
 
 ARTWORK_PATH = "/api/owned/artwork/"
@@ -414,16 +415,18 @@ def find_artist(
 
 
 def owned_albums(data: OwnedData, artist_id: str) -> list[dict[str, Any]]:
-    """Albums of one artist, year ascending with unknown years last, then by name."""
+    """Albums of one artist (including titled box-set sub-discs), year ascending then by name."""
     members = data.artist_identities.groups.get(artist_id, (artist_id,))
     by_id = {album["id"]: album for member in members for album in data.by_artist_id.get(member, ())}
-    albums = sorted(
-        by_id.values(),
-        key=lambda a: (a["year"] is None, a["year"] or 0, a["name"].casefold(), a["id"]),
-    )
-    return [
+    artist = data.artists_by_id.get(artist_id)
+    artist_key = artist["key"] if artist else ""
+    existing_keys = {album_match_key(a["name"]) for a in by_id.values() if a.get("name")}
+    items = [
         {"name": a["name"], "year": a["year"], "song_count": a["song_count"], "key": a["key"],
          "id": a["id"], "artwork_url": artwork_url(a["id"]),
          "release_group_mbid": a.get("release_group_mbid") or None}
-        for a in albums
+        for a in by_id.values()
     ]
+    items.extend(box_set_sub_albums(data, artist_id, artist_key, existing_keys, artwork_url))
+    items.sort(key=lambda a: (a["year"] is None, a["year"] or 0, a["name"].casefold(), a["id"] or a["key"]))
+    return items

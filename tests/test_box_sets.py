@@ -13,6 +13,7 @@ from discovery.search.box_sets import (
 )
 from discovery.search.index import OwnedData, _album_entry, song_entry
 from discovery.search.merge import OwnedKeys
+from discovery.search.query import owned_albums
 
 
 def _fela_owned_data() -> OwnedData:
@@ -128,6 +129,23 @@ def test_album_page_emits_discs_and_owned_via():
     assert sub_album_payload["id"] is None
     assert sub_album_payload["owned_via"]["album_id"] == "al-box"
     assert sub_album_payload["owned_via"]["disc_number"] == 4
+    sub_tracks = next(s["items"] for s in sub_sections if s["section"] == "tracks")
+    assert [t["title"] for t in sub_tracks] == ["Underground System", "Pansa Pansa"]
+    assert all(t["owned"] for t in sub_tracks)
+
+
+def test_owned_albums_includes_titled_box_set_sub_albums():
+    data = _fela_owned_data()
+    items = owned_albums(data, "ar-fela")
+    by_name = {i["name"]: i for i in items}
+    assert "Underground System" in by_name
+    assert "Shakara / Fela’s London Scene" in by_name
+    ug = by_name["Underground System"]
+    assert ug["id"] is None
+    assert ug["song_count"] == 2
+    assert ug["owned_via"]["album_id"] == "al-box"
+    assert ug["owned_via"]["disc_number"] == 4
+    assert "dc-al-box:4" in (ug["artwork_url"] or "")
 
 
 def test_album_catalog_marks_box_set_sub_discs_as_owned_keeping_own_key():
