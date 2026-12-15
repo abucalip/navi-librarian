@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from discovery.search.artist_facts import album_counts
+from discovery.search.box_sets import box_set_ownership_index
 from discovery.search.cache import (
     SIMILAR_TTL_SECONDS, provider_cache_key, read_cached, read_or_revalidate, run_noting_stale, with_fetched_at,
     write_cached,
@@ -175,6 +176,7 @@ def album_catalog(
     cancelled,
     progress: dict | None = None,
     known_mbid: str | None = None,
+    box_set_owned: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Every album MusicBrainz lists for this artist, plus owned albums it does not list.
 
@@ -211,6 +213,11 @@ def album_catalog(
     edition_aware = edition_awareness_enabled()
     for album in unique:
         album["owned_flag"] = owned.owns(album)
+        if not album["owned_flag"] and box_set_owned:
+            via = box_set_owned.get(album_match_key(album["name"]))
+            if via is not None:
+                album["owned_flag"] = True
+                album["owned_via"] = via
         entry = (_owned_match(album, owned_albums) or owned.owned_album(album)) if album["owned_flag"] else None
         album["owned_entry"] = entry
         if edition_aware:
@@ -267,6 +274,7 @@ def missing_albums(
     cancelled,
     progress: dict | None = None,
     known_mbid: str | None = None,
+    box_set_owned: Mapping[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Albums MusicBrainz or Last.fm lists for this artist that the library does not own."""
     return unowned_only(album_catalog(
@@ -309,6 +317,8 @@ def _shape_items(
         })
         if "owned_edition" in album:
             items[-1]["owned_edition"] = album["owned_edition"]
+        if "owned_via" in album:
+            items[-1]["owned_via"] = album["owned_via"]
     items.sort(key=lambda i: (
         -(i["popularity"] if i["popularity"] is not None else -1),
         i["rank"] is None,
@@ -600,9 +610,11 @@ def iter_network_sections(
             return identity["mbid"]
 
     def catalog_job() -> dict[str, Any]:
+        box_owned = box_set_ownership_index(owned_data, artist_id, name) if owned_data is not None else {}
         catalog = album_catalog(
             network, name, artist_id, owned, owned_album_items or [],
             remaining=remaining, cancelled=cancelled, progress=progress, known_mbid=mbid_once(),
+            box_set_owned=box_owned,
         )
         return {"albums": catalog}
 
