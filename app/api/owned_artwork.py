@@ -20,7 +20,8 @@ from integrations.navidrome import client as navidrome_client
 
 router = APIRouter()
 
-_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Navidrome discTitles carry a disc-specific coverArt ID, dc-<album ID>:<disc number>.
+_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}|dc-[A-Za-z0-9_-]{1,64}:[1-9][0-9]{0,8}")
 DEFAULT_SIZE = 300
 MIN_SIZE = 64
 MAX_SIZE = 1000

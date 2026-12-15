@@ -44,6 +44,16 @@ class OwnedArtworkRouteTests(unittest.TestCase):
         self.assertEqual(fetch.call_args.args[1:], ("al-1",))
         self.assertEqual(fetch.call_args.kwargs["size"], 128)
 
+    def test_disc_covers_keep_distinct_cache_entries_and_accept_encoded_colons(self):
+        url = "/api/owned/artwork/dc-box_1"
+        with mock.patch.object(navidrome_client, "cover_art", side_effect=[
+            ("image/jpeg", b"third"), ("image/jpeg", b"fourth"),
+        ]) as fetch:
+            self.assertEqual(self.client.get(url + ":3").content, b"third")
+            self.assertEqual(self.client.get(url + "%3A4").content, b"fourth")
+            self.assertEqual(self.client.get(url + "%3A3").content, b"third")
+        self.assertEqual([call.args[1] for call in fetch.call_args_list], ["dc-box_1:3", "dc-box_1:4"])
+
     def test_disk_hit_and_conditional_request_do_not_call_navidrome(self):
         url = "/api/owned/artwork/al-1"
         with mock.patch.object(navidrome_client, "cover_art", return_value=("image/png", b"first")) as fetch:
@@ -90,7 +100,9 @@ class OwnedArtworkRouteTests(unittest.TestCase):
 
     def test_bad_id_or_size_is_400_and_never_calls_navidrome(self):
         with mock.patch.object(navidrome_client, "cover_art") as fetch:
-            self.assertEqual(self.client.get("/api/owned/artwork/bad%20id").status_code, 400)
+            for invalid in ("bad%20id", "box:3", "dc-:3", "dc-box:0", "dc-box:-1", "dc-box:3:4", "dc-box:3x"):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual(self.client.get("/api/owned/artwork/" + invalid).status_code, 400)
             self.assertEqual(self.client.get("/api/owned/artwork/al-1", params={"size": "32"}).status_code, 400)
             self.assertEqual(self.client.get("/api/owned/artwork/al-1", params={"size": "big"}).status_code, 400)
         fetch.assert_not_called()
