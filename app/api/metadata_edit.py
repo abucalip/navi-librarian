@@ -345,6 +345,9 @@ def get_musicbrainz_album_diff(
 
 @router.post("/album/{album_id}/musicbrainz-apply")
 def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depends(get_librarian)):
+    if not (body.selected_album_fields or body.selected_track_fields or body.update_cover):
+        return {"ok": True, "updated_files": 0, "cover_updated": False, "scan_triggered": False}
+
     _, tracks = _load_album_tracks(librarian, album_id)
     try:
         mb_release = fetch_mb_release_detail(body.release_mbid)
@@ -354,25 +357,28 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
         raise HTTPException(status_code=502, detail=f"MusicBrainz fetch failed: {exc}") from exc
 
     diff = build_mb_album_diff(tracks, mb_release)
-    allow_album = set(body.selected_album_fields) if body.selected_album_fields else None
-    allow_track = set(body.selected_track_fields) if body.selected_track_fields else None
+    unmatched = sum(not track["matched"] for track in diff["track_diffs"])
+    if unmatched:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Could not safely match {unmatched} of {len(tracks)} owned tracks. "
+                   "No files were changed. Choose the correct release or edit tags manually.",
+        )
+
+    allow_album = set(body.selected_album_fields)
+    allow_track = set(body.selected_track_fields)
 
     album_updates = {
         d["field"]: d["proposed"]
         for d in diff["album_diffs"]
-        if allow_album is None or d["field"] in allow_album
+        if d["field"] in allow_album
     }
-    track_diff_by_id = {td["song_id"]: td for td in diff["track_diffs"]}
 
     store = _snapshot_store(librarian)
     snapshot_files: list[dict[str, Any]] = []
-    for trk in tracks:
+    for trk, td in zip(tracks, diff["track_diffs"], strict=True):
         merged = dict(album_updates)
-        td = track_diff_by_id.get(trk["song_id"])
-        if td and td["matched"]:
-            for fd in td["fields"]:
-                if allow_track is None or fd["field"] in allow_track:
-                    merged[fd["field"]] = fd["proposed"]
+        merged.update({fd["field"]: fd["proposed"] for fd in td["fields"] if fd["field"] in allow_track})
         if merged:
             prev = write_file_tags(trk["full_path"], merged)
             snapshot_files.append({"relative_path": trk["relative_path"], "tags": prev})
@@ -394,7 +400,7 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
             except (httpx.HTTPError, ValueError):
                 logger.warning("Failed to fetch/write CAA cover during MB apply", exc_info=True)
 
-    scan_triggered = _trigger_navidrome_scan(librarian)
+    scan_triggered = bool(snapshot_files or cover_updated) and _trigger_navidrome_scan(librarian)
     return {
         "ok": True,
         "updated_files": len(snapshot_files),
