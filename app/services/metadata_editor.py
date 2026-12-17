@@ -491,17 +491,48 @@ def _first_artist_id(credits: list[dict[str, Any]] | None) -> str:
     return ""
 
 
-def _mb_get_json(url: str, params: dict[str, str] | None = None, *, client: httpx.Client | None = None) -> dict[str, Any]:
-    musicbrainz_lane().acquire(max_wait=15.0)
+_MB_RETRYABLE_STATUSES = {429, 500, 502, 503, 504}
+_MB_MAX_ATTEMPTS = 3
+
+
+def _mb_get_json(
+    url: str,
+    params: dict[str, str] | None = None,
+    *,
+    client: httpx.Client | None = None,
+    max_attempts: int = _MB_MAX_ATTEMPTS,
+    backoff_seconds: float = 1.0,
+) -> dict[str, Any]:
     headers = {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
-    if client is not None:
-        resp = client.get(url, params=params, headers=headers, timeout=20.0)
-        resp.raise_for_status()
-        return resp.json()
-    with httpx.Client(timeout=20.0, follow_redirects=True) as own_client:
-        resp = own_client.get(url, params=params, headers=headers)
-        resp.raise_for_status()
-        return resp.json()
+    last_exc: Exception | None = None
+    for attempt in range(max(1, max_attempts)):
+        musicbrainz_lane().acquire(max_wait=15.0)
+        try:
+            if client is not None:
+                resp = client.get(url, params=params, headers=headers, timeout=20.0)
+            else:
+                with httpx.Client(timeout=20.0, follow_redirects=True) as own_client:
+                    resp = own_client.get(url, params=params, headers=headers)
+            if resp.status_code in _MB_RETRYABLE_STATUSES and attempt + 1 < max_attempts:
+                retry_after = resp.headers.get("Retry-After")
+                delay = (
+                    float(retry_after)
+                    if retry_after and retry_after.isdigit()
+                    else backoff_seconds * (attempt + 1)
+                )
+                time.sleep(min(delay, 5.0))
+                continue
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt + 1 < max_attempts:
+                time.sleep(min(backoff_seconds * (attempt + 1), 5.0))
+                continue
+            raise
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("MusicBrainz request failed without response")
 
 
 def search_mb_releases(
