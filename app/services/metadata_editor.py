@@ -1,0 +1,747 @@
+"""Server-side audio metadata & cover.jpg editor with canonical path safety and rollback snapshots."""
+
+from __future__ import annotations
+
+import base64
+import json
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+import mutagen
+from mutagen.flac import FLAC
+from mutagen.id3 import ID3, TCOM, TCON, TDRC, TDOR, TIT2, TALB, TPE1, TPE2, TPOS, TPUB, TRCK, TXXX, UFID, TSRC
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4, MP4FreeForm
+from mutagen.oggopus import OggOpus
+from mutagen.oggvorbis import OggVorbis
+
+from integrations.provider_gate import musicbrainz_lane
+
+MB_USER_AGENT = "Discair/1.0 (https://github.com/abucalip/navi-librarian)"
+MB_API_BASE = "https://musicbrainz.org/ws/2"
+CAA_API_BASE = "https://coverartarchive.org"
+MAX_COVER_UPLOAD_BYTES = 10 * 1024 * 1024
+
+_UUID_RE = re.compile(
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"
+)
+
+# Normalized tag keys supported across Vorbis/FLAC/Opus, ID3 (MP3), and MP4/M4A.
+VORBIS_TAG_MAP: dict[str, str] = {
+    "title": "title",
+    "artist": "artist",
+    "album": "album",
+    "album_artist": "albumartist",
+    "date": "date",
+    "original_date": "originaldate",
+    "genre": "genre",
+    "label": "label",
+    "catalog_number": "catalognumber",
+    "release_type": "releasetype",
+    "release_status": "releasestatus",
+    "release_country": "releasecountry",
+    "barcode": "barcode",
+    "media": "media",
+    "composer": "composer",
+    "work": "work",
+    "isrc": "isrc",
+    "track_number": "tracknumber",
+    "total_tracks": "tracktotal",
+    "disc_number": "discnumber",
+    "total_discs": "disctotal",
+    "mb_release_id": "musicbrainz_albumid",
+    "mb_release_group_id": "musicbrainz_releasegroupid",
+    "mb_artist_id": "musicbrainz_artistid",
+    "mb_album_artist_id": "musicbrainz_albumartistid",
+    "mb_recording_id": "musicbrainz_trackid",
+    "mb_track_id": "musicbrainz_releasetrackid",
+    "mb_work_id": "musicbrainz_workid",
+}
+
+MP4_SIMPLE_MAP: dict[str, str] = {
+    "title": "\xa9nam",
+    "artist": "\xa9ART",
+    "album": "\xa9alb",
+    "album_artist": "aART",
+    "date": "\xa9day",
+    "genre": "\xa9gen",
+    "composer": "\xa9wrt",
+    "work": "\xa9wrk",
+}
+
+MP4_FREEFORM_MAP: dict[str, str] = {
+    "original_date": "----:com.apple.iTunes:ORIGINALDATE",
+    "label": "----:com.apple.iTunes:LABEL",
+    "catalog_number": "----:com.apple.iTunes:CATALOGNUMBER",
+    "release_type": "----:com.apple.iTunes:MusicBrainz Album Type",
+    "release_status": "----:com.apple.iTunes:MusicBrainz Album Status",
+    "release_country": "----:com.apple.iTunes:MusicBrainz Album Release Country",
+    "barcode": "----:com.apple.iTunes:BARCODE",
+    "media": "----:com.apple.iTunes:MEDIA",
+    "isrc": "----:com.apple.iTunes:ISRC",
+    "mb_release_id": "----:com.apple.iTunes:MusicBrainz Album Id",
+    "mb_release_group_id": "----:com.apple.iTunes:MusicBrainz Release Group Id",
+    "mb_artist_id": "----:com.apple.iTunes:MusicBrainz Artist Id",
+    "mb_album_artist_id": "----:com.apple.iTunes:MusicBrainz Album Artist Id",
+    "mb_recording_id": "----:com.apple.iTunes:MusicBrainz Track Id",
+    "mb_track_id": "----:com.apple.iTunes:MusicBrainz Release Track Id",
+    "mb_work_id": "----:com.apple.iTunes:MusicBrainz Work Id",
+}
+
+ID3_TXXX_MAP: dict[str, str] = {
+    "catalog_number": "CATALOGNUMBER",
+    "release_type": "MusicBrainz Album Type",
+    "release_status": "MusicBrainz Album Status",
+    "release_country": "MusicBrainz Album Release Country",
+    "barcode": "BARCODE",
+    "media": "MEDIA",
+    "work": "WORK",
+    "mb_release_id": "MusicBrainz Album Id",
+    "mb_release_group_id": "MusicBrainz Release Group Id",
+    "mb_artist_id": "MusicBrainz Artist Id",
+    "mb_album_artist_id": "MusicBrainz Album Artist Id",
+    "mb_track_id": "MusicBrainz Release Track Id",
+    "mb_work_id": "MusicBrainz Work Id",
+}
+
+ALL_EDITABLE_KEYS = tuple(VORBIS_TAG_MAP.keys())
+
+
+def resolve_music_path(music_root: Path, relative_path: str, *, require_exists: bool = True) -> Path:
+    """Resolve ``relative_path`` canonically under ``music_root``; refuse escapes."""
+    if not relative_path or not isinstance(relative_path, str):
+        raise ValueError("Path must be a non-empty string")
+    raw = relative_path.strip()
+    if raw.startswith("/") or raw.startswith("\\") or "\x00" in raw:
+        raise ValueError("Absolute or null-byte paths are not allowed")
+    root = Path(music_root).resolve()
+    candidate = (root / raw).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError as exc:
+        raise ValueError("Path escapes configured music root") from exc
+    if candidate == root:
+        raise ValueError("Path cannot refer to the music root itself")
+    if require_exists and not candidate.exists():
+        raise FileNotFoundError(f"Music file not found: {raw}")
+    return candidate
+
+
+def extract_mbid(value: str | None) -> str | None:
+    """Extract a MusicBrainz UUID from a raw MBID or MusicBrainz URL."""
+    if not value:
+        return None
+    match = _UUID_RE.search(value.strip())
+    return match.group(1).lower() if match else None
+
+
+def _first_str(values: Any) -> str:
+    if values is None:
+        return ""
+    if isinstance(values, (list, tuple)):
+        if not values:
+            return ""
+        val = values[0]
+    else:
+        val = values
+    if isinstance(val, bytes):
+        return val.decode("utf-8", errors="replace").strip()
+    return str(val).strip()
+
+
+def _parse_pair(text: str) -> tuple[str, str]:
+    if not text:
+        return "", ""
+    if "/" in text:
+        left, right = text.split("/", 1)
+        return left.strip(), right.strip()
+    return text.strip(), ""
+
+
+def read_file_tags(file_path: Path) -> dict[str, str]:
+    """Read normalized metadata tags from an audio file without mutating it."""
+    audio = mutagen.File(file_path, easy=False)
+    if audio is None:
+        raise ValueError(f"Unsupported audio format: {file_path.name}")
+
+    tags: dict[str, str] = {key: "" for key in ALL_EDITABLE_KEYS}
+
+    if isinstance(audio, (FLAC, OggVorbis, OggOpus)):
+        for norm_key, vorbis_key in VORBIS_TAG_MAP.items():
+            tags[norm_key] = _first_str(audio.get(vorbis_key))
+        return tags
+
+    if isinstance(audio, MP3):
+        id3 = audio.tags
+        if id3 is None:
+            return tags
+        tags["title"] = _first_str(id3.get("TIT2"))
+        tags["artist"] = _first_str(id3.get("TPE1"))
+        tags["album"] = _first_str(id3.get("TALB"))
+        tags["album_artist"] = _first_str(id3.get("TPE2"))
+        tags["date"] = _first_str(id3.get("TDRC"))
+        tags["original_date"] = _first_str(id3.get("TDOR"))
+        tags["genre"] = _first_str(id3.get("TCON"))
+        tags["label"] = _first_str(id3.get("TPUB"))
+        tags["composer"] = _first_str(id3.get("TCOM"))
+        tags["isrc"] = _first_str(id3.get("TSRC"))
+        trck, trck_tot = _parse_pair(_first_str(id3.get("TRCK")))
+        tags["track_number"] = trck
+        tags["total_tracks"] = trck_tot
+        disc, disc_tot = _parse_pair(_first_str(id3.get("TPOS")))
+        tags["disc_number"] = disc
+        tags["total_discs"] = disc_tot
+        ufid = id3.get("UFID:http://musicbrainz.org")
+        if ufid is not None and getattr(ufid, "data", None):
+            tags["mb_recording_id"] = ufid.data.decode("utf-8", errors="replace").strip()
+        for norm_key, desc in ID3_TXXX_MAP.items():
+            frame = id3.get(f"TXXX:{desc}")
+            if frame is not None:
+                tags[norm_key] = _first_str(frame.text)
+        return tags
+
+    if isinstance(audio, MP4):
+        mp4_tags = audio.tags or {}
+        for norm_key, atom in MP4_SIMPLE_MAP.items():
+            tags[norm_key] = _first_str(mp4_tags.get(atom))
+        for norm_key, atom in MP4_FREEFORM_MAP.items():
+            tags[norm_key] = _first_str(mp4_tags.get(atom))
+        if "trkn" in mp4_tags and mp4_tags["trkn"]:
+            num, tot = mp4_tags["trkn"][0]
+            tags["track_number"] = str(num) if num else ""
+            tags["total_tracks"] = str(tot) if tot else ""
+        if "disk" in mp4_tags and mp4_tags["disk"]:
+            num, tot = mp4_tags["disk"][0]
+            tags["disc_number"] = str(num) if num else ""
+            tags["total_discs"] = str(tot) if tot else ""
+        return tags
+
+    raise ValueError(f"Unsupported audio container: {type(audio).__name__}")
+
+
+def _set_or_del_id3_text(id3: ID3, frame_id: str, frame_cls: type, value: str) -> None:
+    if value:
+        id3[frame_id] = frame_cls(encoding=3, text=[value])
+    else:
+        id3.delall(frame_id)
+
+
+def _format_pair(num: str, total: str) -> str:
+    n = num.strip()
+    t = total.strip()
+    if n and t:
+        return f"{n}/{t}"
+    return n
+
+
+def _safe_int(val: str) -> int:
+    try:
+        return int(val.strip())
+    except (ValueError, AttributeError):
+        return 0
+
+
+def write_file_tags(file_path: Path, updates: dict[str, str]) -> dict[str, str]:
+    """Update only the specified normalized keys in-place, preserving all untouched tags.
+
+    Returns the previous values for all editable keys (for snapshot rollback).
+    """
+    previous = read_file_tags(file_path)
+    filtered = {k: ("" if v is None else str(v).strip()) for k, v in updates.items() if k in VORBIS_TAG_MAP}
+    if not filtered:
+        return previous
+
+    audio = mutagen.File(file_path, easy=False)
+    if audio is None:
+        raise ValueError(f"Unsupported audio format: {file_path.name}")
+
+    if isinstance(audio, (FLAC, OggVorbis, OggOpus)):
+        for norm_key, value in filtered.items():
+            vorbis_key = VORBIS_TAG_MAP[norm_key]
+            if value:
+                audio[vorbis_key] = [value]
+            elif vorbis_key in audio:
+                del audio[vorbis_key]
+        audio.save()
+        return previous
+
+    if isinstance(audio, MP3):
+        if audio.tags is None:
+            audio.add_tags()
+        id3 = audio.tags
+        simple_frames = {
+            "title": ("TIT2", TIT2),
+            "artist": ("TPE1", TPE1),
+            "album": ("TALB", TALB),
+            "album_artist": ("TPE2", TPE2),
+            "date": ("TDRC", TDRC),
+            "original_date": ("TDOR", TDOR),
+            "genre": ("TCON", TCON),
+            "label": ("TPUB", TPUB),
+            "composer": ("TCOM", TCOM),
+            "isrc": ("TSRC", TSRC),
+        }
+        for key, (fid, cls) in simple_frames.items():
+            if key in filtered:
+                _set_or_del_id3_text(id3, fid, cls, filtered[key])
+        if "track_number" in filtered or "total_tracks" in filtered:
+            num = filtered.get("track_number", previous["track_number"])
+            tot = filtered.get("total_tracks", previous["total_tracks"])
+            _set_or_del_id3_text(id3, "TRCK", TRCK, _format_pair(num, tot))
+        if "disc_number" in filtered or "total_discs" in filtered:
+            num = filtered.get("disc_number", previous["disc_number"])
+            tot = filtered.get("total_discs", previous["total_discs"])
+            _set_or_del_id3_text(id3, "TPOS", TPOS, _format_pair(num, tot))
+        if "mb_recording_id" in filtered:
+            rec_id = filtered["mb_recording_id"]
+            if rec_id:
+                id3["UFID:http://musicbrainz.org"] = UFID(
+                    owner="http://musicbrainz.org", data=rec_id.encode("utf-8")
+                )
+            else:
+                id3.delall("UFID:http://musicbrainz.org")
+        for norm_key, desc in ID3_TXXX_MAP.items():
+            if norm_key in filtered:
+                val = filtered[norm_key]
+                frame_key = f"TXXX:{desc}"
+                if val:
+                    id3[frame_key] = TXXX(encoding=3, desc=desc, text=[val])
+                elif frame_key in id3:
+                    del id3[frame_key]
+        audio.save()
+        return previous
+
+    if isinstance(audio, MP4):
+        if audio.tags is None:
+            audio.add_tags()
+        mp4_tags = audio.tags
+        for key, atom in MP4_SIMPLE_MAP.items():
+            if key in filtered:
+                if filtered[key]:
+                    mp4_tags[atom] = [filtered[key]]
+                elif atom in mp4_tags:
+                    del mp4_tags[atom]
+        for key, atom in MP4_FREEFORM_MAP.items():
+            if key in filtered:
+                if filtered[key]:
+                    mp4_tags[atom] = [MP4FreeForm(filtered[key].encode("utf-8"))]
+                elif atom in mp4_tags:
+                    del mp4_tags[atom]
+        if "track_number" in filtered or "total_tracks" in filtered:
+            num = _safe_int(filtered.get("track_number", previous["track_number"]))
+            tot = _safe_int(filtered.get("total_tracks", previous["total_tracks"]))
+            if num or tot:
+                mp4_tags["trkn"] = [(num, tot)]
+            elif "trkn" in mp4_tags:
+                del mp4_tags["trkn"]
+        if "disc_number" in filtered or "total_discs" in filtered:
+            num = _safe_int(filtered.get("disc_number", previous["disc_number"]))
+            tot = _safe_int(filtered.get("total_discs", previous["total_discs"]))
+            if num or tot:
+                mp4_tags["disk"] = [(num, tot)]
+            elif "disk" in mp4_tags:
+                del mp4_tags["disk"]
+        audio.save()
+        return previous
+
+    raise ValueError(f"Unsupported audio container: {type(audio).__name__}")
+
+
+def validate_raster_image(data: bytes) -> str:
+    """Validate raster image bytes by magic header; reject SVG or oversized payloads."""
+    if not data:
+        raise ValueError("Image payload is empty")
+    if len(data) > MAX_COVER_UPLOAD_BYTES:
+        raise ValueError("Image exceeds 10 MB limit")
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    raise ValueError("Unsupported image format (use JPG, PNG, or WebP)")
+
+
+class MetadataSnapshotStore:
+    """SQLite store for tag and cover.jpg rollback snapshots."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS metadata_snapshots (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope_key TEXT NOT NULL,
+                    created_at REAL NOT NULL,
+                    payload_json TEXT NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_metadata_snapshots_scope ON metadata_snapshots(scope_key, id DESC)"
+            )
+
+    def save_snapshot(self, scope_key: str, payload: dict[str, Any]) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO metadata_snapshots (scope_key, created_at, payload_json) VALUES (?, ?, ?)",
+                (scope_key, time.time(), json.dumps(payload)),
+            )
+
+    def has_snapshot(self, scope_key: str) -> bool:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT 1 FROM metadata_snapshots WHERE scope_key = ? LIMIT 1",
+                (scope_key,),
+            ).fetchone()
+            return row is not None
+
+    def pop_latest_snapshot(self, scope_key: str) -> dict[str, Any] | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT id, payload_json FROM metadata_snapshots WHERE scope_key = ? ORDER BY id DESC LIMIT 1",
+                (scope_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM metadata_snapshots WHERE id = ?", (row[0],))
+            return json.loads(row[1])
+
+
+def write_album_cover(
+    music_root: Path,
+    album_dir_rel: str,
+    image_bytes: bytes,
+    snapshot_store: MetadataSnapshotStore,
+    album_id: str,
+) -> Path:
+    """Write ``cover.jpg`` into the album directory only, saving a rollback snapshot."""
+    validate_raster_image(image_bytes)
+    album_dir = resolve_music_path(music_root, album_dir_rel, require_exists=True)
+    if not album_dir.is_dir():
+        raise ValueError("Album path is not a directory")
+    cover_path = (album_dir / "cover.jpg").resolve()
+    cover_path.relative_to(Path(music_root).resolve())
+
+    previous_b64: str | None = None
+    if cover_path.exists():
+        previous_b64 = base64.b64encode(cover_path.read_bytes()).decode("ascii")
+    snapshot_store.save_snapshot(
+        f"cover:{album_id}",
+        {"album_dir_rel": album_dir_rel, "previous_b64": previous_b64},
+    )
+    cover_path.write_bytes(image_bytes)
+    return cover_path
+
+
+def revert_album_cover(
+    music_root: Path,
+    snapshot_store: MetadataSnapshotStore,
+    album_id: str,
+) -> bool:
+    """Restore the previous ``cover.jpg`` (or remove it if none existed before)."""
+    snap = snapshot_store.pop_latest_snapshot(f"cover:{album_id}")
+    if snap is None:
+        return False
+    album_dir = resolve_music_path(music_root, snap["album_dir_rel"], require_exists=True)
+    cover_path = (album_dir / "cover.jpg").resolve()
+    cover_path.relative_to(Path(music_root).resolve())
+    previous_b64 = snap.get("previous_b64")
+    if previous_b64 is None:
+        if cover_path.exists():
+            cover_path.unlink()
+    else:
+        cover_path.write_bytes(base64.b64decode(previous_b64))
+    return True
+
+
+def _format_artist_credit(credits: list[dict[str, Any]] | None) -> str:
+    if not credits:
+        return ""
+    parts: list[str] = []
+    for item in credits:
+        name = item.get("name") or (item.get("artist") or {}).get("name") or ""
+        parts.append(name + (item.get("joinphrase") or ""))
+    return "".join(parts).strip()
+
+
+def _first_artist_id(credits: list[dict[str, Any]] | None) -> str:
+    if not credits:
+        return ""
+    for item in credits:
+        artist_id = (item.get("artist") or {}).get("id")
+        if artist_id:
+            return str(artist_id)
+    return ""
+
+
+def _mb_get_json(url: str, params: dict[str, str] | None = None, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    musicbrainz_lane().acquire(max_wait=15.0)
+    headers = {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
+    if client is not None:
+        resp = client.get(url, params=params, headers=headers, timeout=20.0)
+        resp.raise_for_status()
+        return resp.json()
+    with httpx.Client(timeout=20.0, follow_redirects=True) as own_client:
+        resp = own_client.get(url, params=params, headers=headers)
+        resp.raise_for_status()
+        return resp.json()
+
+
+def search_mb_releases(
+    query: str | None = None,
+    mbid_or_url: str | None = None,
+    *,
+    limit: int = 10,
+    client: httpx.Client | None = None,
+) -> list[dict[str, Any]]:
+    """Search MusicBrainz releases by text query or resolve a direct MB Release URL/ID."""
+    direct_id = extract_mbid(mbid_or_url) or extract_mbid(query)
+    if direct_id:
+        data = _mb_get_json(
+            f"{MB_API_BASE}/release/{direct_id}",
+            {"fmt": "json", "inc": "artist-credits+labels+release-groups+media"},
+            client=client,
+        )
+        releases = [data]
+    else:
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return []
+        data = _mb_get_json(
+            f"{MB_API_BASE}/release",
+            {"query": clean_q, "fmt": "json", "limit": str(limit)},
+            client=client,
+        )
+        releases = data.get("releases") or []
+
+    results: list[dict[str, Any]] = []
+    for rel in releases:
+        media = rel.get("media") or []
+        track_count = sum(int(m.get("track-count") or 0) for m in media)
+        formats = sorted({str(m.get("format")) for m in media if m.get("format")})
+        label_info = rel.get("label-info") or []
+        label_name = ((label_info[0].get("label") or {}).get("name") or "") if label_info else ""
+        catalog_no = (label_info[0].get("catalog-number") or "") if label_info else ""
+        results.append(
+            {
+                "mbid": rel.get("id", ""),
+                "title": rel.get("title", ""),
+                "artist": _format_artist_credit(rel.get("artist-credit")),
+                "date": rel.get("date", ""),
+                "country": rel.get("country", ""),
+                "status": rel.get("status", ""),
+                "format": " + ".join(formats),
+                "track_count": track_count,
+                "label": label_name,
+                "catalog_number": catalog_no,
+                "barcode": rel.get("barcode", "") or "",
+            }
+        )
+    return results
+
+
+def fetch_mb_release_detail(release_mbid: str, *, client: httpx.Client | None = None) -> dict[str, Any]:
+    """Fetch full MusicBrainz release metadata for Picard-style tagging."""
+    clean_id = extract_mbid(release_mbid)
+    if not clean_id:
+        raise ValueError("Invalid MusicBrainz release ID")
+    return _mb_get_json(
+        f"{MB_API_BASE}/release/{clean_id}",
+        {
+            "fmt": "json",
+            "inc": "recordings+artist-credits+labels+release-groups+media+genres+tags+work-rels+artist-rels",
+        },
+        client=client,
+    )
+
+
+def build_mb_album_diff(
+    owned_tracks: list[dict[str, Any]],
+    mb_release: dict[str, Any],
+) -> dict[str, Any]:
+    """Compute a side-by-side Current -> MusicBrainz diff across all MB tags."""
+    rg = mb_release.get("release-group") or {}
+    label_info = mb_release.get("label-info") or []
+    label_name = ((label_info[0].get("label") or {}).get("name") or "") if label_info else ""
+    catalog_no = (label_info[0].get("catalog-number") or "") if label_info else ""
+    media_list = mb_release.get("media") or []
+    media_formats = " + ".join(sorted({str(m.get("format")) for m in media_list if m.get("format")}))
+    primary_type = rg.get("primary-type") or ""
+    secondary_types = rg.get("secondary-types") or []
+    release_type = "; ".join([t for t in [primary_type, *secondary_types] if t]).lower()
+    genres = [g.get("name", "") for g in (rg.get("genres") or mb_release.get("genres") or []) if g.get("name")]
+    genre_str = "; ".join(genres[:4])
+
+    mb_album_tags = {
+        "album": mb_release.get("title") or "",
+        "album_artist": _format_artist_credit(mb_release.get("artist-credit")),
+        "date": mb_release.get("date") or "",
+        "original_date": rg.get("first-release-date") or mb_release.get("date") or "",
+        "genre": genre_str,
+        "label": label_name,
+        "catalog_number": catalog_no,
+        "release_type": release_type,
+        "release_status": (mb_release.get("status") or "").lower(),
+        "release_country": mb_release.get("country") or "",
+        "barcode": mb_release.get("barcode") or "",
+        "media": media_formats,
+        "mb_release_id": mb_release.get("id") or "",
+        "mb_release_group_id": rg.get("id") or "",
+        "mb_album_artist_id": _first_artist_id(mb_release.get("artist-credit")),
+        "total_discs": str(len(media_list)) if media_list else "",
+    }
+
+    mb_tracks: list[dict[str, str]] = []
+    for disc_idx, medium in enumerate(media_list, start=1):
+        tracks = medium.get("tracks") or []
+        disc_total = str(len(tracks))
+        for track_idx, trk in enumerate(tracks, start=1):
+            rec = trk.get("recording") or {}
+            artist_credit = trk.get("artist-credit") or rec.get("artist-credit") or mb_release.get("artist-credit")
+            isrcs = rec.get("isrcs") or []
+            composers: list[str] = []
+            work_title = ""
+            work_id = ""
+            for rel in rec.get("relations") or []:
+                if rel.get("type") == "performance" and rel.get("work"):
+                    work = rel["work"]
+                    work_title = work.get("title") or work_title
+                    work_id = work.get("id") or work_id
+                if rel.get("type") == "composer" and rel.get("artist"):
+                    composers.append(rel["artist"].get("name") or "")
+            mb_tracks.append(
+                {
+                    "title": trk.get("title") or rec.get("title") or "",
+                    "artist": _format_artist_credit(artist_credit),
+                    "track_number": str(trk.get("position") or track_idx),
+                    "total_tracks": disc_total,
+                    "disc_number": str(medium.get("position") or disc_idx),
+                    "mb_recording_id": rec.get("id") or "",
+                    "mb_track_id": trk.get("id") or "",
+                    "mb_artist_id": _first_artist_id(artist_credit),
+                    "isrc": isrcs[0] if isrcs else "",
+                    "composer": "; ".join(c for c in composers if c),
+                    "work": work_title,
+                    "mb_work_id": work_id,
+                }
+            )
+
+    current_album = owned_tracks[0]["tags"] if owned_tracks else {}
+    album_diffs: list[dict[str, Any]] = []
+    for key, new_val in mb_album_tags.items():
+        if not new_val:
+            continue
+        cur_val = current_album.get(key, "")
+        album_diffs.append(
+            {
+                "field": key,
+                "current": cur_val,
+                "proposed": new_val,
+                "changed": cur_val != new_val,
+            }
+        )
+
+    track_diffs: list[dict[str, Any]] = []
+    for idx, owned in enumerate(owned_tracks):
+        proposed_trk = mb_tracks[idx] if idx < len(mb_tracks) else {}
+        cur_tags = owned.get("tags") or {}
+        field_diffs = []
+        for key, new_val in proposed_trk.items():
+            if not new_val:
+                continue
+            cur_val = cur_tags.get(key, "")
+            field_diffs.append(
+                {
+                    "field": key,
+                    "current": cur_val,
+                    "proposed": new_val,
+                    "changed": cur_val != new_val,
+                }
+            )
+        track_diffs.append(
+            {
+                "song_id": owned["song_id"],
+                "relative_path": owned["relative_path"],
+                "matched": idx < len(mb_tracks),
+                "fields": field_diffs,
+            }
+        )
+
+    return {
+        "release_mbid": mb_release.get("id") or "",
+        "release_title": mb_release.get("title") or "",
+        "owned_track_count": len(owned_tracks),
+        "mb_track_count": len(mb_tracks),
+        "track_count_matches": len(owned_tracks) == len(mb_tracks),
+        "album_diffs": album_diffs,
+        "track_diffs": track_diffs,
+    }
+
+
+def search_mb_recordings(query: str, *, limit: int = 8, client: httpx.Client | None = None) -> list[dict[str, Any]]:
+    """Search MusicBrainz recordings for single-song lookup."""
+    clean_q = (query or "").strip()
+    if not clean_q:
+        return []
+    data = _mb_get_json(
+        f"{MB_API_BASE}/recording",
+        {"query": clean_q, "fmt": "json", "limit": str(limit)},
+        client=client,
+    )
+    results: list[dict[str, Any]] = []
+    for rec in data.get("recordings") or []:
+        releases = rec.get("releases") or []
+        album_title = releases[0].get("title", "") if releases else ""
+        results.append(
+            {
+                "mbid": rec.get("id", ""),
+                "title": rec.get("title", ""),
+                "artist": _format_artist_credit(rec.get("artist-credit")),
+                "album": album_title,
+                "length_ms": rec.get("length"),
+            }
+        )
+    return results
+
+
+def fetch_caa_covers(release_mbid: str, *, client: httpx.Client | None = None) -> list[dict[str, Any]]:
+    """Fetch Cover Art Archive image candidates for a MusicBrainz release."""
+    clean_id = extract_mbid(release_mbid)
+    if not clean_id:
+        return []
+    headers = {"User-Agent": MB_USER_AGENT, "Accept": "application/json"}
+    url = f"{CAA_API_BASE}/release/{clean_id}"
+    try:
+        if client is not None:
+            resp = client.get(url, headers=headers, timeout=15.0)
+        else:
+            with httpx.Client(timeout=15.0, follow_redirects=True) as own_client:
+                resp = own_client.get(url, headers=headers)
+        if resp.status_code == 404:
+            return []
+        resp.raise_for_status()
+        payload = resp.json()
+    except httpx.HTTPError:
+        return []
+
+    covers: list[dict[str, Any]] = []
+    for img in payload.get("images") or []:
+        thumbs = img.get("thumbnails") or {}
+        covers.append(
+            {
+                "id": str(img.get("id", "")),
+                "front": bool(img.get("front")),
+                "types": img.get("types") or [],
+                "image_url": img.get("image", ""),
+                "thumbnail_url": thumbs.get("500") or thumbs.get("large") or thumbs.get("250") or img.get("image", ""),
+                "comment": img.get("comment", ""),
+            }
+        )
+    return covers
