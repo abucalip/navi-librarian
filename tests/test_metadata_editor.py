@@ -526,3 +526,121 @@ def test_mb_apply_writes_tags_when_track_durations_do_not_align(mb_album_api):
     assert payload["updated_files"] == 2
     assert "duration_mismatch_count" in payload
     assert read_file_tags(files[0])["mb_release_id"] == release["id"]
+
+
+def test_mb_diff_matches_typographic_punctuation_variants():
+    owned = [
+        _local_track("Raga Kaan Ka'Eegtow (You Are the One I Love)", "1"),
+        _local_track("Halkaasad Dhigi Magtiisa (That's Where You'll Leave His Reward)", "2"),
+        _local_track('Part 1 - "Intro"...', "3"),
+    ]
+    release = _mb_release(
+        "Raga Kaan Ka\u2019Eegtow (You Are the One I Love)",
+        "Halkaasad Dhigi Magtiisa (That\u2019s Where You\u2019ll Leave His Reward)",
+        "Part 1 \u2013 \u201cIntro\u201d\u2026",
+    )
+    diff = build_mb_album_diff(owned, release)
+    assert [row["matched"] for row in diff["track_diffs"]] == [True, True, True]
+
+
+def test_metadata_editor_recovers_when_navidrome_changes_album_id_after_edit(tmp_path: Path, monkeypatch):
+    from integrations.navidrome.client import NavidromeAPIError
+
+    music_root = tmp_path / "music"
+    track_path = _make_minimal_mp3(music_root / "Noori" / "Beja Power" / "01.mp3")
+    current_album_id = {"id": "alb-old"}
+
+    def fake_api_call(method: str, **params):
+        if method == "getAlbum":
+            if params["id"] != current_album_id["id"]:
+                raise NavidromeAPIError(70, "Album not found")
+            return {
+                "album": {
+                    "id": current_album_id["id"],
+                    "name": "Beja Power",
+                    "artist": "Noori & His Dorpa Band",
+                    "song": [{"id": "s1", "path": "Noori/Beja Power/01.mp3", "title": "Al Amal"}],
+                }
+            }
+        if method == "getSong" and params["id"] == "s1":
+            return {"song": {"id": "s1", "albumId": current_album_id["id"], "path": "Noori/Beja Power/01.mp3"}}
+        if method == "startScan":
+            # Navidrome recomputes the album ID when MBID / album tags change.
+            current_album_id["id"] = "alb-new"
+            return {"scanStatus": {"scanning": True}}
+        raise AssertionError(f"Unexpected method {method}")
+
+    monkeypatch.setattr("app.api.metadata_edit.owned_view", lambda _lib: SimpleNamespace(data=None))
+    fake_lib = SimpleNamespace(
+        NAVIDROME_MUSIC_DIR=music_root,
+        DATA_DIR=tmp_path / "data",
+        api_call=fake_api_call,
+    )
+    app = FastAPI()
+    app.include_router(metadata_edit_router)
+    app.dependency_overrides[get_librarian] = lambda: fake_lib
+    client = TestClient(app)
+
+    save_res = client.post(
+        "/api/metadata-edit/album/alb-old",
+        json={"mb_release_id": "d2c1ed36-f579-46e4-a58b-d73c0b37d662", "tracks": []},
+    )
+    assert save_res.status_code == 200
+    assert current_album_id["id"] == "alb-new"
+
+    # Reloading with the stale album ID must recover via getSong -> albumId instead of 404.
+    reload_res = client.get("/api/metadata-edit/album/alb-old")
+    assert reload_res.status_code == 200
+    body = reload_res.json()
+    assert body["album_id"] == "alb-new"
+    assert body["can_revert_metadata"] is True
+    assert body["mb_release_id"] == "d2c1ed36-f579-46e4-a58b-d73c0b37d662"
+
+    # Reverting via the new album ID must still find the snapshot recorded under alb-old.
+    revert_res = client.post("/api/metadata-edit/album/alb-new/revert")
+    assert revert_res.status_code == 200
+    assert read_file_tags(track_path)["mb_release_id"] == ""
+
+
+def test_fetch_caa_covers_prefers_1200_thumbnail_and_download_respects_deadline(monkeypatch):
+    import httpx
+    from app.services.metadata_editor import download_cover_bytes, fetch_caa_covers
+
+    def caa_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "images": [
+                    {
+                        "id": "1",
+                        "front": True,
+                        "types": ["Front"],
+                        "image": "https://coverartarchive.org/release/abc/full.png",
+                        "thumbnails": {
+                            "1200": "https://coverartarchive.org/release/abc/1200.jpg",
+                            "500": "https://coverartarchive.org/release/abc/500.jpg",
+                        },
+                    }
+                ]
+            },
+            request=request,
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(caa_handler)) as mock_client:
+        covers = fetch_caa_covers("d2c1ed36-f579-46e4-a58b-d73c0b37d662", client=mock_client)
+    assert covers[0]["image_url"] == "https://coverartarchive.org/release/abc/1200.jpg"
+    assert covers[0]["thumbnail_url"] == "https://coverartarchive.org/release/abc/500.jpg"
+
+    class SlowStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"\xff\xd8\xff"
+            yield b"\x00" * 10
+
+    def slow_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=SlowStream(), request=request)
+
+    ticks = iter([0.0, 25.0])
+    monkeypatch.setattr("app.services.metadata_editor.time.monotonic", lambda: next(ticks))
+    with httpx.Client(transport=httpx.MockTransport(slow_handler)) as mock_client:
+        with pytest.raises(httpx.ReadTimeout):
+            download_cover_bytes("https://coverartarchive.org/release/abc/1200.jpg", max_seconds=20.0, client=mock_client)

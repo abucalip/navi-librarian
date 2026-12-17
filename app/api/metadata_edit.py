@@ -21,9 +21,9 @@ from app.services.metadata_health import (
 )
 from app.services.metadata_editor import (
     CAA_API_BASE,
-    MB_USER_AGENT,
     MetadataSnapshotStore,
     build_mb_album_diff,
+    download_cover_bytes,
     extract_mbid,
     fetch_caa_covers,
     fetch_mb_release_detail,
@@ -92,6 +92,67 @@ def _related_navidrome_album_ids(librarian: Any, album_id: str) -> list[str]:
     return list(dict.fromkeys(related))
 
 
+def _candidate_song_ids_for_stale_album(
+    librarian: Any,
+    album_id: str,
+    album_ids: list[str],
+    store: MetadataSnapshotStore,
+) -> list[str]:
+    """Collect known Navidrome song IDs for an album whose album_id may have changed on rescan."""
+    candidates: list[str] = []
+    snap = store.peek_latest_snapshot(f"album:{album_id}")
+    if snap:
+        for sid in snap.get("song_ids") or []:
+            if sid and sid not in candidates:
+                candidates.append(str(sid))
+    try:
+        view = owned_view(librarian)
+    except Exception:  # pylint: disable=broad-exception-caught
+        view = None
+    data = getattr(view, "data", None) if view is not None else None
+    if data is not None:
+        id_set = set(album_ids)
+        for song in getattr(data, "songs", None) or []:
+            if str(song.get("albumId") or "") in id_set:
+                sid = str(song.get("id") or "")
+                if sid and sid not in candidates:
+                    candidates.append(sid)
+                    if len(candidates) >= 3:
+                        break
+    return candidates[:3]
+
+
+def _resolve_stale_album_response(
+    librarian: Any,
+    album_id: str,
+    album_ids: list[str],
+) -> dict[str, Any] | None:
+    """Recover the current Navidrome album when tag edits caused Navidrome to assign a new album ID."""
+    store = _snapshot_store(librarian)
+    aliased = store.get_alias(album_id)
+    if aliased and aliased != album_id:
+        try:
+            return _navidrome_call(librarian, "getAlbum", id=aliased)
+        except NavidromeAPIError:
+            pass
+
+    for song_id in _candidate_song_ids_for_stale_album(librarian, album_id, album_ids, store):
+        try:
+            song_resp = _navidrome_call(librarian, "getSong", id=song_id)
+        except NavidromeAPIError:
+            continue
+        new_album_id = str((song_resp.get("song") or {}).get("albumId") or "")
+        if not new_album_id or new_album_id == album_id:
+            continue
+        try:
+            album_resp = _navidrome_call(librarian, "getAlbum", id=new_album_id)
+        except NavidromeAPIError:
+            continue
+        store.record_alias(album_id, new_album_id)
+        return album_resp
+    return None
+
+
 def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     album_ids = _related_navidrome_album_ids(librarian, album_id)
     album: dict[str, Any] = {}
@@ -102,8 +163,12 @@ def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], l
             resp = _navidrome_call(librarian, "getAlbum", id=aid)
         except NavidromeAPIError as exc:
             if idx == 0 and aid == album_id:
-                raise HTTPException(status_code=404, detail=str(exc)) from exc
-            continue
+                recovered = _resolve_stale_album_response(librarian, album_id, album_ids)
+                if recovered is None:
+                    raise HTTPException(status_code=404, detail=str(exc)) from exc
+                resp = recovered
+            else:
+                continue
         alb = resp.get("album") or {}
         if not album:
             album = alb
@@ -219,9 +284,10 @@ class TagHealthIgnoreRequest(BaseModel):
 def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
     album, tracks = _load_album_tracks(librarian, album_id)
     store = _snapshot_store(librarian)
+    resolved_album_id = str(album.get("id") or album_id)
     first_tags = tracks[0]["tags"]
     return {
-        "album_id": album_id,
+        "album_id": resolved_album_id,
         "folder_path": _album_folder_rel(tracks),
         "album": first_tags.get("album") or album.get("name") or "",
         "album_artist": first_tags.get("album_artist") or album.get("artist") or "",
@@ -232,8 +298,8 @@ def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
         "catalog_number": first_tags.get("catalog_number") or "",
         "release_type": first_tags.get("release_type") or "",
         "mb_release_id": first_tags.get("mb_release_id") or "",
-        "can_revert_metadata": store.has_snapshot(f"album:{album_id}"),
-        "can_revert_cover": store.has_snapshot(f"cover:{album_id}"),
+        "can_revert_metadata": store.has_snapshot_for_album("album", resolved_album_id),
+        "can_revert_cover": store.has_snapshot_for_album("cover", resolved_album_id),
         "tracks": [
             {
                 "song_id": t["song_id"],
@@ -279,7 +345,10 @@ def save_album_metadata(album_id: str, body: ManualAlbumEditRequest, librarian=D
         updated_count += 1
 
     if snapshot_files:
-        store.save_snapshot(f"album:{album_id}", {"files": snapshot_files})
+        store.save_snapshot(
+            f"album:{album_id}",
+            {"files": snapshot_files, "song_ids": [t["song_id"] for t in tracks if t.get("song_id")]},
+        )
 
     scan_triggered = _trigger_navidrome_scan(librarian)
     return {"ok": True, "updated_files": updated_count, "scan_triggered": scan_triggered}
@@ -288,7 +357,7 @@ def save_album_metadata(album_id: str, body: ManualAlbumEditRequest, librarian=D
 @router.post("/album/{album_id}/revert")
 def revert_album_metadata(album_id: str, librarian=Depends(get_librarian)):
     store = _snapshot_store(librarian)
-    snap = store.pop_latest_snapshot(f"album:{album_id}")
+    snap = store.pop_latest_snapshot_for_album("album", album_id)
     if snap is None:
         raise HTTPException(status_code=404, detail="No metadata snapshot available to revert")
     root = _music_root(librarian)
@@ -444,7 +513,10 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
             snapshot_files.append({"relative_path": trk["relative_path"], "tags": prev})
 
     if snapshot_files:
-        store.save_snapshot(f"album:{album_id}", {"files": snapshot_files})
+        store.save_snapshot(
+            f"album:{album_id}",
+            {"files": snapshot_files, "song_ids": [t["song_id"] for t in tracks if t.get("song_id")]},
+        )
 
     cover_updated = False
     if body.update_cover:
@@ -452,10 +524,8 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
         front = next((c for c in covers if c["front"]), covers[0] if covers else None)
         if front and front.get("image_url"):
             try:
-                with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-                    img_resp = client.get(front["image_url"], headers={"User-Agent": MB_USER_AGENT})
-                    img_resp.raise_for_status()
-                write_album_cover(_music_root(librarian), _album_folder_rel(tracks), img_resp.content, store, album_id)
+                img_bytes = download_cover_bytes(front["image_url"], max_seconds=20.0)
+                write_album_cover(_music_root(librarian), _album_folder_rel(tracks), img_bytes, store, album_id)
                 cover_updated = True
             except (httpx.HTTPError, ValueError):
                 logger.warning("Failed to fetch/write CAA cover during MB apply", exc_info=True)
@@ -481,13 +551,14 @@ def list_album_covers(
     release_mbid: str | None = Query(default=None),
     librarian=Depends(get_librarian),
 ):
-    _, tracks = _load_album_tracks(librarian, album_id)
+    album, tracks = _load_album_tracks(librarian, album_id)
+    resolved_album_id = str(album.get("id") or album_id)
     mbid = extract_mbid(release_mbid) or extract_mbid(tracks[0]["tags"].get("mb_release_id"))
     covers = fetch_caa_covers(mbid) if mbid else []
     return {
-        "album_id": album_id,
+        "album_id": resolved_album_id,
         "release_mbid": mbid or "",
-        "can_revert_cover": _snapshot_store(librarian).has_snapshot(f"cover:{album_id}"),
+        "can_revert_cover": _snapshot_store(librarian).has_snapshot_for_album("cover", resolved_album_id),
         "covers": covers,
     }
 
@@ -505,12 +576,11 @@ def update_album_cover(album_id: str, body: CoverUpdateRequest, librarian=Depend
         if not body.caa_url.startswith(CAA_API_BASE) and not body.caa_url.startswith("https://archive.org/"):
             raise HTTPException(status_code=400, detail="Cover URL must come from Cover Art Archive")
         try:
-            with httpx.Client(timeout=20.0, follow_redirects=True) as client:
-                resp = client.get(body.caa_url, headers={"User-Agent": MB_USER_AGENT})
-                resp.raise_for_status()
-                image_bytes = resp.content
+            image_bytes = download_cover_bytes(body.caa_url, max_seconds=20.0)
         except httpx.HTTPError as exc:
             raise HTTPException(status_code=502, detail=f"Failed to download cover: {exc}") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     else:
         raise HTTPException(status_code=400, detail="Provide either image_base64 or caa_url")
 

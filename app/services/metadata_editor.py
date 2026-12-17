@@ -396,6 +396,15 @@ class MetadataSnapshotStore:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_metadata_snapshots_scope ON metadata_snapshots(scope_key, id DESC)"
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS album_id_aliases (
+                    alias_id TEXT PRIMARY KEY,
+                    target_id TEXT NOT NULL,
+                    created_at REAL NOT NULL
+                )
+                """
+            )
 
     def save_snapshot(self, scope_key: str, payload: dict[str, Any]) -> None:
         with sqlite3.connect(self.db_path) as conn:
@@ -412,11 +421,83 @@ class MetadataSnapshotStore:
             ).fetchone()
             return row is not None
 
+    def peek_latest_snapshot(self, scope_key: str) -> dict[str, Any] | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT payload_json FROM metadata_snapshots WHERE scope_key = ? ORDER BY id DESC LIMIT 1",
+                (scope_key,),
+            ).fetchone()
+            return json.loads(row[0]) if row is not None else None
+
     def pop_latest_snapshot(self, scope_key: str) -> dict[str, Any] | None:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
                 "SELECT id, payload_json FROM metadata_snapshots WHERE scope_key = ? ORDER BY id DESC LIMIT 1",
                 (scope_key,),
+            ).fetchone()
+            if row is None:
+                return None
+            conn.execute("DELETE FROM metadata_snapshots WHERE id = ?", (row[0],))
+            return json.loads(row[1])
+
+    def record_alias(self, old_id: str, new_id: str) -> None:
+        if not old_id or not new_id or old_id == new_id:
+            return
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                """
+                INSERT INTO album_id_aliases (alias_id, target_id, created_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(alias_id) DO UPDATE SET target_id = excluded.target_id, created_at = excluded.created_at
+                """,
+                (old_id, new_id, time.time()),
+            )
+
+    def get_alias(self, album_id: str) -> str | None:
+        with sqlite3.connect(self.db_path) as conn:
+            current = album_id
+            seen = {current}
+            for _ in range(8):
+                row = conn.execute(
+                    "SELECT target_id FROM album_id_aliases WHERE alias_id = ?",
+                    (current,),
+                ).fetchone()
+                if row is None or row[0] in seen:
+                    break
+                current = row[0]
+                seen.add(current)
+            return current if current != album_id else None
+
+    def related_album_ids(self, album_id: str) -> list[str]:
+        """Return ``album_id`` plus any older/newer aliased IDs linked to it."""
+        with sqlite3.connect(self.db_path) as conn:
+            seen: list[str] = [album_id]
+            frontier = [album_id]
+            while frontier and len(seen) < 16:
+                cur = frontier.pop(0)
+                rows = conn.execute(
+                    "SELECT target_id FROM album_id_aliases WHERE alias_id = ? "
+                    "UNION SELECT alias_id FROM album_id_aliases WHERE target_id = ?",
+                    (cur, cur),
+                ).fetchall()
+                for (neighbor,) in rows:
+                    if neighbor and neighbor not in seen:
+                        seen.append(neighbor)
+                        frontier.append(neighbor)
+            return seen
+
+    def has_snapshot_for_album(self, prefix: str, album_id: str) -> bool:
+        return any(self.has_snapshot(f"{prefix}:{aid}") for aid in self.related_album_ids(album_id))
+
+    def pop_latest_snapshot_for_album(self, prefix: str, album_id: str) -> dict[str, Any] | None:
+        ids = self.related_album_ids(album_id)
+        scopes = [f"{prefix}:{aid}" for aid in ids]
+        placeholders = ",".join("?" for _ in scopes)
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                f"SELECT id, payload_json FROM metadata_snapshots WHERE scope_key IN ({placeholders}) "
+                "ORDER BY id DESC LIMIT 1",
+                scopes,
             ).fetchone()
             if row is None:
                 return None
@@ -456,7 +537,7 @@ def revert_album_cover(
     album_id: str,
 ) -> bool:
     """Restore the previous ``cover.jpg`` (or remove it if none existed before)."""
-    snap = snapshot_store.pop_latest_snapshot(f"cover:{album_id}")
+    snap = snapshot_store.pop_latest_snapshot_for_album("cover", album_id)
     if snap is None:
         return False
     album_dir = resolve_music_path(music_root, snap["album_dir_rel"], require_exists=True)
@@ -603,9 +684,36 @@ def fetch_mb_release_detail(release_mbid: str, *, client: httpx.Client | None = 
     )
 
 
+_TYPOGRAPHIC_TRANSLATION = str.maketrans(
+    {
+        "\u2018": "'",  # ‘
+        "\u2019": "'",  # ’
+        "\u201b": "'",  # ‛
+        "\u2032": "'",  # ′
+        "`": "'",
+        "\u00b4": "'",  # ´
+        "\u201c": '"',  # “
+        "\u201d": '"',  # ”
+        "\u201e": '"',  # „
+        "\u201f": '"',  # ‟
+        "\u2033": '"',  # ″
+        "\u2010": "-",  # ‐
+        "\u2011": "-",  # ‑
+        "\u2012": "-",  # ‒
+        "\u2013": "-",  # –
+        "\u2014": "-",  # —
+        "\u2015": "-",  # ―
+        "\u2212": "-",  # −
+        "\u2026": "...",  # …
+    }
+)
+
+
 def _normalized_track_title(value: str) -> str:
-    # Keep punctuation, diacritics and version suffixes: they can distinguish editions.
-    return " ".join(unicodedata.normalize("NFC", value).casefold().split())
+    # Normalize typographic punctuation (e.g. MusicBrainz curly apostrophes/dashes)
+    # while keeping actual punctuation, diacritics and version suffixes.
+    normalized = unicodedata.normalize("NFC", value).translate(_TYPOGRAPHIC_TRANSLATION)
+    return " ".join(normalized.casefold().split())
 
 
 def _track_position(value: str) -> int:
@@ -856,9 +964,40 @@ def fetch_caa_covers(release_mbid: str, *, client: httpx.Client | None = None) -
                 "id": str(img.get("id", "")),
                 "front": bool(img.get("front")),
                 "types": img.get("types") or [],
-                "image_url": img.get("image", ""),
+                "image_url": thumbs.get("1200") or img.get("image", ""),
                 "thumbnail_url": thumbs.get("500") or thumbs.get("large") or thumbs.get("250") or img.get("image", ""),
                 "comment": img.get("comment", ""),
             }
         )
     return covers
+
+
+def download_cover_bytes(
+    url: str,
+    *,
+    max_seconds: float = 20.0,
+    client: httpx.Client | None = None,
+) -> bytes:
+    """Download cover art with a strict wall-clock deadline and size cap."""
+    deadline = time.monotonic() + max_seconds
+    headers = {"User-Agent": MB_USER_AGENT}
+    timeout = httpx.Timeout(connect=10.0, read=min(15.0, max_seconds), write=10.0, pool=5.0)
+
+    def _stream_from(http_client: httpx.Client) -> bytes:
+        chunks: list[bytes] = []
+        total = 0
+        with http_client.stream("GET", url, headers=headers) as resp:
+            resp.raise_for_status()
+            for chunk in resp.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise httpx.ReadTimeout(f"Cover download exceeded {max_seconds:.0f}s deadline")
+                total += len(chunk)
+                if total > MAX_COVER_UPLOAD_BYTES:
+                    raise ValueError("Image exceeds 10 MB limit")
+                chunks.append(chunk)
+        return b"".join(chunks)
+
+    if client is not None:
+        return _stream_from(client)
+    with httpx.Client(timeout=timeout, follow_redirects=True) as own_client:
+        return _stream_from(own_client)
