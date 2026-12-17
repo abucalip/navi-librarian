@@ -25,12 +25,13 @@ from discovery.search.artist_sections import (
     _available,
     _cached_records,
     _incomplete,
+    make_seed_tag_lookups,
     resolve_identity,
     similar_items,
     tag_items,
 )
 from discovery.search.cache import (
-    SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate, run_noting_stale, with_fetched_at,
+    SIMILAR_TTL_SECONDS, provider_cache_key, read_cached, read_or_revalidate, run_noting_stale, with_fetched_at,
 )
 from discovery.search.box_sets import box_set_disc_songs, find_box_set_ownership
 from discovery.search.disc_layout import disc_of, is_multi_disc, place_unmatched, track_order
@@ -227,6 +228,7 @@ def _musicbrainz_tracks(
 
 def race_tracks(
     network: ArtistNetwork, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
+    on_rg_mbid=None,
 ) -> list[dict[str, Any]]:
     """The first non-empty tracklist from any source; cached for a week once found.
 
@@ -239,8 +241,15 @@ def race_tracks(
             network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled),
     )
     if hit:
+        if on_rg_mbid is not None and not release_group_mbid:
+            entry = network.cache_read(key)
+            if isinstance(entry, dict) and entry.get("release_group_mbid"):
+                on_rg_mbid(entry["release_group_mbid"])
         return hit
-    return _race_and_store(network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled)
+    return _race_and_store(
+        network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled,
+        on_rg_mbid=on_rg_mbid,
+    )
 
 
 def _match_release_group_id(groups: list[dict[str, Any]], artist: str, album: str) -> str | None:
@@ -262,19 +271,31 @@ def _match_release_group_id(groups: list[dict[str, Any]], artist: str, album: st
 
 def _musicbrainz_tracks_by_name(
     network: ArtistNetwork, artist: str, album: str, *, remaining, cancelled,
+    on_rg_mbid=None,
 ) -> list[dict[str, Any]]:
     """Resolve an unowned album's release-group MBID by name and fetch its MusicBrainz tracklist."""
     groups = network.musicbrainz.release_groups_named(artist, album, remaining=remaining, cancelled=cancelled)
     mbid = _match_release_group_id(groups, artist, album)
     if not mbid:
         return []
+    if on_rg_mbid is not None:
+        on_rg_mbid(mbid)
     return network.musicbrainz.release_group_tracks(mbid, remaining=remaining, cancelled=cancelled)
 
 
 def _race_and_store(
     network: ArtistNetwork, key: str, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
+    on_rg_mbid=None,
 ) -> list[dict[str, Any]]:
     """Race the tracklist sources; store the first non-empty answer that arrives in time."""
+    resolved_rg: list[str] = []
+
+    def remember_rg(mbid: str) -> None:
+        if not resolved_rg:
+            resolved_rg.append(mbid)
+        if on_rg_mbid is not None:
+            on_rg_mbid(mbid)
+
     attempts = []
     if network.deezer_tracks is not None:
         attempts.append(lambda: network.deezer_tracks(artist, album))
@@ -283,7 +304,7 @@ def _race_and_store(
             release_group_mbid, remaining=remaining, cancelled=cancelled))
     elif callable(getattr(network.musicbrainz, "release_groups_named", None)):
         attempts.append(lambda: _musicbrainz_tracks_by_name(
-            network, artist, album, remaining=remaining, cancelled=cancelled))
+            network, artist, album, remaining=remaining, cancelled=cancelled, on_rg_mbid=remember_rg))
     if not attempts:
         raise RuntimeError("no tracklist source")
 
@@ -303,7 +324,10 @@ def _race_and_store(
                     continue
                 if tracks:
                     if remaining() > 0:
-                        network.cache_write(key, {"at": time.time(), "results": tracks})
+                        payload: dict[str, Any] = {"at": time.time(), "results": tracks}
+                        if resolved_rg:
+                            payload["release_group_mbid"] = resolved_rg[0]
+                        network.cache_write(key, payload)
                     return tracks
         if failed == len(attempts):
             raise RuntimeError("all tracklist sources failed")
@@ -312,12 +336,51 @@ def _race_and_store(
         pool.shutdown(wait=False, cancel_futures=True)
 
 
+def _first_unowned_album(artist: dict[str, Any], albums: list[dict[str, Any]], owned: OwnedKeys) -> dict[str, Any] | None:
+    for album in albums:
+        if owned.owns(album):
+            continue
+        return {
+            "name": album["name"],
+            "artist": artist["name"],
+            "artist_key": artist["key"],
+            "key": f"{artist['key']}/{normalize_key(album['name'])}",
+            "year": album["year"],
+            "owned": False,
+            "release_group_mbid": album["release_group_mbid"],
+            "sources": [album["source"]],
+        }
+    return None
+
+
 def similar_albums(
     network: ArtistNetwork, similar: list[dict[str, Any]], owned: OwnedKeys, *, remaining, cancelled,
 ) -> list[dict[str, Any]]:
-    """One top album per similar artist that the library does not own, in the artists' order."""
-    items: list[dict[str, Any]] = []
-    for artist in similar[:SIMILAR_ALBUM_ARTISTS]:
+    """One top album per similar artist that the library does not own, in the artists' order.
+
+    Cached artists are resolved first so a slow uncached MusicBrainz lookup cannot starve cached
+    entries if the page deadline arrives mid-loop.
+    """
+    candidates = list(enumerate(similar[:SIMILAR_ALBUM_ARTISTS]))
+    found_by_index: dict[int, dict[str, Any]] = {}
+    uncached: list[tuple[int, dict[str, Any]]] = []
+    now = time.time()
+    for index, artist in candidates:
+        mbid = artist.get("mbid")
+        if mbid:
+            cached = read_cached(
+                network.cache_read,
+                provider_cache_key("musicbrainz", 0, f"artist-mbid:{mbid}", "studio-albums"),
+                now,
+            )
+            if cached is not None:
+                entry = _first_unowned_album(artist, cached, owned)
+                if entry is not None:
+                    found_by_index[index] = entry
+                continue
+        uncached.append((index, artist))
+
+    for index, artist in uncached:
         if remaining() <= 0 or cancelled.is_set():
             break
         try:
@@ -337,21 +400,10 @@ def similar_albums(
             )
         except Exception:
             continue
-        for album in albums:
-            if owned.owns(album):
-                continue
-            items.append({
-                "name": album["name"],
-                "artist": artist["name"],
-                "artist_key": artist["key"],
-                "key": f"{artist['key']}/{normalize_key(album['name'])}",
-                "year": album["year"],
-                "owned": False,
-                "release_group_mbid": album["release_group_mbid"],
-                "sources": [album["source"]],
-            })
-            break
-    return items[:SIMILAR_ALBUM_LIMIT]
+        entry = _first_unowned_album(artist, albums, owned)
+        if entry is not None:
+            found_by_index[index] = entry
+    return [found_by_index[i] for i in sorted(found_by_index)][:SIMILAR_ALBUM_LIMIT]
 
 
 def album_sections(
@@ -379,7 +431,7 @@ def album_sections(
         else None
     )
     album_discs = album.get("disc_titles") if album else None
-    yield _available("album", "album", {
+    album_header = {
         "name": album["name"] if album else name,
         "artist": album["artist"] if album else artist,
         "artist_key": artist_key,
@@ -401,7 +453,8 @@ def album_sections(
         "library_total": place[1] if place else None,
         # One file-quality tag for the whole album (``FLAC``, ``lossless``, ``320k``); null when unknown.
         "quality": album_quality_label(s for s in data.songs if s["album_id"] == album["id"]) if album and data else None,
-    })
+    }
+    yield _available("album", "album", album_header)
 
     # An owned album sends the library's tracklist at once, so the page is not empty while the provider race below runs. The
     # provider's tracklist follows as a second `tracks` section and replaces it; clients keep the last section of each name.
@@ -452,6 +505,23 @@ def album_sections(
     shown_name = album["name"] if album else name
     rg_mbid = (album or {}).get("release_group_mbid") or release_group_mbid
 
+    identity_lock = threading.Lock()
+    identity: dict[str, str | None] = {}
+
+    def mbid_once() -> str | None:
+        """Resolve the album artist's MBID at most once so ``genre`` and ``similar`` never duplicate the lookup."""
+        with identity_lock:
+            if "mbid" not in identity:
+                identity["mbid"] = resolve_identity(
+                    network, lookup_artist, artist_id, remaining=remaining, cancelled=cancelled,
+                    known_mbid=(owned_artist or {}).get("mbid"),
+                )
+            return identity["mbid"]
+
+    seed_tags_once, seed_styles_once = make_seed_tag_lookups(
+        network, lookup_artist, remaining=remaining, cancelled=cancelled,
+    )
+
     def year_job() -> dict[str, Any]:
         found = network.album_year(shown_artist, shown_name) if network.album_year else None
         return _available("year", "year", found)
@@ -460,6 +530,12 @@ def album_sections(
         found = network.album_description(shown_artist, shown_name) if network.album_description else None
         return {**_available("description", "description", found or {"paragraphs": [], "source": "Apple Music", "url": None})}
 
+    resolved_rg_holder: list[str] = []
+
+    def note_rg_mbid(found_mbid: str) -> None:
+        if found_mbid and not resolved_rg_holder:
+            resolved_rg_holder.append(found_mbid)
+
     def tracks_job() -> dict[str, Any]:
         library = (
             owned_tracks(data, album["id"])
@@ -467,7 +543,10 @@ def album_sections(
             else _format_owned_tracks(box_set_disc_songs(data, owned_via))
         )
         try:
-            provider = race_tracks(network, shown_artist, shown_name, rg_mbid, remaining=remaining, cancelled=cancelled)
+            provider = race_tracks(
+                network, shown_artist, shown_name, rg_mbid,
+                remaining=remaining, cancelled=cancelled, on_rg_mbid=note_rg_mbid if not rg_mbid else None,
+            )
         except Exception:
             if not library:
                 raise
@@ -508,7 +587,8 @@ def album_sections(
     def genre_job() -> dict[str, Any]:
         tags = tag_items(
             network, lookup_artist, artist_id, remaining=remaining, cancelled=cancelled,
-            known_mbid=(owned_artist or {}).get("mbid"),
+            known_mbid=mbid_once(),
+            seed_tags_lookup=seed_tags_once, seed_styles_lookup=seed_styles_once,
         )
         names = tags.get("items") or []
         return {**_available("genre", "genre", names[0]["name"] if names else None), "complete": tags["complete"]}
@@ -517,7 +597,8 @@ def album_sections(
         section = similar_items(
             network, lookup_artist, artist_id, owned,
             remaining=remaining, cancelled=cancelled,
-            known_mbid=(owned_artist or {}).get("mbid"),
+            known_mbid=mbid_once(),
+            seed_tags_lookup=seed_tags_once, seed_styles_lookup=seed_styles_once,
         )
         if not section.get("items") and not cancelled.is_set() and remaining() > 0:
             lead = primary_artist_name(shown_artist)
@@ -584,6 +665,8 @@ def album_sections(
                     result = _incomplete(section, "source_failed", _payload_key(section))
                 if section == "tracks" and early_tracks and not result.get("available"):
                     continue
+                if section == "tracks" and not rg_mbid and resolved_rg_holder:
+                    yield _available("album", "album", {**album_header, "release_group_mbid": resolved_rg_holder[0]})
                 yield result
                 if section == "similar_artists":
                     items = result.get("items") or []

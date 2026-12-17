@@ -105,7 +105,11 @@ def artist_page(
     sections_for = iter_network_sections if defer_network else network_sections
     if not owned_type_available(view) and name and not artist_id and network is not None:
         # No ownership can be checked yet, so the named artist is served from the network alone.
-        return _build(ArtistPage("ok", capabilities, {}), view, _unowned_sections(view, network, name, mbid, sections_for))
+        return _build(
+            ArtistPage("ok", capabilities, {}),
+            view,
+            _unowned_sections(view, network, name, mbid, sections_for, life_span=life_span, influences=influences),
+        )
     if not owned_type_available(view):
         # Owned sections cannot be served yet. The response is still 200, never 404.
         sections = {
@@ -119,7 +123,11 @@ def artist_page(
 
     status, artist, candidates = find_artist(view.data, key, artist_id)
     if status == "unknown" and name and not artist_id and network is not None:
-        return _build(ArtistPage("ok", capabilities, {}), view, _unowned_sections(view, network, name, mbid, sections_for))
+        return _build(
+            ArtistPage("ok", capabilities, {}),
+            view,
+            _unowned_sections(view, network, name, mbid, sections_for, life_span=life_span, influences=influences),
+        )
     if status != "ok":
         return ArtistPage(status, capabilities, candidates=candidates)
     albums = owned_albums(view.data, artist["id"])
@@ -277,19 +285,35 @@ def drain_deferred(page: ArtistPage, view: IndexView) -> Iterator[dict[str, Any]
 
 
 def _unowned_sections(
-    view: IndexView, network: ArtistNetwork, name: str, mbid: str | None, sections_for: Any,
+    view: IndexView,
+    network: ArtistNetwork,
+    name: str,
+    mbid: str | None,
+    sections_for: Any,
+    *,
+    life_span: ActiveYearsReader | None = None,
+    influences: InfluencesReader | None = None,
 ) -> tuple[dict[str, dict[str, Any]], Any]:
-    sections = {
+    clean_mbid = mbid or None
+    artist_payload: dict[str, Any] = {
+        "id": None, "name": name, "mbid": clean_mbid, "owned": False,
+        "album_count": 0, "genre": None,
+    }
+    years = _years(life_span, clean_mbid)
+    if years is not None:
+        artist_payload["active_years"] = years
+    sections: dict[str, dict[str, Any]] = {
         "artist": {
             "section": "artist", "available": True, "complete": True, "reason": None,
-            "artist": {"id": None, "name": name, "mbid": mbid or None, "owned": False,
-                       "album_count": 0, "genre": None},
+            "artist": artist_payload,
         },
         "owned_albums": {
             "section": "owned_albums", "available": True, "complete": True, "reason": None, "items": [],
         },
     }
-    return sections, sections_for(network, name, None, view.data, known_mbid=mbid or None)
+    if influences is not None:
+        sections["influences"] = _influences_section(influences, clean_mbid)
+    return sections, sections_for(network, name, None, view.data, known_mbid=clean_mbid)
 
 
 def _finish(page: ArtistPage, view: IndexView) -> ArtistPage:

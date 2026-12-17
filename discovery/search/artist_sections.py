@@ -418,6 +418,34 @@ def _styles_for(
     )
 
 
+def make_seed_tag_lookups(
+    network: ArtistNetwork,
+    name: str,
+    *,
+    remaining,
+    cancelled,
+) -> tuple[Callable[[str], tuple[set[str] | None, bool]], Callable[[], tuple[set[str] | None, bool]]]:
+    """Per-page memoized seed tag/style lookups so ``tags`` and ``similar`` never fetch them twice concurrently."""
+    tags_lock = threading.Lock()
+    tags_cache: dict[str, tuple[set[str] | None, bool]] = {}
+    styles_lock = threading.Lock()
+    styles_cache: list[tuple[set[str] | None, bool]] = []
+
+    def seed_tags_once(mbid: str) -> tuple[set[str] | None, bool]:
+        with tags_lock:
+            if mbid not in tags_cache:
+                tags_cache[mbid] = _tags_for(network, mbid, remaining=remaining, cancelled=cancelled, seed=True)
+            return tags_cache[mbid]
+
+    def seed_styles_once() -> tuple[set[str] | None, bool]:
+        with styles_lock:
+            if not styles_cache:
+                styles_cache.append(_styles_for(network, name, remaining=remaining, cancelled=cancelled, seed=True))
+            return styles_cache[0]
+
+    return seed_tags_once, seed_styles_once
+
+
 def similar_items(
     network: ArtistNetwork,
     name: str,
@@ -428,6 +456,8 @@ def similar_items(
     cancelled,
     known_mbid: str | None = None,
     refresh: bool = False,
+    seed_tags_lookup: Callable[[str], tuple[set[str] | None, bool]] | None = None,
+    seed_styles_lookup: Callable[[], tuple[set[str] | None, bool]] | None = None,
 ) -> dict[str, Any]:
     """The ``similar`` section object. Raises when no source produced an answer.
 
@@ -480,9 +510,15 @@ def similar_items(
     candidate_styles: dict[str, set[str]] = {}
     tags_hit_deadline = False
     if mbid:
-        seed_tags, tags_hit_deadline = _tags_for(network, mbid, remaining=remaining, cancelled=cancelled, seed=True)
+        if seed_tags_lookup is not None:
+            seed_tags, tags_hit_deadline = seed_tags_lookup(mbid)
+        else:
+            seed_tags, tags_hit_deadline = _tags_for(network, mbid, remaining=remaining, cancelled=cancelled, seed=True)
         seed_tags = seed_tags or set()
-    seed_styles, hit = _styles_for(network, name, remaining=remaining, cancelled=cancelled, seed=True)
+    if seed_styles_lookup is not None:
+        seed_styles, hit = seed_styles_lookup()
+    else:
+        seed_styles, hit = _styles_for(network, name, remaining=remaining, cancelled=cancelled, seed=True)
     tags_hit_deadline = tags_hit_deadline or hit
     seed_styles = seed_styles or set()
     seed_tags = seed_tags | seed_styles
@@ -543,6 +579,8 @@ def tag_items(
     cancelled,
     known_mbid: str | None = None,
     library_genre: str | None = None,
+    seed_tags_lookup: Callable[[str], tuple[set[str] | None, bool]] | None = None,
+    seed_styles_lookup: Callable[[], tuple[set[str] | None, bool]] | None = None,
 ) -> dict[str, Any]:
     """The ``tags`` section: the artist's MusicBrainz tags and Discogs styles, library genre first."""
     mbid = resolve_identity(
@@ -551,10 +589,16 @@ def tag_items(
     names: list[str] = [library_genre.casefold()] if library_genre else []
     incomplete = False
     if mbid:
-        tags, hit = _tags_for(network, mbid, remaining=remaining, cancelled=cancelled, seed=True)
+        if seed_tags_lookup is not None:
+            tags, hit = seed_tags_lookup(mbid)
+        else:
+            tags, hit = _tags_for(network, mbid, remaining=remaining, cancelled=cancelled, seed=True)
         incomplete = incomplete or hit
         names += sorted(tags or ())
-    styles, hit = _styles_for(network, name, remaining=remaining, cancelled=cancelled, seed=True)
+    if seed_styles_lookup is not None:
+        styles, hit = seed_styles_lookup()
+    else:
+        styles, hit = _styles_for(network, name, remaining=remaining, cancelled=cancelled, seed=True)
     incomplete = incomplete or hit
     names += sorted(styles or ())
     unique = list(dict.fromkeys(names))[:TAG_DISPLAY_LIMIT]
@@ -618,16 +662,22 @@ def iter_network_sections(
         )
         return {"albums": catalog}
 
+    seed_tags_once, seed_styles_once = make_seed_tag_lookups(
+        network, name, remaining=remaining, cancelled=cancelled,
+    )
+
     def similar_job() -> dict[str, Any]:
         return similar_items(
             network, name, artist_id, owned,
             remaining=remaining, cancelled=cancelled, known_mbid=mbid_once(),
+            seed_tags_lookup=seed_tags_once, seed_styles_lookup=seed_styles_once,
         )
 
     def tags_job() -> dict[str, Any]:
         return tag_items(
             network, name, artist_id,
             remaining=remaining, cancelled=cancelled, known_mbid=mbid_once(), library_genre=library_genre,
+            seed_tags_lookup=seed_tags_once, seed_styles_lookup=seed_styles_once,
         )
 
     def top_songs_job() -> dict[str, Any]:

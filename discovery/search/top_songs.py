@@ -127,10 +127,37 @@ def _source_records(network, key: str, fetch, *, remaining, cancelled):
         return None
 
 
+def _shared_top_recordings(network, mbid: str, *, remaining, cancelled) -> list[dict[str, Any]] | None:
+    """Read ListenBrainz top recordings via the shared 30-day cached fetcher (same endpoint as Missing Essentials)."""
+    rows = network.top_recordings(mbid, remaining=remaining, cancelled=cancelled)
+    if rows is None:
+        return None
+    mapped = []
+    for row in rows:
+        title = str(row.get("title") or row.get("name") or "").strip()
+        if not title:
+            continue
+        mapped.append({
+            "name": title,
+            "listen_count": row.get("listen_count"),
+            "recording_mbid": row.get("recording_mbid"),
+            "album": row.get("album"),
+        })
+    return _dedupe(mapped)
+
+
 def _fetch(network, name: str, mbid: str | None, *, remaining, cancelled):
     """``(source, records)`` from the first source that has songs. Raises when every source failed."""
     attempted = failed = 0
-    if network.listenbrainz is not None and mbid:
+    shared_fetcher = getattr(network, "top_recordings", None)
+    if mbid and shared_fetcher is not None:
+        attempted += 1
+        records = _shared_top_recordings(network, mbid, remaining=remaining, cancelled=cancelled)
+        if records is None:
+            failed += 1
+        if records:
+            return LISTENBRAINZ, records
+    elif network.listenbrainz is not None and mbid:
         attempted += 1
         records = _source_records(
             network, provider_cache_key("listenbrainz", 0, f"artist-top:{mbid}", "top-recordings"),
