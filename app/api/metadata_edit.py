@@ -13,6 +13,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.dependencies import get_librarian
+from app.api.search import owned_view
+from app.services.metadata_health import (
+    TAG_HEALTH_FILTERS,
+    MetadataHealthIgnoreStore,
+    compute_library_tag_health,
+)
 from app.services.metadata_editor import (
     CAA_API_BASE,
     MB_USER_AGENT,
@@ -47,6 +53,10 @@ def _music_root(librarian: Any) -> Path:
 
 def _snapshot_store(librarian: Any) -> MetadataSnapshotStore:
     return MetadataSnapshotStore(Path(librarian.DATA_DIR) / SNAPSHOT_DB_NAME)
+
+
+def _ignore_store(librarian: Any) -> MetadataHealthIgnoreStore:
+    return MetadataHealthIgnoreStore(Path(librarian.DATA_DIR) / SNAPSHOT_DB_NAME)
 
 
 def _navidrome_call(librarian: Any, method: str, **params: Any) -> dict[str, Any]:
@@ -90,6 +100,7 @@ def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], l
                 "relative_path": rel_path,
                 "filename": full_path.name,
                 "full_path": full_path,
+                "duration_sec": int(song.get("duration") or 0),
                 "tags": tags,
             }
         )
@@ -156,6 +167,12 @@ class CoverUpdateRequest(BaseModel):
     image_base64: str | None = None
 
 
+class TagHealthIgnoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ignored: bool = True
+
+
 @router.get("/album/{album_id}")
 def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
     album, tracks = _load_album_tracks(librarian, album_id)
@@ -186,6 +203,7 @@ def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
                 "artist": t["tags"].get("artist") or "",
                 "composer": t["tags"].get("composer") or "",
                 "mb_recording_id": t["tags"].get("mb_recording_id") or "",
+                "duration_sec": int(t.get("duration_sec") or 0),
             }
             for t in tracks
         ],
@@ -470,3 +488,52 @@ def revert_album_cover_route(album_id: str, librarian=Depends(get_librarian)):
         raise HTTPException(status_code=404, detail="No cover snapshot available to revert")
     scan_triggered = _trigger_navidrome_scan(librarian)
     return {"ok": True, "scan_triggered": scan_triggered}
+
+
+@router.get("/tag-health")
+def get_library_tag_health(
+    filter: str = Query(default="missing_mbid"),  # pylint: disable=redefined-builtin
+    q: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    librarian=Depends(get_librarian),
+):
+    if filter not in TAG_HEALTH_FILTERS:
+        raise HTTPException(
+            status_code=400,
+            detail="filter must be one of: " + ", ".join(TAG_HEALTH_FILTERS),
+        )
+    view = owned_view(librarian)
+    if view.data is None:
+        return {
+            "summary": {
+                "total_albums": 0,
+                "healthy_albums": 0,
+                "health_score": 100,
+                "missing_mbid_count": 0,
+                "incomplete_core_tags_count": 0,
+                "ignored_count": 0,
+            },
+            "total_matching": 0,
+            "items": [],
+        }
+    ignored_ids = _ignore_store(librarian).list_ignored_ids()
+    return compute_library_tag_health(
+        view.data.albums,
+        view.data.songs,
+        ignored_ids,
+        filter_kind=filter,
+        query=q,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.post("/tag-health/{album_id}/ignore")
+def set_tag_health_ignored(
+    album_id: str,
+    body: TagHealthIgnoreRequest,
+    librarian=Depends(get_librarian),
+):
+    ignored = _ignore_store(librarian).set_ignored(album_id, body.ignored)
+    return {"ok": True, "album_id": album_id, "ignored": ignored}

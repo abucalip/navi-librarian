@@ -721,6 +721,7 @@ def build_mb_album_diff(
                     work_id = work.get("id") or work_id
                 if rel.get("type") == "composer" and rel.get("artist"):
                     composers.append(rel["artist"].get("name") or "")
+            length_ms = trk.get("length") or rec.get("length")
             mb_tracks.append(
                 {
                     "title": trk.get("title") or rec.get("title") or "",
@@ -735,6 +736,7 @@ def build_mb_album_diff(
                     "composer": "; ".join(c for c in composers if c),
                     "work": work_title,
                     "mb_work_id": work_id,
+                    "_length_ms": str(length_ms) if length_ms else "",
                 }
             )
 
@@ -762,7 +764,7 @@ def build_mb_album_diff(
         cur_tags = owned.get("tags") or {}
         field_diffs = []
         for key, new_val in proposed_trk.items():
-            if not new_val:
+            if key.startswith("_") or not new_val:
                 continue
             cur_val = cur_tags.get(key, "")
             field_diffs.append(
@@ -773,11 +775,18 @@ def build_mb_album_diff(
                     "changed": cur_val != new_val,
                 }
             )
+        owned_dur = int(owned.get("duration_sec") or 0)
+        raw_ms = proposed_trk.get("_length_ms") or ""
+        mb_dur = round(int(raw_ms) / 1000) if raw_ms.isdigit() and int(raw_ms) > 0 else 0
+        delta_sec = (mb_dur - owned_dur) if (owned_dur > 0 and mb_dur > 0) else None
         track_diffs.append(
             {
                 "song_id": owned["song_id"],
                 "relative_path": owned["relative_path"],
                 "matched": index is not None,
+                "owned_duration_sec": owned_dur if owned_dur > 0 else None,
+                "mb_duration_sec": mb_dur if mb_dur > 0 else None,
+                "duration_delta_sec": delta_sec,
                 "fields": field_diffs,
             }
         )
