@@ -223,3 +223,10 @@ def test_api_album_edit_and_revert(tmp_path: Path):
     cov_res = client.post("/api/metadata-edit/album/alb-1/cover", json={"image_base64": jpeg_b64})
     assert cov_res.status_code == 200
     assert (music_root / "Fairuz" / "Album" / "cover.jpg").exists()
+
+
+def test_music_root_falls_back_to_env(monkeypatch, tmp_path: Path):
+    from app.api.metadata_edit import _music_root
+
+    monkeypatch.setenv("NAVIDROME_MUSIC_DIR", str(tmp_path))
+    assert _music_root(SimpleNamespace()) == tmp_path
