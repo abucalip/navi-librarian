@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,7 @@ from app.services.metadata_editor import (
     write_file_tags,
 )
 from integrations.navidrome.client import NavidromeAPIError, api_call as navidrome_api_call
+from settings.music_paths import default_music_dir
 
 router = APIRouter(prefix="/api/metadata-edit")
 logger = logging.getLogger(__name__)
@@ -37,7 +39,10 @@ SNAPSHOT_DB_NAME = "metadata_edit_snapshots.db"
 
 
 def _music_root(librarian: Any) -> Path:
-    return Path(librarian.NAVIDROME_MUSIC_DIR)
+    configured = getattr(librarian, "NAVIDROME_MUSIC_DIR", None) or getattr(librarian, "MUSIC_DIR", None)
+    if configured:
+        return Path(configured)
+    return default_music_dir(os.environ, Path.is_dir)
 
 
 def _snapshot_store(librarian: Any) -> MetadataSnapshotStore:
