@@ -51,10 +51,16 @@ def test_resolve_music_path_safe_and_unsafe(tmp_path: Path):
     resolved = resolve_music_path(music_root, "Fairuz/Album/01.mp3")
     assert resolved == track.resolve()
 
+    # Navidrome may return an absolute path already under music_root.
+    resolved_abs = resolve_music_path(music_root, str(track))
+    assert resolved_abs == track.resolve()
+
     with pytest.raises(ValueError):
         resolve_music_path(music_root, "../outside.mp3", require_exists=False)
     with pytest.raises(ValueError):
         resolve_music_path(music_root, "/etc/passwd", require_exists=False)
+    with pytest.raises(ValueError):
+        resolve_music_path(music_root, f"{music_root}/../outside.mp3", require_exists=False)
 
     outside = tmp_path / "secret.mp3"
     outside.write_bytes(b"secret")

@@ -111,15 +111,23 @@ ID3_TXXX_MAP: dict[str, str] = {
 ALL_EDITABLE_KEYS = tuple(VORBIS_TAG_MAP.keys())
 
 
-def resolve_music_path(music_root: Path, relative_path: str, *, require_exists: bool = True) -> Path:
-    """Resolve ``relative_path`` canonically under ``music_root``; refuse escapes."""
-    if not relative_path or not isinstance(relative_path, str):
+def resolve_music_path(music_root: Path, raw_path: str, *, require_exists: bool = True) -> Path:
+    """Resolve a Navidrome song path canonically under ``music_root``; refuse escapes.
+
+    Navidrome may return either a path relative to ``music_root`` (``Artist/Album/01.mp3``)
+    or an absolute container path already prefixed with ``music_root`` (``/music/Artist/...``).
+    Both are canonicalized with ``Path.resolve()`` and refused if they escape ``music_root``.
+    """
+    if not raw_path or not isinstance(raw_path, str):
         raise ValueError("Path must be a non-empty string")
-    raw = relative_path.strip()
-    if raw.startswith("/") or raw.startswith("\\") or "\x00" in raw:
-        raise ValueError("Absolute or null-byte paths are not allowed")
+    raw = raw_path.strip()
+    if raw.startswith("\\") or "\x00" in raw:
+        raise ValueError("Invalid characters in path")
     root = Path(music_root).resolve()
-    candidate = (root / raw).resolve()
+    if raw.startswith("/"):
+        candidate = Path(raw).resolve()
+    else:
+        candidate = (root / raw).resolve()
     try:
         candidate.relative_to(root)
     except ValueError as exc:

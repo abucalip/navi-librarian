@@ -74,15 +74,16 @@ def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], l
     if not songs:
         raise HTTPException(status_code=404, detail="Album has no songs in Navidrome")
 
-    root = _music_root(librarian)
+    root = _music_root(librarian).resolve()
     loaded: list[dict[str, Any]] = []
     for song in songs:
-        rel_path = song.get("path") or ""
+        raw_path = song.get("path") or ""
         try:
-            full_path = resolve_music_path(root, rel_path, require_exists=True)
+            full_path = resolve_music_path(root, raw_path, require_exists=True)
             tags = read_file_tags(full_path)
         except (ValueError, FileNotFoundError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        rel_path = str(full_path.relative_to(root))
         loaded.append(
             {
                 "song_id": str(song.get("id") or ""),
@@ -247,12 +248,14 @@ def get_song_metadata(song_id: str, librarian=Depends(get_librarian)):
     except NavidromeAPIError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     song = resp.get("song") or {}
-    rel_path = song.get("path") or ""
+    raw_path = song.get("path") or ""
+    root = _music_root(librarian).resolve()
     try:
-        full_path = resolve_music_path(_music_root(librarian), rel_path, require_exists=True)
+        full_path = resolve_music_path(root, raw_path, require_exists=True)
         tags = read_file_tags(full_path)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rel_path = str(full_path.relative_to(root))
 
     store = _snapshot_store(librarian)
     return {
@@ -276,11 +279,13 @@ def save_song_metadata(song_id: str, body: ManualSongEditRequest, librarian=Depe
     except NavidromeAPIError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     song = resp.get("song") or {}
-    rel_path = song.get("path") or ""
+    raw_path = song.get("path") or ""
+    root = _music_root(librarian).resolve()
     try:
-        full_path = resolve_music_path(_music_root(librarian), rel_path, require_exists=True)
+        full_path = resolve_music_path(root, raw_path, require_exists=True)
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    rel_path = str(full_path.relative_to(root))
 
     updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
     if updates:
