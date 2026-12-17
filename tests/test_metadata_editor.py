@@ -417,3 +417,28 @@ def test_mb_apply_refuses_all_writes_if_one_track_is_ambiguous(mb_album_api, mon
     assert not scan_calls
     assert [path.read_bytes() for path in files] == before
     assert not (files[0].parent / "cover.jpg").exists()
+
+
+def test_mb_get_json_retries_transient_503_and_transport_errors(monkeypatch):
+    import httpx
+    from app.services.metadata_editor import _mb_get_json
+
+    monkeypatch.setattr("app.services.metadata_editor.time.sleep", lambda _s: None)
+    monkeypatch.setattr("app.services.metadata_editor.musicbrainz_lane", lambda: SimpleNamespace(acquire=lambda **_k: None))
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise httpx.ConnectError("transient reset", request=request)
+        if calls == 2:
+            return httpx.Response(503, text="rate limited", request=request)
+        return httpx.Response(200, json={"recordings": [{"id": "rec-1"}]}, request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as mock_client:
+        data = _mb_get_json("https://musicbrainz.org/ws/2/recording", {"query": "test"}, client=mock_client, backoff_seconds=0.0)
+
+    assert calls == 3
+    assert data == {"recordings": [{"id": "rec-1"}]}
