@@ -127,7 +127,7 @@ def test_extract_mbid_and_build_mb_album_diff():
         {
             "song_id": "s1",
             "relative_path": "Fairuz/Album/01.mp3",
-            "tags": {"title": "Track 1", "album": "Old", "date": "1970"},
+            "tags": {"title": "Track 1", "album": "Old", "date": "1970", "mb_recording_id": "rec-1"},
         }
     ]
     mb_release = {
@@ -236,3 +236,184 @@ def test_music_root_falls_back_to_env(monkeypatch, tmp_path: Path):
 
     monkeypatch.setenv("NAVIDROME_MUSIC_DIR", str(tmp_path))
     assert _music_root(SimpleNamespace()) == tmp_path
+
+
+def _mb_release(*titles: str) -> dict:
+    return {
+        "id": "a8f3c210-91b4-4d2e-8e1a-5c1109a32f01",
+        "title": "Release from MusicBrainz",
+        "media": [{
+            "position": 1,
+            "tracks": [
+                {"id": f"track-{position}", "position": position, "title": title,
+                 "recording": {"id": f"recording-{position}"}}
+                for position, title in enumerate(titles, 1)
+            ],
+        }],
+    }
+
+
+def _local_track(title: str, position: str, **tags: str) -> dict:
+    return {"song_id": position, "relative_path": f"{position}.mp3",
+            "tags": {"title": title, "track_number": position, **tags}}
+
+
+@pytest.mark.parametrize("positions", [(1, 3), (3, 1, 2)])
+def test_mb_diff_matches_partial_and_shuffled_collections_by_evidence(positions):
+    titles = ("First", "Second", "Third")
+    owned = [_local_track(titles[i - 1].upper(), f"0{i}/3") for i in positions]
+    diff = build_mb_album_diff(owned, _mb_release(*titles))
+    assert diff["track_count_matches"] is (len(positions) == 3)
+    for expected, track in zip(positions, diff["track_diffs"], strict=True):
+        assert track["matched"]
+        fields = {field["field"]: field["proposed"] for field in track["fields"]}
+        assert fields["mb_recording_id"] == f"recording-{expected}"
+        assert fields["track_number"] == str(expected)
+
+
+@pytest.mark.parametrize("tags", [
+    {"title": "", "track_number": "1"},
+    {"title": "First", "track_number": ""},
+    {"title": "First", "track_number": "2"},
+    {"title": "Different", "track_number": "1"},
+    {"title": "First", "track_number": "1", "disc_number": "2"},
+    {"title": "First", "track_number": "1", "mb_recording_id": "different-recording"},
+    {"title": "First", "track_number": "1", "mb_release_id": "different-edition"},
+    {"title": "First", "track_number": "1", "mb_track_id": "track-1", "mb_recording_id": "recording-2"},
+])
+def test_mb_diff_does_not_guess_or_ignore_conflicting_tags(tags):
+    owned = [_local_track("First", "1")]
+    owned[0]["tags"] = tags
+    track = build_mb_album_diff(owned, _mb_release("First", "Second"))["track_diffs"][0]
+    assert not track["matched"]
+    assert track["fields"] == []
+
+
+def test_mb_diff_requires_disc_when_release_has_multiple_media():
+    release = _mb_release("Intro")
+    release["media"].append({"position": 2, "tracks": [
+        {"id": "disc2-track1", "position": 1, "title": "Part Two", "recording": {"id": "disc2-rec1"}}
+    ]})
+    tracks = build_mb_album_diff([
+        _local_track("Part Two", "1"),
+        _local_track("Part Two", "1", disc_number="2/2"),
+    ], release)["track_diffs"]
+    assert not tracks[0]["matched"]
+    assert tracks[1]["matched"]
+    assert any(f["proposed"] == "disc2-rec1" for f in tracks[1]["fields"])
+
+
+def test_mb_diff_uses_known_recording_id_instead_of_position():
+    owned = [_local_track("Alternate spelling", "1", mb_recording_id="recording-2")]
+    track = build_mb_album_diff(owned, _mb_release("First", "Second"))["track_diffs"][0]
+    assert track["matched"]
+    assert any(f["field"] == "title" and f["proposed"] == "Second" for f in track["fields"])
+
+
+def test_mb_diff_rejects_duplicate_claims_and_ambiguous_titles():
+    track = _local_track("First", "1", mb_recording_id="recording-1")
+    release = _mb_release("First", "Second")
+    collisions = build_mb_album_diff([track, {**track, "song_id": "another"}], release)["track_diffs"]
+    assert [row["matched"] for row in collisions] == [False, False]
+
+    ambiguous = build_mb_album_diff([_local_track("Intro", "1")], _mb_release("Intro", "Intro"))["track_diffs"]
+    assert not ambiguous[0]["matched"]
+
+
+@pytest.fixture
+def mb_album_api(tmp_path, monkeypatch):
+    music = tmp_path / "music"
+    files = [_make_minimal_mp3(music / "Album" / f"{i}.mp3") for i in (1, 3)]
+    for path, position, title in zip(files, ("1", "3"), ("First", "Third"), strict=True):
+        write_file_tags(path, {"album": "Keep this album title", "title": title, "track_number": position})
+    release = _mb_release("First", "Second", "Third")
+    monkeypatch.setattr("app.api.metadata_edit.fetch_mb_release_detail", lambda _mbid: release)
+    scan_calls = []
+
+    def fake_api_call(method: str, **_params):
+        if method == "getAlbum":
+            return {"album": {"song": [
+                {"id": path.stem, "path": str(path.relative_to(music))} for path in files
+            ]}}
+        assert method == "startScan"
+        scan_calls.append(method)
+        return {}
+
+    app = FastAPI()
+    app.include_router(metadata_edit_router)
+    lib = SimpleNamespace(NAVIDROME_MUSIC_DIR=music, DATA_DIR=tmp_path / "data", api_call=fake_api_call)
+    app.dependency_overrides[get_librarian] = lambda: lib
+    return TestClient(app), files, release, scan_calls
+
+
+def test_mb_apply_partial_release_honors_empty_album_fields(mb_album_api):
+    client, files, release, scan_calls = mb_album_api
+    preview = client.get("/api/metadata-edit/album/album/musicbrainz-diff", params={"release_mbid": release["id"]})
+    assert preview.status_code == 200
+    assert [row["matched"] for row in preview.json()["track_diffs"]] == [True, True]
+    result = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"],
+        "selected_album_fields": [],
+        "selected_track_fields": ["mb_recording_id", "track_number"],
+    })
+    assert result.status_code == 200
+    assert result.json()["updated_files"] == 2
+    assert len(scan_calls) == 1
+    first, third = (read_file_tags(path) for path in files)
+    assert first["mb_recording_id"] == "recording-1"
+    assert third["mb_recording_id"] == "recording-3"
+    assert third["track_number"] == "3"
+    assert third["album"] == "Keep this album title"
+
+
+@pytest.mark.parametrize("selections", [{}, {"selected_album_fields": [], "selected_track_fields": []}])
+def test_mb_apply_defaults_and_empty_selections_are_noops(mb_album_api, selections):
+    client, files, release, scan_calls = mb_album_api
+    before = [path.read_bytes() for path in files]
+    result = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"], **selections,
+    })
+    assert result.status_code == 200
+    assert result.json()["updated_files"] == 0
+    assert result.json()["scan_triggered"] is False
+    assert not scan_calls
+    assert [path.read_bytes() for path in files] == before
+
+
+def test_mb_apply_album_only_does_not_write_track_tags(mb_album_api):
+    client, files, release, _ = mb_album_api
+    result = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"],
+        "selected_album_fields": ["album"],
+        "selected_track_fields": [],
+    })
+    assert result.status_code == 200
+    assert result.json()["updated_files"] == 2
+    third = read_file_tags(files[1])
+    assert third["album"] == release["title"]
+    assert third["title"] == "Third"
+    assert third["track_number"] == "3"
+    assert third["mb_recording_id"] == ""
+
+
+def test_mb_apply_refuses_all_writes_if_one_track_is_ambiguous(mb_album_api, monkeypatch):
+    client, files, release, scan_calls = mb_album_api
+    write_file_tags(files[1], {"title": "Unrelated recording", "track_number": "2"})
+    release["media"][0]["tracks"].pop()  # counts now agree; one owned track is still incompatible
+    before = [path.read_bytes() for path in files]
+
+    def unexpected_cover_fetch(_mbid):
+        pytest.fail("Refused apply must not fetch or write cover art")
+
+    monkeypatch.setattr("app.api.metadata_edit.fetch_caa_covers", unexpected_cover_fetch)
+    result = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"],
+        "selected_album_fields": ["album"],
+        "selected_track_fields": ["mb_recording_id"],
+        "update_cover": True,
+    })
+    assert result.status_code == 409
+    assert "1 of 2" in result.json()["detail"]
+    assert not scan_calls
+    assert [path.read_bytes() for path in files] == before
+    assert not (files[0].parent / "cover.jpg").exists()

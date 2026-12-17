@@ -7,6 +7,8 @@ import json
 import re
 import sqlite3
 import time
+import unicodedata
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -570,6 +572,70 @@ def fetch_mb_release_detail(release_mbid: str, *, client: httpx.Client | None = 
     )
 
 
+def _normalized_track_title(value: str) -> str:
+    # Keep punctuation, diacritics and version suffixes: they can distinguish editions.
+    return " ".join(unicodedata.normalize("NFC", value).casefold().split())
+
+
+def _track_position(value: str) -> int:
+    # Common local tags include 03 and 03/12. Reject other compound positions.
+    match = re.fullmatch(r"([0-9]{1,9})(?:/[0-9]{1,9})?", value.strip())
+    return int(match[1]) if match else 0
+
+
+def _match_mb_album_tracks(
+    owned_tracks: list[dict[str, Any]],
+    mb_tracks: list[dict[str, str]],
+    *,
+    release_id: str,
+    single_medium: bool,
+) -> list[int | None]:
+    """Return only one-to-one matches with evidence independent of array order."""
+    by_track_id: dict[str, list[int]] = defaultdict(list)
+    by_recording_id: dict[str, list[int]] = defaultdict(list)
+    by_slot: dict[tuple[str, int, int], list[int]] = defaultdict(list)
+    titles: Counter[str] = Counter()
+    for index, track in enumerate(mb_tracks):
+        by_track_id[track["mb_track_id"].strip().lower()].append(index)
+        by_recording_id[track["mb_recording_id"].strip().lower()].append(index)
+        title = _normalized_track_title(track["title"])
+        titles[title] += 1
+        disc = _track_position(track["disc_number"])
+        number = _track_position(track["track_number"])
+        by_slot[title, disc, number].append(index)
+
+    def match(tags: dict[str, str]) -> int | None:
+        track_id = (tags.get("mb_track_id") or "").strip().lower()
+        recording_id = (tags.get("mb_recording_id") or "").strip().lower()
+        by_release_track = by_track_id.get(track_id, []) if track_id else []
+        if by_release_track:
+            if len(by_release_track) != 1:
+                return None
+            index = by_release_track[0]
+            target = mb_tracks[index]["mb_recording_id"].strip().lower()
+            return index if not recording_id or recording_id == target else None
+        if recording_id:
+            candidates = by_recording_id.get(recording_id, [])
+            return candidates[0] if len(candidates) == 1 else None
+
+        existing_release = (tags.get("mb_release_id") or "").strip().lower()
+        if track_id or (existing_release and existing_release != release_id.strip().lower()):
+            return None
+
+        title = _normalized_track_title(tags.get("title") or "")
+        raw_disc = (tags.get("disc_number") or "").strip()
+        disc = _track_position(raw_disc) if raw_disc else int(single_medium)
+        number = _track_position(tags.get("track_number") or "")
+        if not (title and disc and number) or titles[title] != 1:
+            return None
+        candidates = by_slot.get((title, disc, number), [])
+        return candidates[0] if len(candidates) == 1 else None
+
+    matches = [match(track.get("tags") or {}) for track in owned_tracks]
+    claims = Counter(index for index in matches if index is not None)
+    return [index if index is not None and claims[index] == 1 else None for index in matches]
+
+
 def build_mb_album_diff(
     owned_tracks: list[dict[str, Any]],
     mb_release: dict[str, Any],
@@ -607,10 +673,10 @@ def build_mb_album_diff(
     }
 
     mb_tracks: list[dict[str, str]] = []
-    for disc_idx, medium in enumerate(media_list, start=1):
+    for medium in media_list:
         tracks = medium.get("tracks") or []
         disc_total = str(len(tracks))
-        for track_idx, trk in enumerate(tracks, start=1):
+        for trk in tracks:
             rec = trk.get("recording") or {}
             artist_credit = trk.get("artist-credit") or rec.get("artist-credit") or mb_release.get("artist-credit")
             isrcs = rec.get("isrcs") or []
@@ -628,9 +694,9 @@ def build_mb_album_diff(
                 {
                     "title": trk.get("title") or rec.get("title") or "",
                     "artist": _format_artist_credit(artist_credit),
-                    "track_number": str(trk.get("position") or track_idx),
+                    "track_number": str(trk.get("position") or ""),
                     "total_tracks": disc_total,
-                    "disc_number": str(medium.get("position") or disc_idx),
+                    "disc_number": str(medium.get("position") or ""),
                     "mb_recording_id": rec.get("id") or "",
                     "mb_track_id": trk.get("id") or "",
                     "mb_artist_id": _first_artist_id(artist_credit),
@@ -657,8 +723,11 @@ def build_mb_album_diff(
         )
 
     track_diffs: list[dict[str, Any]] = []
-    for idx, owned in enumerate(owned_tracks):
-        proposed_trk = mb_tracks[idx] if idx < len(mb_tracks) else {}
+    matches = _match_mb_album_tracks(
+        owned_tracks, mb_tracks, release_id=mb_release.get("id") or "", single_medium=len(media_list) == 1,
+    )
+    for owned, index in zip(owned_tracks, matches, strict=True):
+        proposed_trk = mb_tracks[index] if index is not None else {}
         cur_tags = owned.get("tags") or {}
         field_diffs = []
         for key, new_val in proposed_trk.items():
@@ -677,7 +746,7 @@ def build_mb_album_diff(
             {
                 "song_id": owned["song_id"],
                 "relative_path": owned["relative_path"],
-                "matched": idx < len(mb_tracks),
+                "matched": index is not None,
                 "fields": field_diffs,
             }
         )
