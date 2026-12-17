@@ -74,15 +74,57 @@ def _trigger_navidrome_scan(librarian: Any) -> bool:
         return False
 
 
-def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+def _related_navidrome_album_ids(librarian: Any, album_id: str) -> list[str]:
+    """Return all Navidrome album IDs merged into ``album_id`` in the owned index."""
     try:
-        resp = _navidrome_call(librarian, "getAlbum", id=album_id)
-    except NavidromeAPIError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    album = resp.get("album") or {}
-    songs = album.get("song") or []
+        view = owned_view(librarian)
+    except Exception:  # pylint: disable=broad-exception-caught
+        return [album_id]
+    data = getattr(view, "data", None)
+    album_id_map = getattr(data, "album_id_map", None) or {}
+    if not album_id_map:
+        return [album_id]
+    canonical = album_id_map.get(album_id, album_id)
+    related = [canonical] + [src for src, target in album_id_map.items() if target == canonical]
+    if album_id not in related:
+        related.insert(0, album_id)
+    # Preserve order while deduplicating.
+    return list(dict.fromkeys(related))
+
+
+def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    album_ids = _related_navidrome_album_ids(librarian, album_id)
+    album: dict[str, Any] = {}
+    songs: list[dict[str, Any]] = []
+    seen_song_ids: set[str] = set()
+    for idx, aid in enumerate(album_ids):
+        try:
+            resp = _navidrome_call(librarian, "getAlbum", id=aid)
+        except NavidromeAPIError as exc:
+            if idx == 0 and aid == album_id:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            continue
+        alb = resp.get("album") or {}
+        if not album:
+            album = alb
+        for song in alb.get("song") or []:
+            sid = str(song.get("id") or "")
+            if sid and sid in seen_song_ids:
+                continue
+            if sid:
+                seen_song_ids.add(sid)
+            songs.append(song)
     if not songs:
         raise HTTPException(status_code=404, detail="Album has no songs in Navidrome")
+
+    if len(album_ids) > 1:
+        songs.sort(
+            key=lambda s: (
+                int(s.get("discNumber") or 0),
+                int(s.get("track") or 0),
+                str(s.get("path") or ""),
+            )
+        )
 
     root = _music_root(librarian).resolve()
     loaded: list[dict[str, Any]] = []
@@ -418,12 +460,18 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
             except (httpx.HTTPError, ValueError):
                 logger.warning("Failed to fetch/write CAA cover during MB apply", exc_info=True)
 
+    duration_mismatch_count = sum(
+        1
+        for td in diff["track_diffs"]
+        if td.get("duration_delta_sec") is not None and abs(td["duration_delta_sec"]) > 3
+    )
     scan_triggered = bool(snapshot_files or cover_updated) and _trigger_navidrome_scan(librarian)
     return {
         "ok": True,
         "updated_files": len(snapshot_files),
         "cover_updated": cover_updated,
         "scan_triggered": scan_triggered,
+        "duration_mismatch_count": duration_mismatch_count,
     }
 
 

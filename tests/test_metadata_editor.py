@@ -442,3 +442,87 @@ def test_mb_get_json_retries_transient_503_and_transport_errors(monkeypatch):
 
     assert calls == 3
     assert data == {"recordings": [{"id": "rec-1"}]}
+
+
+def test_metadata_editor_merges_split_navidrome_albums(tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.api.dependencies import get_librarian
+    from app.api.metadata_edit import router as metadata_edit_router
+
+    music_root = tmp_path / "music"
+    album_dir = music_root / "Groupe RTD" / "The Dancing Devils of Djibouti"
+    f1 = _make_minimal_mp3(album_dir / "01 - Track One.mp3")
+    f2 = _make_minimal_mp3(album_dir / "02 - Track Two.mp3")
+    f3 = _make_minimal_mp3(album_dir / "03 - Track Three.mp3")
+    write_file_tags(f1, {"title": "Track One", "track_number": "1"})
+    write_file_tags(f2, {"title": "Track Two", "track_number": "2"})
+    write_file_tags(f3, {"title": "Track Three", "track_number": "3"})
+
+    class FakeLibrarian:
+        NAVIDROME_MUSIC_DIR = str(music_root)
+        DATA_DIR = str(tmp_path / "data")
+
+        def api_call(self, method, **params):
+            if method == "getAlbum" and params.get("id") == "alb-primary":
+                return {
+                    "album": {
+                        "id": "alb-primary",
+                        "name": "The Dancing Devils of Djibouti",
+                        "artist": "Groupe RTD",
+                        "song": [
+                            {"id": "s2", "track": 2, "discNumber": 1, "duration": 200, "path": str(f2.relative_to(music_root))},
+                            {"id": "s3", "track": 3, "discNumber": 1, "duration": 210, "path": str(f3.relative_to(music_root))},
+                        ],
+                    }
+                }
+            if method == "getAlbum" and params.get("id") == "alb-split":
+                return {
+                    "album": {
+                        "id": "alb-split",
+                        "name": "The Dancing Devils of Djibouti",
+                        "artist": "Groupe RTD",
+                        "song": [
+                            {"id": "s1", "track": 1, "discNumber": 1, "duration": 190, "path": str(f1.relative_to(music_root))},
+                        ],
+                    }
+                }
+            return {}
+
+    monkeypatch.setattr(
+        "app.api.metadata_edit.owned_view",
+        lambda _lib: SimpleNamespace(data=SimpleNamespace(album_id_map={"alb-split": "alb-primary"})),
+    )
+
+    app = FastAPI()
+    app.include_router(metadata_edit_router)
+    app.dependency_overrides[get_librarian] = lambda: FakeLibrarian()
+    client = TestClient(app)
+
+    resp = client.get("/api/metadata-edit/album/alb-primary")
+    assert resp.status_code == 200
+    tracks = resp.json()["tracks"]
+    assert [t["song_id"] for t in tracks] == ["s1", "s2", "s3"]
+    assert [t["track_number"] for t in tracks] == ["1", "2", "3"]
+
+
+def test_mb_apply_writes_tags_when_track_durations_do_not_align(mb_album_api):
+    client, files, release, _scan_calls = mb_album_api
+    # Give MusicBrainz tracks lengths that differ significantly from the owned tracks.
+    release["media"][0]["tracks"][0]["length"] = 240_000  # 240s vs owned
+    release["media"][0]["tracks"][1]["length"] = 300_000
+    release["media"][0]["tracks"][2]["length"] = 180_000
+
+    result = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"],
+        "selected_album_fields": ["album", "mb_release_id"],
+        "selected_track_fields": ["title", "mb_recording_id"],
+        "update_cover": False,
+    })
+    assert result.status_code == 200
+    payload = result.json()
+    assert payload["ok"] is True
+    assert payload["updated_files"] == 2
+    assert "duration_mismatch_count" in payload
+    assert read_file_tags(files[0])["mb_release_id"] == release["id"]
