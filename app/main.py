@@ -59,6 +59,7 @@ from app.api.radio import router as radio_router
 from app.api.search import router as search_router
 from app.api.http_cache import add_cache_headers
 from app.api.metadata import router as metadata_router
+from app.api.metadata_edit import router as metadata_edit_router
 from app.services import persistent_metadata
 from app.api.dashboard import router as dashboard_router
 from app.api.pages import create_pages_router
@@ -264,6 +265,7 @@ app.include_router(owned_artwork_router)
 app.include_router(artwork_router)
 app.middleware("http")(add_cache_headers)
 app.include_router(metadata_router)
+app.include_router(metadata_edit_router)
 persistent_metadata.attach(
     lambda key, ttl: get_librarian()._metadata_cache_get(key, ttl),
     lambda key, value: get_librarian()._metadata_cache_set(key, value),

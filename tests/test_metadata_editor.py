@@ -1,0 +1,225 @@
+"""Focused tests for server-side metadata & cover.jpg editor."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from mutagen.id3 import ID3, TIT2, TXXX
+from mutagen.mp3 import MP3
+
+from app.api.dependencies import get_librarian
+from app.api.metadata_edit import router as metadata_edit_router
+from app.services.metadata_editor import (
+    MetadataSnapshotStore,
+    build_mb_album_diff,
+    extract_mbid,
+    read_file_tags,
+    resolve_music_path,
+    revert_album_cover,
+    validate_raster_image,
+    write_album_cover,
+    write_file_tags,
+)
+
+
+def _make_minimal_mp3(path: Path) -> Path:
+    """Create a valid minimal MP3 frame with an ID3v2 header for mutagen tests."""
+    # Minimal MPEG1 Layer3 128kbps 44.1kHz frame (417 bytes)
+    frame_header = b"\xff\xfb\x90\x00"
+    frame_body = b"\x00" * 413
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes((frame_header + frame_body) * 4)
+    audio = MP3(path)
+    audio.add_tags()
+    audio.tags["TIT2"] = TIT2(encoding=3, text=["Original Title"])
+    audio.tags["TXXX:REPLAYGAIN_TRACK_GAIN"] = TXXX(encoding=3, desc="REPLAYGAIN_TRACK_GAIN", text=["-6.5 dB"])
+    audio.save()
+    return path
+
+
+def test_resolve_music_path_safe_and_unsafe(tmp_path: Path):
+    music_root = tmp_path / "music"
+    track = music_root / "Fairuz" / "Album" / "01.mp3"
+    track.parent.mkdir(parents=True)
+    track.write_bytes(b"data")
+
+    resolved = resolve_music_path(music_root, "Fairuz/Album/01.mp3")
+    assert resolved == track.resolve()
+
+    with pytest.raises(ValueError):
+        resolve_music_path(music_root, "../outside.mp3", require_exists=False)
+    with pytest.raises(ValueError):
+        resolve_music_path(music_root, "/etc/passwd", require_exists=False)
+
+    outside = tmp_path / "secret.mp3"
+    outside.write_bytes(b"secret")
+    link = music_root / "escape.mp3"
+    link.symlink_to(outside)
+    with pytest.raises(ValueError):
+        resolve_music_path(music_root, "escape.mp3")
+
+
+def test_write_file_tags_preserves_untouched_tags(tmp_path: Path):
+    mp3_path = _make_minimal_mp3(tmp_path / "01.mp3")
+    prev = write_file_tags(
+        mp3_path,
+        {
+            "title": "New Title",
+            "artist": "Fairuz",
+            "album": "Aghani Al-Layl",
+            "composer": "Rahbani Brothers",
+            "mb_release_id": "a8f3c210-91b4-4d2e-8e1a-5c1109a32f01",
+            "mb_recording_id": "11111111-2222-3333-4444-555555555555",
+        },
+    )
+    assert prev["title"] == "Original Title"
+
+    updated = read_file_tags(mp3_path)
+    assert updated["title"] == "New Title"
+    assert updated["artist"] == "Fairuz"
+    assert updated["composer"] == "Rahbani Brothers"
+    assert updated["mb_release_id"] == "a8f3c210-91b4-4d2e-8e1a-5c1109a32f01"
+    assert updated["mb_recording_id"] == "11111111-2222-3333-4444-555555555555"
+
+    # Untouched ReplayGain tag must remain intact.
+    raw_id3 = ID3(mp3_path)
+    assert raw_id3["TXXX:REPLAYGAIN_TRACK_GAIN"].text == ["-6.5 dB"]
+
+
+def test_cover_write_validation_and_revert(tmp_path: Path):
+    music_root = tmp_path / "music"
+    album_dir = music_root / "Fairuz" / "Album"
+    album_dir.mkdir(parents=True)
+    store = MetadataSnapshotStore(tmp_path / "snapshots.db")
+
+    jpeg_bytes = b"\xff\xd8\xff\xe0" + b"\x00" * 32
+    assert validate_raster_image(jpeg_bytes) == "image/jpeg"
+    with pytest.raises(ValueError):
+        validate_raster_image(b"<svg><script>alert(1)</script></svg>")
+
+    cover_path = write_album_cover(music_root, "Fairuz/Album", jpeg_bytes, store, "alb-1")
+    assert cover_path.exists()
+    assert cover_path.read_bytes() == jpeg_bytes
+    assert store.has_snapshot("cover:alb-1")
+
+    # Revert when no cover existed before removes cover.jpg.
+    assert revert_album_cover(music_root, store, "alb-1") is True
+    assert not cover_path.exists()
+
+
+def test_extract_mbid_and_build_mb_album_diff():
+    assert (
+        extract_mbid("https://musicbrainz.org/release/A8F3C210-91B4-4D2E-8E1A-5C1109A32F01")
+        == "a8f3c210-91b4-4d2e-8e1a-5c1109a32f01"
+    )
+    owned = [
+        {
+            "song_id": "s1",
+            "relative_path": "Fairuz/Album/01.mp3",
+            "tags": {"title": "Track 1", "album": "Old", "date": "1970"},
+        }
+    ]
+    mb_release = {
+        "id": "a8f3c210-91b4-4d2e-8e1a-5c1109a32f01",
+        "title": "Aghani Al-Layl",
+        "date": "1971-06-01",
+        "country": "LB",
+        "status": "Official",
+        "barcode": "123456",
+        "artist-credit": [{"name": "Fairuz", "artist": {"id": "art-1", "name": "Fairuz"}}],
+        "release-group": {
+            "id": "rg-1",
+            "first-release-date": "1971",
+            "primary-type": "Album",
+            "genres": [{"name": "Arabic Pop"}],
+        },
+        "label-info": [{"catalog-number": "VDL 104", "label": {"name": "Voix de l'Orient"}}],
+        "media": [
+            {
+                "position": 1,
+                "format": '12" Vinyl',
+                "tracks": [
+                    {
+                        "id": "trk-1",
+                        "position": 1,
+                        "title": "Layali Al-Shamal",
+                        "recording": {"id": "rec-1", "title": "Layali Al-Shamal", "isrcs": ["LB001"]},
+                    }
+                ],
+            }
+        ],
+    }
+    diff = build_mb_album_diff(owned, mb_release)
+    assert diff["track_count_matches"] is True
+    album_fields = {d["field"]: d["proposed"] for d in diff["album_diffs"]}
+    assert album_fields["label"] == "Voix de l'Orient"
+    assert album_fields["catalog_number"] == "VDL 104"
+    assert album_fields["barcode"] == "123456"
+    assert album_fields["mb_release_group_id"] == "rg-1"
+    track_fields = {d["field"]: d["proposed"] for d in diff["track_diffs"][0]["fields"]}
+    assert track_fields["title"] == "Layali Al-Shamal"
+    assert track_fields["mb_recording_id"] == "rec-1"
+    assert track_fields["isrc"] == "LB001"
+
+
+def test_api_album_edit_and_revert(tmp_path: Path):
+    music_root = tmp_path / "music"
+    track_path = _make_minimal_mp3(music_root / "Fairuz" / "Album" / "01.mp3")
+    scan_calls: list[str] = []
+
+    def fake_api_call(method: str, **params):
+        if method == "getAlbum":
+            return {
+                "album": {
+                    "id": params["id"],
+                    "name": "Old Album",
+                    "artist": "Fairuz",
+                    "song": [{"id": "s1", "path": "Fairuz/Album/01.mp3", "title": "Original Title"}],
+                }
+            }
+        if method == "startScan":
+            scan_calls.append("startScan")
+            return {"scanStatus": {"scanning": True}}
+        raise AssertionError(f"Unexpected method {method}")
+
+    fake_lib = SimpleNamespace(
+        NAVIDROME_MUSIC_DIR=music_root,
+        DATA_DIR=tmp_path / "data",
+        api_call=fake_api_call,
+    )
+    app = FastAPI()
+    app.include_router(metadata_edit_router)
+    app.dependency_overrides[get_librarian] = lambda: fake_lib
+    client = TestClient(app)
+
+    res = client.get("/api/metadata-edit/album/alb-1")
+    assert res.status_code == 200
+    assert res.json()["tracks"][0]["title"] == "Original Title"
+    assert res.json()["can_revert_metadata"] is False
+
+    save_res = client.post(
+        "/api/metadata-edit/album/alb-1",
+        json={
+            "album": "Aghani Al-Layl",
+            "tracks": [{"song_id": "s1", "title": "Edited Title"}],
+        },
+    )
+    assert save_res.status_code == 200
+    assert save_res.json()["updated_files"] == 1
+    assert len(scan_calls) == 1
+    assert read_file_tags(track_path)["title"] == "Edited Title"
+
+    revert_res = client.post("/api/metadata-edit/album/alb-1/revert")
+    assert revert_res.status_code == 200
+    assert read_file_tags(track_path)["title"] == "Original Title"
+
+    # Cover upload via base64
+    jpeg_b64 = base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 16).decode("ascii")
+    cov_res = client.post("/api/metadata-edit/album/alb-1/cover", json={"image_base64": jpeg_b64})
+    assert cov_res.status_code == 200
+    assert (music_root / "Fairuz" / "Album" / "cover.jpg").exists()

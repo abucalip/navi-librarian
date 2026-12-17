@@ -1,0 +1,456 @@
+"""HTTP API for server-side audio metadata editing, MusicBrainz matching, and cover.jpg updates."""
+
+from __future__ import annotations
+
+import base64
+import logging
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.api.dependencies import get_librarian
+from app.services.metadata_editor import (
+    CAA_API_BASE,
+    MB_USER_AGENT,
+    MetadataSnapshotStore,
+    build_mb_album_diff,
+    extract_mbid,
+    fetch_caa_covers,
+    fetch_mb_release_detail,
+    read_file_tags,
+    resolve_music_path,
+    revert_album_cover,
+    search_mb_recordings,
+    search_mb_releases,
+    write_album_cover,
+    write_file_tags,
+)
+from integrations.navidrome.client import NavidromeAPIError, api_call as navidrome_api_call
+
+router = APIRouter(prefix="/api/metadata-edit")
+logger = logging.getLogger(__name__)
+
+SNAPSHOT_DB_NAME = "metadata_edit_snapshots.db"
+
+
+def _music_root(librarian: Any) -> Path:
+    return Path(librarian.NAVIDROME_MUSIC_DIR)
+
+
+def _snapshot_store(librarian: Any) -> MetadataSnapshotStore:
+    return MetadataSnapshotStore(Path(librarian.DATA_DIR) / SNAPSHOT_DB_NAME)
+
+
+def _navidrome_call(librarian: Any, method: str, **params: Any) -> dict[str, Any]:
+    if hasattr(librarian, "api_call"):
+        return librarian.api_call(method, **params)
+    return navidrome_api_call(method, librarian._navidrome_config, **params)
+
+
+def _trigger_navidrome_scan(librarian: Any) -> bool:
+    try:
+        _navidrome_call(librarian, "startScan")
+        return True
+    except Exception:  # pylint: disable=broad-exception-caught
+        logger.warning("Failed to trigger Navidrome startScan after metadata edit", exc_info=True)
+        return False
+
+
+def _load_album_tracks(librarian: Any, album_id: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    try:
+        resp = _navidrome_call(librarian, "getAlbum", id=album_id)
+    except NavidromeAPIError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    album = resp.get("album") or {}
+    songs = album.get("song") or []
+    if not songs:
+        raise HTTPException(status_code=404, detail="Album has no songs in Navidrome")
+
+    root = _music_root(librarian)
+    loaded: list[dict[str, Any]] = []
+    for song in songs:
+        rel_path = song.get("path") or ""
+        try:
+            full_path = resolve_music_path(root, rel_path, require_exists=True)
+            tags = read_file_tags(full_path)
+        except (ValueError, FileNotFoundError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        loaded.append(
+            {
+                "song_id": str(song.get("id") or ""),
+                "relative_path": rel_path,
+                "filename": full_path.name,
+                "full_path": full_path,
+                "tags": tags,
+            }
+        )
+    return album, loaded
+
+
+def _album_folder_rel(tracks: list[dict[str, Any]]) -> str:
+    first_rel = tracks[0]["relative_path"]
+    parent = str(Path(first_rel).parent)
+    return "" if parent == "." else parent
+
+
+class AlbumTrackEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    song_id: str
+    disc_number: str | None = None
+    track_number: str | None = None
+    title: str | None = None
+    artist: str | None = None
+    composer: str | None = None
+    mb_recording_id: str | None = None
+
+
+class ManualAlbumEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    album: str | None = None
+    album_artist: str | None = None
+    date: str | None = None
+    original_date: str | None = None
+    genre: str | None = None
+    label: str | None = None
+    catalog_number: str | None = None
+    release_type: str | None = None
+    mb_release_id: str | None = None
+    tracks: list[AlbumTrackEdit] = Field(default_factory=list)
+
+
+class ManualSongEditRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str | None = None
+    artist: str | None = None
+    composer: str | None = None
+    track_number: str | None = None
+    disc_number: str | None = None
+    mb_recording_id: str | None = None
+
+
+class MBApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    release_mbid: str
+    selected_album_fields: list[str] = Field(default_factory=list)
+    selected_track_fields: list[str] = Field(default_factory=list)
+    update_cover: bool = False
+
+
+class CoverUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    caa_url: str | None = None
+    image_base64: str | None = None
+
+
+@router.get("/album/{album_id}")
+def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
+    album, tracks = _load_album_tracks(librarian, album_id)
+    store = _snapshot_store(librarian)
+    first_tags = tracks[0]["tags"]
+    return {
+        "album_id": album_id,
+        "folder_path": _album_folder_rel(tracks),
+        "album": first_tags.get("album") or album.get("name") or "",
+        "album_artist": first_tags.get("album_artist") or album.get("artist") or "",
+        "date": first_tags.get("date") or (str(album.get("year")) if album.get("year") else ""),
+        "original_date": first_tags.get("original_date") or "",
+        "genre": first_tags.get("genre") or album.get("genre") or "",
+        "label": first_tags.get("label") or "",
+        "catalog_number": first_tags.get("catalog_number") or "",
+        "release_type": first_tags.get("release_type") or "",
+        "mb_release_id": first_tags.get("mb_release_id") or "",
+        "can_revert_metadata": store.has_snapshot(f"album:{album_id}"),
+        "can_revert_cover": store.has_snapshot(f"cover:{album_id}"),
+        "tracks": [
+            {
+                "song_id": t["song_id"],
+                "filename": t["filename"],
+                "relative_path": t["relative_path"],
+                "disc_number": t["tags"].get("disc_number") or "",
+                "track_number": t["tags"].get("track_number") or "",
+                "title": t["tags"].get("title") or "",
+                "artist": t["tags"].get("artist") or "",
+                "composer": t["tags"].get("composer") or "",
+                "mb_recording_id": t["tags"].get("mb_recording_id") or "",
+            }
+            for t in tracks
+        ],
+    }
+
+
+@router.post("/album/{album_id}")
+def save_album_metadata(album_id: str, body: ManualAlbumEditRequest, librarian=Depends(get_librarian)):
+    _, tracks = _load_album_tracks(librarian, album_id)
+    store = _snapshot_store(librarian)
+
+    album_updates = {
+        k: v
+        for k, v in body.model_dump(exclude={"tracks"}, exclude_unset=True).items()
+        if v is not None
+    }
+    track_edits_by_id = {t.song_id: t.model_dump(exclude={"song_id"}, exclude_unset=True) for t in body.tracks}
+
+    snapshot_files: list[dict[str, Any]] = []
+    updated_count = 0
+    for trk in tracks:
+        merged = dict(album_updates)
+        if trk["song_id"] in track_edits_by_id:
+            for k, v in track_edits_by_id[trk["song_id"]].items():
+                if v is not None:
+                    merged[k] = v
+        if not merged:
+            continue
+        prev = write_file_tags(trk["full_path"], merged)
+        snapshot_files.append({"relative_path": trk["relative_path"], "tags": prev})
+        updated_count += 1
+
+    if snapshot_files:
+        store.save_snapshot(f"album:{album_id}", {"files": snapshot_files})
+
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "updated_files": updated_count, "scan_triggered": scan_triggered}
+
+
+@router.post("/album/{album_id}/revert")
+def revert_album_metadata(album_id: str, librarian=Depends(get_librarian)):
+    store = _snapshot_store(librarian)
+    snap = store.pop_latest_snapshot(f"album:{album_id}")
+    if snap is None:
+        raise HTTPException(status_code=404, detail="No metadata snapshot available to revert")
+    root = _music_root(librarian)
+    restored = 0
+    for item in snap.get("files") or []:
+        full_path = resolve_music_path(root, item["relative_path"], require_exists=True)
+        write_file_tags(full_path, item["tags"])
+        restored += 1
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "restored_files": restored, "scan_triggered": scan_triggered}
+
+
+@router.get("/song/{song_id}")
+def get_song_metadata(song_id: str, librarian=Depends(get_librarian)):
+    try:
+        resp = _navidrome_call(librarian, "getSong", id=song_id)
+    except NavidromeAPIError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    song = resp.get("song") or {}
+    rel_path = song.get("path") or ""
+    try:
+        full_path = resolve_music_path(_music_root(librarian), rel_path, require_exists=True)
+        tags = read_file_tags(full_path)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    store = _snapshot_store(librarian)
+    return {
+        "song_id": song_id,
+        "relative_path": rel_path,
+        "filename": full_path.name,
+        "title": tags.get("title") or song.get("title") or "",
+        "artist": tags.get("artist") or song.get("artist") or "",
+        "composer": tags.get("composer") or "",
+        "track_number": tags.get("track_number") or "",
+        "disc_number": tags.get("disc_number") or "",
+        "mb_recording_id": tags.get("mb_recording_id") or "",
+        "can_revert": store.has_snapshot(f"song:{song_id}"),
+    }
+
+
+@router.post("/song/{song_id}")
+def save_song_metadata(song_id: str, body: ManualSongEditRequest, librarian=Depends(get_librarian)):
+    try:
+        resp = _navidrome_call(librarian, "getSong", id=song_id)
+    except NavidromeAPIError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    song = resp.get("song") or {}
+    rel_path = song.get("path") or ""
+    try:
+        full_path = resolve_music_path(_music_root(librarian), rel_path, require_exists=True)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    updates = {k: v for k, v in body.model_dump(exclude_unset=True).items() if v is not None}
+    if updates:
+        prev = write_file_tags(full_path, updates)
+        _snapshot_store(librarian).save_snapshot(f"song:{song_id}", {"relative_path": rel_path, "tags": prev})
+
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "scan_triggered": scan_triggered}
+
+
+@router.post("/song/{song_id}/revert")
+def revert_song_metadata(song_id: str, librarian=Depends(get_librarian)):
+    store = _snapshot_store(librarian)
+    snap = store.pop_latest_snapshot(f"song:{song_id}")
+    if snap is None:
+        raise HTTPException(status_code=404, detail="No song snapshot available to revert")
+    full_path = resolve_music_path(_music_root(librarian), snap["relative_path"], require_exists=True)
+    write_file_tags(full_path, snap["tags"])
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "scan_triggered": scan_triggered}
+
+
+@router.get("/musicbrainz/releases")
+def search_musicbrainz_releases(
+    query: str | None = Query(default=None),
+    mbid: str | None = Query(default=None),
+):
+    try:
+        return {"releases": search_mb_releases(query=query, mbid_or_url=mbid)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"MusicBrainz lookup failed: {exc}") from exc
+
+
+@router.get("/musicbrainz/recordings")
+def search_musicbrainz_recordings(query: str = Query(min_length=1)):
+    try:
+        return {"recordings": search_mb_recordings(query=query)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"MusicBrainz recording lookup failed: {exc}") from exc
+
+
+@router.get("/album/{album_id}/musicbrainz-diff")
+def get_musicbrainz_album_diff(
+    album_id: str,
+    release_mbid: str = Query(min_length=1),
+    librarian=Depends(get_librarian),
+):
+    _, tracks = _load_album_tracks(librarian, album_id)
+    try:
+        mb_release = fetch_mb_release_detail(release_mbid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"MusicBrainz fetch failed: {exc}") from exc
+    return build_mb_album_diff(tracks, mb_release)
+
+
+@router.post("/album/{album_id}/musicbrainz-apply")
+def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depends(get_librarian)):
+    _, tracks = _load_album_tracks(librarian, album_id)
+    try:
+        mb_release = fetch_mb_release_detail(body.release_mbid)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"MusicBrainz fetch failed: {exc}") from exc
+
+    diff = build_mb_album_diff(tracks, mb_release)
+    allow_album = set(body.selected_album_fields) if body.selected_album_fields else None
+    allow_track = set(body.selected_track_fields) if body.selected_track_fields else None
+
+    album_updates = {
+        d["field"]: d["proposed"]
+        for d in diff["album_diffs"]
+        if allow_album is None or d["field"] in allow_album
+    }
+    track_diff_by_id = {td["song_id"]: td for td in diff["track_diffs"]}
+
+    store = _snapshot_store(librarian)
+    snapshot_files: list[dict[str, Any]] = []
+    for trk in tracks:
+        merged = dict(album_updates)
+        td = track_diff_by_id.get(trk["song_id"])
+        if td and td["matched"]:
+            for fd in td["fields"]:
+                if allow_track is None or fd["field"] in allow_track:
+                    merged[fd["field"]] = fd["proposed"]
+        if merged:
+            prev = write_file_tags(trk["full_path"], merged)
+            snapshot_files.append({"relative_path": trk["relative_path"], "tags": prev})
+
+    if snapshot_files:
+        store.save_snapshot(f"album:{album_id}", {"files": snapshot_files})
+
+    cover_updated = False
+    if body.update_cover:
+        covers = fetch_caa_covers(body.release_mbid)
+        front = next((c for c in covers if c["front"]), covers[0] if covers else None)
+        if front and front.get("image_url"):
+            try:
+                with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+                    img_resp = client.get(front["image_url"], headers={"User-Agent": MB_USER_AGENT})
+                    img_resp.raise_for_status()
+                write_album_cover(_music_root(librarian), _album_folder_rel(tracks), img_resp.content, store, album_id)
+                cover_updated = True
+            except (httpx.HTTPError, ValueError):
+                logger.warning("Failed to fetch/write CAA cover during MB apply", exc_info=True)
+
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {
+        "ok": True,
+        "updated_files": len(snapshot_files),
+        "cover_updated": cover_updated,
+        "scan_triggered": scan_triggered,
+    }
+
+
+@router.get("/album/{album_id}/covers")
+def list_album_covers(
+    album_id: str,
+    release_mbid: str | None = Query(default=None),
+    librarian=Depends(get_librarian),
+):
+    _, tracks = _load_album_tracks(librarian, album_id)
+    mbid = extract_mbid(release_mbid) or extract_mbid(tracks[0]["tags"].get("mb_release_id"))
+    covers = fetch_caa_covers(mbid) if mbid else []
+    return {
+        "album_id": album_id,
+        "release_mbid": mbid or "",
+        "can_revert_cover": _snapshot_store(librarian).has_snapshot(f"cover:{album_id}"),
+        "covers": covers,
+    }
+
+
+@router.post("/album/{album_id}/cover")
+def update_album_cover(album_id: str, body: CoverUpdateRequest, librarian=Depends(get_librarian)):
+    _, tracks = _load_album_tracks(librarian, album_id)
+    image_bytes: bytes | None = None
+    if body.image_base64:
+        try:
+            image_bytes = base64.b64decode(body.image_base64)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid base64 image payload") from exc
+    elif body.caa_url:
+        if not body.caa_url.startswith(CAA_API_BASE) and not body.caa_url.startswith("https://archive.org/"):
+            raise HTTPException(status_code=400, detail="Cover URL must come from Cover Art Archive")
+        try:
+            with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+                resp = client.get(body.caa_url, headers={"User-Agent": MB_USER_AGENT})
+                resp.raise_for_status()
+                image_bytes = resp.content
+        except httpx.HTTPError as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to download cover: {exc}") from exc
+    else:
+        raise HTTPException(status_code=400, detail="Provide either image_base64 or caa_url")
+
+    try:
+        write_album_cover(
+            _music_root(librarian),
+            _album_folder_rel(tracks),
+            image_bytes,
+            _snapshot_store(librarian),
+            album_id,
+        )
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "scan_triggered": scan_triggered}
+
+
+@router.post("/album/{album_id}/cover/revert")
+def revert_album_cover_route(album_id: str, librarian=Depends(get_librarian)):
+    reverted = revert_album_cover(_music_root(librarian), _snapshot_store(librarian), album_id)
+    if not reverted:
+        raise HTTPException(status_code=404, detail="No cover snapshot available to revert")
+    scan_triggered = _trigger_navidrome_scan(librarian)
+    return {"ok": True, "scan_triggered": scan_triggered}
