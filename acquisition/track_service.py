@@ -25,6 +25,7 @@ from acquisition import completion, track_search
 from acquisition.completion import filename_key, match_completed_album_files, safe_folder_name
 from acquisition.lifecycle import queue_failure_action
 from acquisition.import_hooks import notify_imported
+from app.services.metadata_editor import normalize_album_dir_mbids
 from acquisition.progress_accounting import observe_progress
 from acquisition.track_destination import DestinationError, plan_destination
 from acquisition.track_import import destination_filename, file_evidence, import_track_file, remove_published_source
@@ -549,6 +550,10 @@ def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[st
                 return "failed"
             import_track_file(local, album_dir, root, file["filename"], int(file["size"]),
                               expected_identity=identity, defer_cleanup=True)
+            try:
+                normalize_album_dir_mbids(album_dir)
+            except Exception:
+                pass
         except FileExistsError:
             _status(runtime, ctx, "destination_exists", candidate, source_folder=str(source_folder),
                     destination=str(album_dir), error="A file with this name is already in the album folder.")

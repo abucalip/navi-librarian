@@ -18,6 +18,7 @@ from app.services.metadata_editor import (
     MetadataSnapshotStore,
     build_mb_album_diff,
     extract_mbid,
+    normalize_album_dir_mbids,
     read_file_tags,
     resolve_music_path,
     revert_album_cover,
@@ -95,6 +96,44 @@ def test_write_file_tags_preserves_untouched_tags(tmp_path: Path):
     # Untouched ReplayGain tag must remain intact.
     raw_id3 = ID3(mp3_path)
     assert raw_id3["TXXX:REPLAYGAIN_TRACK_GAIN"].text == ["-6.5 dB"]
+
+
+def test_write_file_tags_strips_legacy_musicbrainz_txxx_aliases(tmp_path: Path):
+    mp3_path = _make_minimal_mp3(tmp_path / "10.mp3")
+    raw = ID3(mp3_path)
+    raw["TXXX:MUSICBRAINZ_ALBUMID"] = TXXX(encoding=3, desc="MUSICBRAINZ_ALBUMID", text=["old-stale-mbid"])
+    raw["TXXX:MusicBrainz Album Id"] = TXXX(encoding=3, desc="MusicBrainz Album Id", text=["old-canonical-mbid"])
+    raw.save(mp3_path)
+
+    write_file_tags(mp3_path, {"mb_release_id": "new-canonical-mbid"})
+
+    updated_id3 = ID3(mp3_path)
+    assert "TXXX:MUSICBRAINZ_ALBUMID" not in updated_id3
+    assert updated_id3["TXXX:MusicBrainz Album Id"].text == ["new-canonical-mbid"]
+    assert read_file_tags(mp3_path)["mb_release_id"] == "new-canonical-mbid"
+
+
+def test_normalize_album_dir_mbids_aligns_and_strips_aliases(tmp_path: Path):
+    album_dir = tmp_path / "Morcheeba" / "Charango"
+    t1 = _make_minimal_mp3(album_dir / "01.mp3")
+    t2 = _make_minimal_mp3(album_dir / "02.mp3")
+    t3 = _make_minimal_mp3(album_dir / "03.mp3")
+    t4 = _make_minimal_mp3(album_dir / "04.mp3")
+
+    write_file_tags(t1, {"mb_release_id": "majority-mbid"})
+    write_file_tags(t2, {"mb_release_id": "majority-mbid"})
+    # t3 has both canonical and stale Vorbis-style alias
+    write_file_tags(t3, {"mb_release_id": "majority-mbid"})
+    raw3 = ID3(t3)
+    raw3["TXXX:MUSICBRAINZ_ALBUMID"] = TXXX(encoding=3, desc="MUSICBRAINZ_ALBUMID", text=["stale-mbid"])
+    raw3.save(t3)
+    # t4 has no MBID at all
+
+    changed = normalize_album_dir_mbids(album_dir)
+    assert changed == 2
+    for track in (t1, t2, t3, t4):
+        assert read_file_tags(track)["mb_release_id"] == "majority-mbid"
+        assert "TXXX:MUSICBRAINZ_ALBUMID" not in ID3(track)
 
 
 def test_cover_write_validation_and_revert(tmp_path: Path):

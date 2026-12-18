@@ -9,6 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from acquisition.import_hooks import notify_imported
+from app.services.metadata_editor import normalize_album_dir_mbids
 
 
 def import_completed_source_locked(
@@ -92,6 +93,10 @@ def import_completed_source_locked(
             source, album_dir, candidate,
             expected_music_root=music_root, expected_device=music_device,
         )
+        try:
+            normalize_album_dir_mbids(album_dir)
+        except Exception:
+            pass
     except OSError as exc:
         update_status(artist, album, "download_complete_move_failed", {
             "source_folder": str(source), "destination": str(album_dir),
