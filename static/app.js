@@ -21,13 +21,6 @@ function isAlbumRecommendation(item) {
     .some(pattern => pattern.test(normalized));
 }
 
-// Layout hooks: static/layout-zine.js (Zine Spread) defines functions that this file calls by name. They are looked up when called, so a
-// page without that script (or with another layout) simply does nothing.
-function zineHook(name, ...args) {
-  if (typeof window[name] === 'function') return window[name](...args);
-  return undefined;
-}
-
 let activePage = 'dashboard';
 const isListeningRoom = () => document.documentElement.dataset.layout === 'listeningroom';
 const listeningRoomPhone = window.matchMedia('(width < 720px)');
@@ -48,21 +41,6 @@ function showPage(name, hash) {
   syncNavAria();
   syncListeningRoomShell();
   syncLocationHash({hash});
-  updateLedgerCrumb(name);
-  zineHook('updateZineMast');
-}
-
-// Ledger Room only (static/layouts.css shows it; the element is hidden and aria-hidden in every other theme):
-// a "Group / Page" line above the page, taken from the navigation's own labels so the two never disagree.
-function updateLedgerCrumb(name) {
-  const crumb = $('ledgerCrumb');
-  if (!crumb) return;
-  const button = document.querySelector('nav button[data-page="' + name + '"]') || document.querySelector('.header-menu button[data-page="' + name + '"]');
-  const group = button && button.closest('.nav-group');
-  const groupLabel = group && group.querySelector('.nav-group-label');
-  const label = button ? (button.title || button.textContent.trim()) : name;
-  crumb.replaceChildren((groupLabel ? groupLabel.textContent : 'Account') + ' / ');
-  addTextElement(crumb, 'b', '', label);
 }
 
 // Slide the navigation indicator to the active item using translateY only. The indicator is a
@@ -961,111 +939,6 @@ function updateActiveDownloadBadge(data) {
     link.setAttribute('aria-label', count ? label + ', ' + count + ' active' : label);
   }
   window.listeningRoomHome?.updateGetting(jobs);
-  updateLedgerStats(jobs, count);
-  updateTapeDecks(jobs);
-  zineHook('updateZineTicker', jobs);
-}
-
-// The three figures the Ledger strip and the Tape Deck show, counted from the acquisition list the page already loads.
-function acquisitionCounts(jobs) {
-  const weekAgo = Date.now() / 1000 - 7 * 86400;
-  return {
-    active: jobs.filter(job => ACTIVE_DOWNLOAD_STATUSES.has(String(job.status || '').toLowerCase())).length,
-    imported: jobs.filter(job => String(job.status || '').toLowerCase() === 'imported' && Number(job.updated_at) >= weekAgo).length,
-    failed: jobs.filter(job => acquisitionStatusInfo(job.status).tone === 'error').length,
-    total: jobs.length
-  };
-}
-
-// Ledger Room only: the dashboard's summary strip, counted from the acquisition list this page already loads
-// (no new request). Imported counts jobs the server marked imported in the last seven days.
-function updateLedgerStats(jobs, active) {
-  if (!$('ledgerStats')) return;
-  const counts = acquisitionCounts(jobs);
-  $('ledgerStatActive').textContent = String(active);
-  $('ledgerStatImported').textContent = String(counts.imported);
-  $('ledgerStatFailed').textContent = String(counts.failed);
-  $('ledgerStatTotal').textContent = String(counts.total);
-}
-
-// Tape Deck only (static/layouts.css shows the two panels; they are hidden in every other theme): the deck. The request being fetched
-// is shown large (cover, title, artist, status word, a five-bar meter and a seek-style progress bar), with three counts under it. The
-// meter and the bar are acquisition progress only: the web UI plays nothing. Built from the list the page already has; rebuilt only
-// when what it shows changes, so the cover is not reloaded on every poll.
-const TAPE_DECK_LIVE = new Set(['downloading', 'importing', 'monitoring', 'download_complete_waiting_for_folder', 'searching']);
-
-function updateTapeDecks(jobs) {
-  const boxes = ['tapeDashDeck', 'tapeAcqDeck'].map($).filter(Boolean);
-  if (!boxes.length) return;
-  const active = jobs.filter(job => ACTIVE_DOWNLOAD_STATUSES.has(String(job.status || '').toLowerCase()));
-  const current = active.find(job => TAPE_DECK_LIVE.has(String(job.status || '').toLowerCase())) || active[0] || null;
-  const live = current && current.details && current.details.live_progress;
-  const percent = live && live.percent !== null && Number.isFinite(Number(live.percent)) ? Math.max(0, Math.min(100, Number(live.percent))) : null;
-  const counts = acquisitionCounts(jobs);
-  const signature = JSON.stringify([current && [current.artist, current.album, current.status, percent, current.details && current.details.track_title], counts]);
-  for (const box of boxes) {
-    if (box.dataset.sig === signature) continue;
-    box.dataset.sig = signature;
-    buildTapeDeck(box, current, percent, counts);
-  }
-}
-
-function buildTapeDeck(box, job, percent, counts) {
-  box.replaceChildren();
-  addTextElement(box, 'p', 'tape-deck-label', job ? 'Now fetching' : 'Deck idle');
-  if (job) {
-    const details = job.details || {};
-    const artist = job.artist || 'Unknown artist';
-    const isSong = details.kind === 'track';
-    const album = (isSong ? details.album_name : job.album) || 'Unknown album';
-    const info = acquisitionStatusInfo(job.status);
-    const body = document.createElement('div');
-    body.className = 'tape-deck-body';
-    attachArtwork(body, artist, album, null, albumReleaseGroupId(details.metadata) || albumReleaseGroupId(details));
-    const text = document.createElement('div');
-    text.className = 'tape-deck-text';
-    addTextElement(text, 'h3', '', isSong ? (details.track_title || job.album || 'Unknown song') : album);
-    addTextElement(text, 'p', 'tape-deck-artist', artist);
-    const status = document.createElement('p');
-    status.className = 'tape-deck-status is-' + info.tone;
-    status.append(info.glyph + ' ' + info.label);
-    if (TAPE_DECK_LIVE.has(String(job.status || '').toLowerCase())) {
-      const meter = document.createElement('span');
-      meter.className = 'tape-meter';
-      meter.setAttribute('aria-hidden', 'true');
-      for (let i = 0; i < 5; i += 1) meter.append(document.createElement('i'));
-      status.append(meter);
-    }
-    text.append(status);
-    if (percent !== null) {
-      const bar = document.createElement('div');
-      bar.className = 'acq-progress';
-      bar.setAttribute('role', 'progressbar');
-      bar.setAttribute('aria-label', 'Download progress');
-      bar.setAttribute('aria-valuemin', '0');
-      bar.setAttribute('aria-valuemax', '100');
-      bar.setAttribute('aria-valuenow', String(Math.round(percent)));
-      const fill = document.createElement('span');
-      fill.className = 'acq-progress-fill';
-      fill.style.setProperty('--progress', String(percent / 100));
-      bar.append(fill);
-      text.append(bar);
-      addTextElement(text, 'p', 'acq-percent', Math.round(percent) + '% complete');
-    }
-    body.append(text);
-    box.append(body);
-  } else {
-    addTextElement(box, 'p', 'tape-deck-idle', 'No request is being fetched.');
-  }
-  const list = document.createElement('dl');
-  list.className = 'tape-deck-counts';
-  for (const [label, value] of [['Active', counts.active], ['Imported, 7 days', counts.imported], ['Failed', counts.failed]]) {
-    const cell = document.createElement('div');
-    addTextElement(cell, 'dt', '', label);
-    addTextElement(cell, 'dd', '', String(value));
-    list.append(cell);
-  }
-  box.append(list);
 }
 
 async function refreshActiveDownloadBadge() {
@@ -1596,28 +1469,6 @@ function trapAlbumModalFocus(event) {
   }
 }
 
-// Crate Wall drawer: the Get group (the same element, so its state and handlers travel with it) sits at the drawer's foot
-// instead of over the cover. In every other theme, and below 901px, it stays on the cover.
-const albumDrawerQuery = window.matchMedia('(min-width: 901px)');
-function placeAlbumModalActions() {
-  const group = $('albumModalActions'), foot = $('albumModalFoot'), art = document.querySelector('.album-modal-art');
-  if (!group || !foot || !art) return;
-  if (isListeningRoom()) {
-    $('lrAlbumModalActions').prepend(group);
-    return;
-  }
-  const inFoot = document.documentElement.dataset.layout === 'crate' && albumDrawerQuery.matches;
-  if (inFoot && group.parentElement !== foot) foot.prepend(group);
-  else if (!inFoot && group.parentElement !== art) art.append(group);
-}
-albumDrawerQuery.addEventListener('change', placeAlbumModalActions);
-$('albumModalSkip').addEventListener('click', () => {
-  const dismiss = activeAlbumModal && activeAlbumModal.card.querySelector('.dismiss-album');
-  if (!dismiss) return;
-  closeAlbumModal();
-  dismiss.click();
-});
-
 function closeAlbumModal() {
   if (feedbackMenuOwner?.closest('.album-modal')) closeFeedbackMenu();
   $('albumModalBackdrop').hidden = true;
@@ -1681,7 +1532,6 @@ async function openAlbumModal(card, returnFocus = card) {
   artwork.alt = 'Album artwork for ' + album + ' by ' + artist;
   setGetButtonState(get, 'idle', artist, album);
   get.onclick = () => searchAlbum(artist, album, metadata, get);
-  placeAlbumModalActions();
   const modal = backdrop.querySelector('.album-modal');
   modal.scrollTop = 0;
   modal.style.removeProperty('--lr-hero-tint');
@@ -1703,10 +1553,6 @@ async function openAlbumModal(card, returnFocus = card) {
   } else {
     get.hidden = false;
   }
-  // "Not for me" exists only where the originating row has a dismiss control of its own.
-  const skip = $('albumModalSkip');
-  skip.toggleAttribute('data-available', Boolean(card.querySelector('.dismiss-album')));
-  skip.setAttribute('aria-label', 'Not for me: ' + album);
   backdrop.hidden = false;
   $('albumModalClose').focus();
   try {
@@ -1773,9 +1619,6 @@ document.addEventListener('click', event => {
   if (!card || event.target.closest('button, a, input, select, textarea, details')) return;
   openAlbumModal(card);
 });
-// Layout themes only (Tape Deck, Ledger Room, Crate Wall): Ctrl+K (Cmd+K on a Mac) jumps to the header search. The page takes the key
-// from the browser, which uses it for its own search bar, so the shortcut exists in no other theme and the hint beside the field is
-// shown by the layouts alone.
 const searchShortcutLabel = /Mac|iPhone|iPad/.test(navigator.platform || '') ? '\u2318K' : 'Ctrl K';
 document.querySelectorAll('.search-shortcut').forEach(hint => { hint.textContent = searchShortcutLabel; });
 document.addEventListener('keydown', event => {
@@ -1920,19 +1763,6 @@ function dashboardTag(label, phone) {
 
 function dismissDashboardPick(tile, artist, album, item) {
   const slider = $('dashboardCarousel');
-  if (tile.parentNode !== slider) {
-    // A tile on the Zine Spread front page (lead story or classified): the pick leaves the kept list, the strip and the front page are
-    // rebuilt from it, and Undo or a failed request puts the pick back at its place.
-    const spot = dashboardPickItems.indexOf(item);
-    if (spot >= 0) dashboardPickItems.splice(spot, 1);
-    renderDashboardPicks();
-    zineHook('focusZineLead');
-    sendFeedback('dismiss', artist, album, item, 'dashboard_picks', tile, () => {
-      if (spot >= 0) dashboardPickItems.splice(spot, 0, item);
-      renderDashboardPicks();
-    });
-    return;
-  }
   const before = tile.nextElementSibling;
   // The kept list loses the pick too, so a rebuild for the other layout does not bring it back.
   const position = dashboardPickItems.indexOf(item);
@@ -2115,7 +1945,6 @@ function renderDashboardPicks() {
   if (!isMobileLayout() && target.children.length > 1) target.prepend(target.lastElementChild);
   target.scrollLeft = 0;
   syncDashboardSlider();
-  zineHook('renderZineFront');
 }
 
 async function loadDashboardPicks() {
@@ -2342,67 +2171,6 @@ function buildGenreTile(genre) {
   return tile;
 }
 
-// Ledger Room only (static/layouts.css shows the accordion and hides the tiles; it is hidden in every other theme): each genre is an
-// accordion row. Opening a row loads that genre's albums once from the same endpoint the genre page uses (no new request type), as
-// rows with their library status in words, with a link to the whole genre page.
-let genreAccordionSeq = 0;
-function buildGenreAccordionRow(genre) {
-  const id = 'genreAcc' + (genreAccordionSeq += 1);
-  const row = document.createElement('div');
-  row.className = 'genre-acc-row';
-  const toggle = document.createElement('button');
-  toggle.type = 'button';
-  toggle.className = 'genre-acc-toggle';
-  toggle.setAttribute('aria-expanded', 'false');
-  toggle.setAttribute('aria-controls', id);
-  addTextElement(toggle, 'span', 'genre-acc-name', genre.name);
-  addTextElement(toggle, 'span', 'genre-acc-count', pluralize(genre.album_count, 'album', 'albums'));
-  toggle.append(spriteIcon('chevron-down'));
-  const panel = document.createElement('div');
-  panel.id = id;
-  panel.className = 'genre-acc-panel';
-  panel.hidden = true;
-  let loaded = false;
-  toggle.addEventListener('click', async () => {
-    const open = toggle.getAttribute('aria-expanded') !== 'true';
-    toggle.setAttribute('aria-expanded', String(open));
-    panel.hidden = !open;
-    toggle.querySelector('svg').replaceWith(spriteIcon(open ? 'chevron-up' : 'chevron-down'));
-    if (!open || loaded) return;
-    panel.replaceChildren();
-    addTextElement(panel, 'p', 'genre-acc-note', 'Loading…');
-    try {
-      const response = await fetch('/api/genres/' + encodeURIComponent(genre.tag));
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message || 'Request failed');
-      const section = data.sections && data.sections.albums;
-      const items = section && section.available ? section.items.slice(0, GENRE_ACCORDION_ALBUMS) : [];
-      panel.replaceChildren();
-      if (items.length) {
-        const list = document.createElement('ul');
-        list.className = 'genre-acc-list';
-        for (const item of items) list.append(buildGenreItem(item, 'albums'));
-        panel.append(list);
-      } else {
-        addTextElement(panel, 'p', 'genre-acc-note', 'No albums could be listed for this genre right now.');
-      }
-      const all = document.createElement('button');
-      all.type = 'button';
-      all.className = 'link-button genre-acc-all';
-      all.textContent = 'Open the ' + genre.name + ' page';
-      all.addEventListener('click', () => openLibraryTarget({type: 'genre', tag: genre.tag}));
-      panel.append(all);
-      loaded = items.length > 0;
-    } catch (error) {
-      panel.replaceChildren();
-      addTextElement(panel, 'p', 'genre-acc-note', 'This genre could not be loaded. Close and open it to try again.');
-    }
-  });
-  row.append(toggle, panel);
-  return row;
-}
-const GENRE_ACCORDION_ALBUMS = 6;
-
 async function loadDashboardGenres() {
   const target = $('dashboardGenreTiles');
   const status = $('dashboardGenresStatus');
@@ -2414,7 +2182,6 @@ async function loadDashboardGenres() {
     const render = expanded => {
       const shown = expanded ? genres : genres.slice(0, GENRE_TILES_COLLAPSED);
       target.replaceChildren(...shown.map(buildGenreTile));
-      if ($('dashboardGenreAccordion')) $('dashboardGenreAccordion').replaceChildren(...shown.map(buildGenreAccordionRow));
       more.setAttribute('aria-expanded', String(expanded));
       more.textContent = expanded ? 'Show fewer' : 'View more';
     };
@@ -2493,9 +2260,6 @@ function shelfItemFromDiscovery(item) {
   };
 }
 
-// The items each dashboard shelf last loaded, kept so the Zine Spread front page can build its New this week column from them.
-const shelfItems = {};
-
 async function loadShelf(name, url, mapItems, withActions = false) {
   const target = $('shelf' + name);
   const status = $('shelf' + name + 'Status');
@@ -2504,8 +2268,6 @@ async function loadShelf(name, url, mapItems, withActions = false) {
     const data = await requestJSON(url);
     const items = mapItems(data).filter(item => item.name);
     target.replaceChildren(...items.map(item => buildShelfCard(item, withActions)));
-    shelfItems[name] = items;
-    if (name === 'NewReleases') zineHook('renderZineFront');
     status.textContent = items.length ? '' : 'Nothing to show yet.';
   } catch (error) {
     status.textContent = error.message;
@@ -2818,113 +2580,8 @@ function buildRecommendationRow(item, rank, options = {}) {
   });
   if (options.saved) setSaveButtonState(group.querySelector('.save-album'), true, album);
   actions.append(group);
-  const badge = buildStatusBadge(group, options.owned || item.owned);
-  if (badge) row.append(badge);
   row.append(actions);
   return row;
-}
-
-// The Ledger Room status cell: Owned, Missing or Queued, always as a word. Hidden in every other theme (static/layouts.css
-// shows it). It follows the row's own Get button, so a request made from the row turns Missing into Queued without a reload.
-function buildStatusBadge(group, owned) {
-  const get = group.querySelector('.get-album');
-  if (!owned && !get) return null;
-  const badge = document.createElement('span');
-  badge.className = 'status-badge';
-  badge.hidden = true;
-  const labels = {owned: 'Owned', queued: 'Queued', missing: 'Missing'};
-  const set = state => { badge.dataset.state = state; badge.textContent = labels[state]; };
-  if (owned || !get) { set('owned'); return badge; }
-  const sync = () => set(get.classList.contains('requested') || get.classList.contains('is-pending') ? 'queued' : 'missing');
-  sync();
-  if (typeof MutationObserver === 'function') new MutationObserver(sync).observe(get, {attributes: true, attributeFilter: ['class']});
-  return badge;
-}
-
-// Ledger Room only: an All / Missing / Queued switch above each ranked list. It filters what is already on the page by the
-// status cell (CSS in static/layouts.css reads data-ledger-filter); it never reorders or re-ranks the server's list.
-function buildLedgerFilters() {
-  for (const id of ['recommendationCards', 'newReleasesCards', 'personalCards', 'lensListsCards', 'classicsCards']) {
-    const list = $(id);
-    if (!list || !list.parentNode) continue;
-    const group = document.createElement('div');
-    group.className = 'ledger-filter';
-    group.hidden = true;
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'Show albums');
-    for (const [value, label] of [['all', 'All'], ['missing', 'Missing'], ['queued', 'Queued']]) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.setAttribute('aria-pressed', String(value === 'all'));
-      button.addEventListener('click', () => {
-        if (value === 'all') delete list.dataset.ledgerFilter; else list.dataset.ledgerFilter = value;
-        for (const other of group.children) other.setAttribute('aria-pressed', String(other === button));
-      });
-      group.append(button);
-    }
-    list.before(group);
-    // The column labels above the rows: a visual ruler only (the rows are interactive articles, not table cells, so it is hidden from
-    // assistive tech; the sort control and each row's own name carry the meaning).
-    const head = document.createElement('div');
-    head.className = 'ledger-head';
-    head.hidden = true;
-    head.setAttribute('aria-hidden', 'true');
-    for (const label of ['#', '', 'Album', 'Details', 'Status', '']) addTextElement(head, 'span', '', label);
-    group.after(head);
-    // Pagination of what is already on the page (25 rows a page): it never reorders or re-ranks, and it counts only the rows the
-    // switch above lets through.
-    const pager = document.createElement('div');
-    pager.className = 'ledger-pager';
-    pager.hidden = true;
-    const range = addTextElement(pager, 'span', 'ledger-pager-range', '');
-    range.setAttribute('aria-live', 'polite');
-    const nav = document.createElement('div');
-    nav.className = 'action-group';
-    nav.setAttribute('role', 'group');
-    nav.setAttribute('aria-label', 'Pages');
-    const prev = document.createElement('button');
-    prev.type = 'button'; prev.title = 'Previous page'; prev.setAttribute('aria-label', 'Previous page'); prev.append(spriteIcon('chevron-left'));
-    const next = document.createElement('button');
-    next.type = 'button'; next.title = 'Next page'; next.setAttribute('aria-label', 'Next page'); next.append(spriteIcon('chevron-right'));
-    nav.append(prev, next);
-    pager.append(nav);
-    list.after(pager);
-    const state = {page: 0, group, head, pager, range, prev, next};
-    ledgerLists.set(list, state);
-    prev.addEventListener('click', () => { state.page = Math.max(0, state.page - 1); applyLedgerView(list); });
-    next.addEventListener('click', () => { state.page += 1; applyLedgerView(list); });
-    group.addEventListener('click', () => { state.page = 0; applyLedgerView(list); });
-    if (typeof MutationObserver === 'function') {
-      new MutationObserver(() => applyLedgerView(list)).observe(list, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-state']});
-    }
-    applyLedgerView(list);
-  }
-}
-
-const ledgerLists = new Map();
-const LEDGER_PAGE_SIZE = 25;
-
-// Marks the rows outside the chosen page or switch with the class that the Ledger layout hides (nothing is removed or moved).
-function applyLedgerView(list) {
-  const state = ledgerLists.get(list);
-  if (!state) return;
-  const filter = list.dataset.ledgerFilter || 'all';
-  const rows = Array.from(list.children).filter(child => child.classList.contains('ranked-row'));
-  const matching = rows.filter(row => filter === 'all' || (row.querySelector('.status-badge') || {dataset: {}}).dataset.state === filter);
-  const pages = Math.max(1, Math.ceil(matching.length / LEDGER_PAGE_SIZE));
-  state.page = Math.min(state.page, pages - 1);
-  const first = state.page * LEDGER_PAGE_SIZE;
-  const visible = new Set(matching.slice(first, first + LEDGER_PAGE_SIZE));
-  for (const row of rows) row.classList.toggle('ledger-off', !visible.has(row));
-  state.head.toggleAttribute('data-empty', !rows.length);
-  state.head.toggleAttribute('data-nometa', rows.length > 0 && rows[0].classList.contains('no-meta'));
-  state.pager.toggleAttribute('data-single', pages <= 1);
-  state.range.textContent = matching.length
-    ? 'Showing ' + (first + 1) + '\u2013' + Math.min(first + LEDGER_PAGE_SIZE, matching.length) + ' of ' + matching.length
-    : '';
-  state.prev.disabled = state.page === 0;
-  state.next.disabled = state.page >= pages - 1;
 }
 
 const monthAbbreviations = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -3601,21 +3258,6 @@ async function loadDiscovery(name, options = {}) {
         }
         requestAnimationFrame(syncArrows);
         heading.append(arrows);
-        // Ledger Room only: folds the genre like an accordion row (hidden in every other theme; CSS reads data-folded).
-        const fold = document.createElement('button');
-        fold.type = 'button';
-        fold.className = 'genre-row-fold';
-        fold.hidden = true;
-        fold.title = 'Show or hide ' + genreRowLabel(genre, rowLabels) + ' albums';
-        fold.setAttribute('aria-label', genreRowLabel(genre, rowLabels) + ' albums');
-        fold.setAttribute('aria-expanded', 'true');
-        fold.append(spriteIcon('chevron-up'));
-        fold.addEventListener('click', () => {
-          const folded = row.toggleAttribute('data-folded');
-          fold.setAttribute('aria-expanded', String(!folded));
-          fold.replaceChildren(spriteIcon(folded ? 'chevron-down' : 'chevron-up'));
-        });
-        heading.append(fold);
         row.append(heading, track);
         target.append(row);
         for (const item of genreItems) destinationByItem.set(item, track);
@@ -4726,8 +4368,7 @@ syncSettingsOrientation();
 const settingsTabs = [...document.querySelectorAll('[data-settings-tab]')];
 const settingsPanels = {
   navidrome: 'settingsNavidrome', slskd: 'settingsSlskd',
-  listenbrainz: 'settingsListenbrainz', discogs: 'settingsDiscogs',
-  appearance: 'settingsAppearance'
+  listenbrainz: 'settingsListenbrainz', discogs: 'settingsDiscogs'
 };
 
 function selectSettingsTab(button, moveFocus = true) {
@@ -4772,34 +4413,6 @@ settingsTabs.forEach(button => {
   // Set the initial roving state without moving focus on page load.
   button.setAttribute('tabindex', button.classList.contains('active') ? '0' : '-1');
 });
-
-// Settings > Appearance: two rows of pills, FONT then THEME (static/appearance.js holds the catalogue and the storage).
-function initAppearanceSettings() {
-  const A = window.DiscairAppearance;
-  if (!A || !$('appearanceTheme')) return;
-  const rows = {
-    appearanceFont: { kind: 'font', items: A.FONTS },
-    appearanceTheme: { kind: 'theme', items: A.THEMES }
-  };
-  const sync = () => {
-    syncSettingsOrientation();
-    for (const [id, row] of Object.entries(rows)) {
-      const value = A.get(row.kind);
-      $(id).querySelectorAll('input').forEach(input => { input.checked = input.value === value; });
-    }
-  };
-  for (const [id, row] of Object.entries(rows)) {
-    // Built once, so keyboard focus stays on the pill while the arrow keys move the choice.
-    $(id).innerHTML = row.items.map(item => {
-      const swatch = row.kind === 'theme'
-        ? `<span class="appearance-swatch lr-settings-only" data-preview-theme="${item.id}"></span>` : '';
-      return `<div class="appearance-pill"><input type="radio" name="${id}" value="${item.id}" aria-label="${item.label}"><span aria-hidden="true">${swatch}${item.label}</span></div>`;
-    }).join('');
-    $(id).querySelectorAll('input').forEach(input => input.addEventListener('change', () => { A.set(row.kind, input.value); sync(); }));
-  }
-  sync();
-}
-initAppearanceSettings();
 
 async function loadSlskdSettings(keepStatus = false) {
   try {
@@ -5635,7 +5248,6 @@ async function loadLibrary({reset = true} = {}) {
     for (const item of data.items) list.append(buildLibraryRow(item));
     view.cursor = data.next_cursor;
     view.total = data.total;
-    zineHook('updateZineMast');
     const shown = list.children.length;
     if (!data.total) {
       setStatus(status, 'No ' + tab.noun[1] + ' in your library.', 'empty');
@@ -5745,7 +5357,6 @@ function libraryShow(name) {
   // The artist and album pages open on the picture: the section heading would only repeat the sidebar tab.
   $('libraryHeading').hidden = name === 'artist' || name === 'album' || (name === 'genre' && isListeningRoom());
   if (name !== 'album' && isListeningRoom()) syncListeningRoomShell();
-  zineHook('updateZineMast');
 }
 
 function closeLibraryStreams() {
@@ -6713,10 +6324,8 @@ function applyArtistSection(section, ctx) {
     $('artistOwnedSection').hidden = false;
     ctx.ownedAlbums = section.items.map(album => ({...album, owned: true, artist: ctx.name}));
     if (isListeningRoom() && ctx.topSongs) paintTopSongs(ctx);
-    zineHook('renderZineArtist', ctx);
   } else if (section.section === 'bio') {
     setArtistBio(section.bio);
-    zineHook('renderZineArtist', ctx);
   } else if (section.section === 'tags') {
     const tags = $('artistTags');
     ctx.genres.splice(0, ctx.genres.length, ...(section.items || []).map(tag => tag.name));
@@ -6734,7 +6343,6 @@ function applyArtistSection(section, ctx) {
     ctx.topSongs = section.items;
     setSectionNote('artistTopSongsNote', '');
     paintTopSongs(ctx);
-    zineHook('renderZineArtist', ctx);
   } else if (section.section === 'albums') {
     if (section.available && section.items?.length && ctx.ownedAlbums?.length) {
       const essentialKeys = new Set(section.items.filter(a => a.essential).map(a => a.key));
@@ -6754,7 +6362,6 @@ function applyArtistSection(section, ctx) {
       ctx.missing = section.items.map(item => ({...item, artist: ctx.name, owned: false}));
       paintMissingAlbums(ctx);
       fillMissingYears(ctx);
-      zineHook('renderZineArtist', ctx);
       if (!section.items.length) setSectionNote('artistMissingNote', 'You have every album we could find.');
       else setSectionNote('artistMissingNote', section.complete ? '' : 'Some albums may be missing. Popularity could not be fully loaded.');
     } else {
@@ -6765,7 +6372,6 @@ function applyArtistSection(section, ctx) {
       const similarShown = randomSample(section.items, SIMILAR_ARTISTS_SHOWN);
       fillRows($('artistSimilar'), similarShown, isListeningRoom() ? buildListeningRoomPerson : buildArtistChip);
       ctx.similar = similarShown;
-      zineHook('renderZineArtist', ctx);
       // A tag lookup that ran out of time only changes the order, so the list needs no warning.
       setSectionNote('artistSimilarNote', '');
     } else {
@@ -7078,11 +6684,6 @@ function placeAlbumPageContent() {
     }
     body.append($('albumHeading'), $('albumArtist'), $('albumMeta'), $('lrAlbumReason'), action);
     document.querySelector('.album-content').append(about);
-  } else if (action.parentElement === body) {
-    for (const id of ['albumTabInfo', 'albumTabReviews']) $(id).querySelector('svg')?.remove();
-    head.querySelector('.album-hero-art-wrap').append(action);
-    $('zineGetMissing').after($('albumHeading'), $('albumArtist'), $('albumMeta'));
-    $('albumStatus').before(about);
   }
 }
 
@@ -7463,7 +7064,6 @@ function applyAlbumSection(section, target) {
     albumPage.album = album;
     setAlbumSimilarSections(album.artist);
     setAlbumAction(album);
-    zineHook('renderZineAlbum');
     return true;
   }
   if (section.section === 'album_artists') {
@@ -7492,7 +7092,6 @@ function applyAlbumSection(section, target) {
   }
   if (section.section === 'genre') {
     setAlbumGenre(section.available ? section.genre : null);
-    zineHook('renderZineAlbum');
     return false;
   }
   if (section.section === 'tracks') {
@@ -7502,7 +7101,6 @@ function applyAlbumSection(section, target) {
       if (albumPage.album && !isListeningRoom()) setAlbumAction(albumPage.album, section.items);
       $('albumSummary').textContent = albumSummary(section.items);
       albumPage.tracks = section.items;
-      zineHook('renderZineAlbum');
       setSectionNote('albumTracksNote', '');
     } else {
       setSectionNote('albumTracksNote', section.available ? 'No tracklist was found for this album.'
@@ -7764,41 +7362,6 @@ mobileLayoutQuery.addEventListener('change', () => {
   if ($('savedCards').childElementCount) loadSaved();
   if ($('lensListsCards').childElementCount) loadLensList(activeLens);
 });
-// Crate Wall only: previous and next arrows on each dashboard shelf, the way the Deep Dives rows have them. Hidden by default;
-// the layout shows them, and they hide themselves (data-fits) while the strip fits without scrolling.
-function buildShelfArrows() {
-  for (const id of ['shelfNewReleases', 'shelfNewest', 'shelfRecent', 'shelfFrequent']) {
-    const track = $(id);
-    const heading = track && track.closest('.dashboard-shelf') && track.closest('.dashboard-shelf').querySelector('.dashboard-shelf-heading');
-    if (!heading) continue;
-    const arrows = document.createElement('div');
-    arrows.className = 'shelf-arrows action-group';
-    arrows.hidden = true;
-    arrows.setAttribute('role', 'group');
-    arrows.setAttribute('aria-label', (track.getAttribute('aria-label') || 'Albums') + ' scroll');
-    for (const [icon, direction] of [['chevron-left', -1], ['chevron-right', 1]]) {
-      const arrow = document.createElement('button');
-      arrow.type = 'button';
-      arrow.append(spriteIcon(icon));
-      arrow.title = direction < 0 ? 'Scroll albums left' : 'Scroll albums right';
-      arrow.setAttribute('aria-label', arrow.title);
-      arrow.addEventListener('click', () => scrollTrackBy(track, direction * trackScrollStep(track)));
-      arrows.append(arrow);
-    }
-    const sync = () => arrows.toggleAttribute('data-fits', track.scrollWidth <= track.clientWidth + 1);
-    track.addEventListener('scroll', sync, {passive: true});
-    if (typeof ResizeObserver === 'function') {
-      const observer = new ResizeObserver(sync);
-      observer.observe(track);
-      new MutationObserver(sync).observe(track, {childList: true});
-    }
-    heading.append(arrows);
-  }
-}
-
-buildLedgerFilters();
-buildShelfArrows();
-updateLedgerCrumb(activePage);
 // Radio and the Listening Room renderers load in deferred scripts after this one.
 if (window.location.hash === '#radio' || window.location.hash === '#radio/heard'
     || /^#playlistInbox(?:\/|$)/.test(window.location.hash)) {

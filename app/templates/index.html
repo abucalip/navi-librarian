@@ -1,21 +1,18 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-layout="listeningroom">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#0f0e0d">
+<meta name="theme-color" content="#0c0d10">
 <title>Discair</title>
-<script src="/static/appearance.js"></script>
 <link rel="icon" type="image/jpeg" href="/assets/cassette.png">
 <link rel="preload" href="/static/fonts/peace-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/static/fonts/big-shoulders-display-700.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/fonts/fonts.css">
-<link rel="stylesheet" href="/static/fonts/brut-fonts.css">
 <!-- Vendored toast stylesheet loads first so app.css can theme .notyf on top of it. -->
 <link rel="stylesheet" href="/static/vendor/notyf/notyf.min.css">
 <link rel="stylesheet" href="/static/app.css">
-<link rel="stylesheet" href="/static/themes.css">
-<link rel="stylesheet" href="/static/layouts.css">
+<link rel="stylesheet" href="/static/listening-room/palette.css">
 <link rel="stylesheet" href="/static/listening-room/tokens.css">
 <link rel="stylesheet" href="/static/listening-room/shell.css">
 <link rel="stylesheet" href="/static/listening-room/home.css">
@@ -250,14 +247,6 @@
     </div>
   </nav>
 
-  <!-- Ledger Room layout only (static/layouts.css shows both; they are hidden in every other theme). -->
-  <p id="ledgerCrumb" class="ledger-crumb" aria-hidden="true" hidden></p>
-
-  <!-- Zine Spread layout only (static/layouts.css shows it; hidden in every other theme): the dated ticker strip under the label strip,
-       filled by static/app.js from the acquisition list the page already loads. Decorative: the Acquisitions page holds the same facts. -->
-  <div id="zineMast" class="zine-mast" aria-hidden="true" hidden><b id="zineMastTitle">The Discair Daily</b><span id="zineMastNote"></span></div>
-  <p id="zineTicker" class="zine-ticker" aria-hidden="true" hidden><span class="zine-ticker-items" id="zineTickerItems"></span></p>
-
   <div id="lrDiscoverHeading" hidden>
     <h1>Discover</h1>
     <p>Every discovery list in one place. Each album says why it is here.</p>
@@ -291,37 +280,6 @@
   </section>
 
   <section id="dashboard" class="page" aria-labelledby="dashboardHeading">
-    <div id="ledgerStats" class="ledger-stats" role="group" aria-label="Acquisition summary" hidden>
-      <div><small>Active</small><b id="ledgerStatActive">0</b></div>
-      <div><small>Imported, 7 days</small><b id="ledgerStatImported">0</b></div>
-      <div><small>Failed</small><b id="ledgerStatFailed">0</b></div>
-      <div><small>All records</small><b id="ledgerStatTotal">0</b></div>
-    </div>
-    <!-- Zine Spread layout only (hidden in every other theme): the front page. The lead story, the Classifieds and New this week are built by
-         static/app.js from the same picks and New releases data and the same card builders as the default dashboard, whose Recommended
-         panel and New releases shelf the layout hides. -->
-    <div id="zineFront" class="zine-front" hidden>
-      <section class="zine-lead-col" aria-labelledby="zineLeadHeading">
-        <div class="zine-front-head">
-          <h2 id="zineLeadHeading">Lead story</h2>
-          <button type="button" id="zineShuffle" class="zine-shuffle">New edition</button>
-        </div>
-        <p id="zineLeadStatus" class="status-line" aria-live="polite"></p>
-        <div id="zineLead" class="zine-lead"></div>
-        <section class="zine-class-col" aria-labelledby="zineClassHeading">
-          <h2 id="zineClassHeading">Classifieds</h2>
-          <div class="zine-wanted-bar"><p id="zineWanted" class="zine-wanted"></p><button type="button" id="zineGetAll" class="zine-get-all" hidden>Get all →</button></div>
-          <div id="zineClassifieds" class="zine-classifieds"></div>
-        </section>
-      </section>
-      <aside class="zine-side" aria-label="Beside the lead story">
-        <section class="zine-new-col" aria-labelledby="zineNewHeading">
-          <h2 id="zineNewHeading">New this week</h2>
-          <div id="zineNew" class="zine-new"></div>
-        </section>
-      </aside>
-      <div class="zine-index-foot"><span class="zine-index-label">Index:</span><span id="zineIndexChips" class="zine-index-chips"></span><span class="zine-keys">J / K next story</span></div>
-    </div>
     <div id="lrHome" class="lr-home" hidden>
       <section class="lr-section" id="lrDive" aria-labelledby="lrDiveTitle"></section>
       <section class="lr-section" aria-labelledby="lrAddedTitle">
@@ -422,8 +380,6 @@
       </div>
       <p id="dashboardGenresStatus" class="status-line" aria-live="polite"></p>
       <div id="dashboardGenreTiles" class="genre-tiles"></div>
-      <!-- Ledger Room layout only (shown by static/layouts.css, which also hides the tiles): the genres as accordion rows. -->
-      <div id="dashboardGenreAccordion" class="genre-accordion" hidden></div>
     </div>
 
     <div class="panel dashboard-shelf" aria-labelledby="shelfNewReleasesHeading">
@@ -449,8 +405,6 @@
       <p id="shelfFrequentStatus" class="status-line" aria-live="polite"></p>
       <div id="shelfFrequent" class="dashboard-carousel" role="group" aria-label="Most played albums"></div>
     </div>
-    <!-- Tape Deck layout only (shown by static/layouts.css): the deck column beside the shelves. -->
-    <aside id="tapeDashDeck" class="tape-deck" aria-label="Acquisition deck" hidden></aside>
   </section>
 
   <section id="recommendations" class="page hidden lr-discover-list" aria-labelledby="recommendationsHeading">
@@ -704,11 +658,7 @@
       </div>
       <div id="libraryBrowse">
         <p id="libraryStatus" class="status-line" aria-live="polite"></p>
-        <div class="zine-index">
-          <!-- Zine Spread layout only (hidden in every other theme): the vertical A-Z letter margin. static/layout-zine.js builds it from the rows already loaded. -->
-          <div id="zineLetters" class="zine-letters" role="group" aria-label="Jump to a letter" hidden></div>
-          <ul id="libraryList" class="library-list"></ul>
-        </div>
+        <ul id="libraryList" class="library-list"></ul>
         <div id="libraryMoreGroup" class="action-group" role="group" aria-label="More" hidden>
           <button id="libraryMore" type="button" title="Load more" aria-label="Load more"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plus"></use></svg><span class="lr-library-only">Load more</span></button>
         </div>
@@ -717,8 +667,6 @@
     <div id="libraryDetailView" class="tint-backdrop" hidden>
       <div class="artist-hero">
         <div class="artist-stage">
-          <!-- Zine Spread layout only (hidden in every other theme): the cover lines, built from the sections the page already loads. -->
-          <div id="zineCoverLines" class="zine-cover-lines" aria-hidden="true" hidden></div>
           <button type="button" id="libraryBack" class="artist-back" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#chevron-left"></use></svg><span class="lr-artist-only">Back</span></button>
           <div class="artist-hero-text">
             <p class="lr-artist-only lr-eyebrow">Artist</p>
@@ -736,10 +684,6 @@
           <button type="button" id="artistTopSongsAll" class="show-all-button" hidden>All top songs</button>
         </section>
       </div>
-      <section id="zineIssuesSection" class="zine-issues" aria-labelledby="zineIssuesHeading" hidden>
-        <h4 id="zineIssuesHeading">Back issues</h4>
-        <ol id="zineIssues" class="zine-issue-list"></ol>
-      </section>
       <span id="artistBioPosition" hidden></span>
       <p id="artistBio" class="library-bio" hidden></p>
       <button type="button" id="artistBioToggle" class="bio-toggle" aria-expanded="false" aria-controls="artistBio" hidden>Read more</button>
@@ -765,9 +709,6 @@
         <button type="button" id="albumBack" class="album-back" aria-label="Back" title="Back"><svg class="icon" aria-hidden="true" focusable="false"><use href="/static/icons.svg#chevron-left"></use></svg><span class="lr-album-only">Back</span></button>
         <div class="album-head">
           <div class="album-hero-art-wrap"><div id="albumAction" class="album-hero-action"></div></div>
-          <!-- Zine Spread layout only (hidden in every other theme): byline, a button for the missing tracks, and the pull quote. -->
-          <p id="zineAlbumBy" class="zine-album-by" hidden></p>
-          <button type="button" id="zineGetMissing" class="zine-get-missing" hidden></button>
           <div id="lrAlbumHeroBody" class="lr-album-only lr-hero-body">
             <p class="lr-eyebrow">Album</p>
           </div>
@@ -775,7 +716,6 @@
           <p id="albumArtist" class="album-hero-artist"></p>
           <div id="albumMeta" class="album-meta"><span id="albumGenre"></span><span id="albumYear"></span><span id="albumQuality" class="album-quality" title="File quality" hidden></span><span id="lrAlbumOwnership" class="lr-album-only lr-album-pill" hidden>Not in your library</span></div>
           <p id="albumOwnership" class="album-meta" hidden>Not in your library</p>
-          <blockquote id="zinePull" class="zine-pull" hidden></blockquote>
           <div class="album-about">
             <div class="album-tabs" role="tablist" aria-label="About this album">
               <button type="button" id="albumTabInfo" class="album-tab active" role="tab" aria-selected="true" aria-controls="albumInfoPanel" data-album-tab="info">Info</button>
@@ -899,7 +839,6 @@
         <button type="button" id="tabSlskd" class="settings-tab" role="tab" aria-selected="false" aria-controls="settingsSlskd" data-settings-tab="slskd"><span class="lr-settings-only"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-acquisitions"></use></svg></span>slskd</button>
         <button type="button" id="tabListenbrainz" class="settings-tab" role="tab" aria-selected="false" aria-controls="settingsListenbrainz" data-settings-tab="listenbrainz"><span class="lr-settings-only"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-signal"></use></svg></span>ListenBrainz</button>
         <button type="button" id="tabDiscogs" class="settings-tab" role="tab" aria-selected="false" aria-controls="settingsDiscogs" data-settings-tab="discogs"><span class="lr-settings-only"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-disc"></use></svg></span>Discogs</button>
-        <button type="button" id="tabAppearance" class="settings-tab" role="tab" aria-selected="false" aria-controls="settingsAppearance" data-settings-tab="appearance"><span class="lr-settings-only"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-palette"></use></svg></span>Appearance</button>
       </div>
       <div id="settingsNavidrome" class="settings-tab-panel" role="tabpanel" aria-labelledby="tabNavidrome">
         <h3>Navidrome connection</h3>
@@ -952,17 +891,6 @@
           <button id="testDiscogs" type="button" title="Test connection" aria-label="Test connection"><svg class="icon lr-settings-legacy" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><use href="/static/icons.svg#plug-zap"></use></svg><span class="lr-settings-only"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-plug"></use></svg></span><span class="settings-action-label">Test connection</span></button>
         </div></div>
       </div>
-      <div id="settingsAppearance" class="settings-tab-panel" role="tabpanel" aria-labelledby="tabAppearance" hidden>
-        <div class="appearance-row appearance-font-row"><span id="appearanceFontLabel" class="appearance-label">Font</span><div id="appearanceFont" class="appearance-pills" role="radiogroup" aria-labelledby="appearanceFontLabel"></div></div>
-        <div class="appearance-row appearance-theme-row"><span id="appearanceThemeLabel" class="appearance-label">Theme</span><div id="appearanceTheme" class="appearance-pills" role="radiogroup" aria-labelledby="appearanceThemeLabel"></div></div>
-        <div id="lrAppearanceFontNote" class="lr-settings-only">
-          <h3>Font</h3>
-          <div class="settings-font-note"><svg class="lr-icon" aria-hidden="true" focusable="false"><use href="#lr-info"></use></svg><div>
-            <p>Listening Room uses its own fonts</p>
-            <p>Instrument Sans for titles and reasons, Inter for text. The font choice applies to the older themes only.</p>
-          </div></div>
-        </div>
-      </div>
     </div>
   </div>
 </section>
@@ -985,8 +913,6 @@
       </div>
     </div>
     <p id="acquisitionsStatus" class="status-line" aria-live="polite"></p>
-    <!-- Tape Deck layout only (static/layouts.css shows it; hidden in every other theme): the request being fetched, large. -->
-    <div id="tapeAcqDeck" class="tape-deck tape-deck-large" role="region" aria-label="Acquisition deck" hidden></div>
     <div id="acquisitionCards" class="acq-list"></div>
   </div>
 </section>
@@ -1046,9 +972,6 @@
         <p id="lrAlbumModalActionStatus" class="lr-album-only status-line" role="status"></p>
       </div>
     </div>
-    <!-- Crate Wall drawer only (static/layouts.css shows it): Get moves here from the cover, and "Not for me" runs the
-         originating row's own dismiss control. Nothing here is visible in any other theme. -->
-    <div id="albumModalFoot" class="album-modal-foot" hidden><button id="albumModalSkip" class="album-modal-skip" type="button">Not for me</button></div>
   </section>
 </div>
 <!-- Announcement channel for acquisition feedback on views that have no .status-line of
@@ -1105,7 +1028,6 @@
 <script src="/static/listening-room/discover.js" defer></script>
 <script src="/static/listening-room/playlist-inbox.js" defer></script>
 <script src="/static/listening-room/radio-mixes.js" defer></script>
-<script src="/static/layout-zine.js" defer></script>
 <script src="/static/radio.js" defer></script>
 </body>
 </html>

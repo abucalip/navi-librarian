@@ -1,4 +1,4 @@
-/* Keep the shared Library controls and browse lifecycle across themes. */
+/* Keep the shared Library controls and browse lifecycle. */
 :root:not([data-layout="listeningroom"]) :is(.lr-library-only, .lr-library-initials, .lr-library-next) { display: none; }
 :root:not([data-layout="listeningroom"]) .library-size-label {
   position: absolute;

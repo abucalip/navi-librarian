@@ -8,11 +8,6 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 
 - P1–P6 and revisit merged; P7 closeout (docs and owner-authorized release) not started ([`BRUT_LAYOUTS_PLAN.md`](archive/completed/BRUT_LAYOUTS_PLAN.md)).
 
-## 2i. Round 3 Neobrut themes — web phases not started
-
-- Plan: [`BRUT_ROUND3_PLAN.md`](plans/BRUT_ROUND3_PLAN.md) (D-024). Zine Spread (P1) merged; Pipeline Board dropped.
-- Not started (wait for owner): **P3a** web Window Manager, **P3b** second album window (spike first), **V** optional palette variants, **P6** closeout.
-
 ## 2l-2. Flow Home server additions — not started
 
 - Two server additions for Android Flow Home: **S0a** (smart-playlist preview endpoint and song-list cache) and **S0b** (`album_label` album path kind). **Next:** S0a.

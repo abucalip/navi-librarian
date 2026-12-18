@@ -52,7 +52,7 @@ class RefreshKeepsPageSourceTests(unittest.TestCase):
             self.assertNotIn(forbidden, fields)
 
     def test_startup_applies_the_hash_after_everything_is_defined(self):
-        startup = self.js[self.js.rindex("updateLedgerCrumb(activePage);"):]
+        startup = self.js[self.js.rindex("if (window.location.hash === '#radio'"):]
         self.assertIn("window.location.hash === '#radio' || window.location.hash === '#radio/heard'", startup)
         self.assertIn(
             "document.addEventListener('DOMContentLoaded', () => applyHash(window.location.hash), {once: true});",
