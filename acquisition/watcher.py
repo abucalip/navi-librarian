@@ -224,7 +224,7 @@ def watch_and_import_album(artist, album, candidate, settings, *, services):
                     if file.get("retained"):
                         matching_by_name[name] = {"state": "Succeeded"}
                         continue
-                    owner = str(file.get("peer_override") or candidate["username"])
+                    owner = str(file.get("peer_override") or "").strip() or str(candidate["username"])
                     for item in tracked_by_peer.get(owner) or []:
                         item_name = str(item.get("filename") or "").replace("\\", "/").rsplit("/", 1)[-1].casefold()
                         if item_name != name:

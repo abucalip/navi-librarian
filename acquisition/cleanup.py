@@ -158,13 +158,13 @@ def clean_acquisition_source(
         return False
     else:
         try:
-            targets = [
-                path
-                for path in root.rglob(wanted)
-                if path.name == wanted
-                and path.is_dir()
-                and not path.is_symlink()
-            ]
+            targets = []
+            for current, dirs, _files in os.walk(root, followlinks=False):
+                dirs[:] = [name for name in dirs if not (Path(current) / name).is_symlink()]
+                if wanted in dirs:
+                    candidate_path = Path(current) / wanted
+                    if candidate_path.is_dir() and not candidate_path.is_symlink():
+                        targets.append(candidate_path)
         except OSError:
             return False
 

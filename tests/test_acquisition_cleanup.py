@@ -280,6 +280,28 @@ class AcquisitionDismissalCleanupSafetyTests(unittest.TestCase):
         self.assertEqual(self.track.read_bytes(), b"1234")
         self.assertEqual(len(calls), 1)
 
+    def test_cleanup_locates_nested_folder_with_glob_metacharacters(self):
+        nested = self.root / "nested" / "Album [2024]"
+        nested.mkdir(parents=True)
+        track = nested / "01.flac"
+        track.write_bytes(b"1234")
+        candidate = {
+            "username": "peer",
+            "folder": "Album [2024]",
+            "files": [{"filename": "Album [2024]/01.flac", "size": 4}],
+        }
+        result = _clean_acquisition_source(
+            self.root,
+            candidate,
+            "http://slskd",
+            {"X-API-KEY": "test"},
+            safe_folder_name=self.safe_folder_name,
+            download_transfer_files=lambda *_args: [],
+            http_client=self.http_client,
+        )
+        self.assertTrue(result)
+        self.assertFalse(nested.exists())
+
     def test_failed_unlink_does_not_mutate_retained_list(self):
         from unittest.mock import patch
 

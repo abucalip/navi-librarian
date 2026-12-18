@@ -76,7 +76,8 @@ def queue_download_files(base_url, headers, username, selected_files, *, http_cl
     remote request so its URL, payload, and error behavior can be tested directly.
     """
     response = http_client.post(
-        f"{base_url}/api/v0/transfers/downloads/{username}",
+        f"{base_url}/api/v0/transfers/downloads/"
+        f"{quote(str(username), safe='')}",
         headers=headers,
         json=selected_files,
         timeout=12,

@@ -313,6 +313,23 @@ def test_queue_timeout_keeps_new_owner_for_monitoring():
     assert multi_peer.valid_inventory(updated)
 
 
+def test_coordinator_records_ttfb_on_completion():
+    recorded = []
+
+    class FakeReputation:
+        def record_completion(self, peer, *, speed_bps=0, ttfb_seconds=None):
+            recorded.append((peer, speed_bps, ttfb_seconds))
+
+    candidate = _make_peer("A", "A", [("01 One.flac", 100)])
+    coord = multi_peer.MultiPeerCoordinator(reputation=FakeReputation())
+    coord.plan_actions(candidate, {"A": [{"filename": "A/01 One.flac", "size": 100, "state": "Queued, Remotely"}]}, now=10.0)
+    coord.plan_actions(candidate, {"A": [{"filename": "A/01 One.flac", "size": 100, "state": "InProgress", "averageSpeed": 50}]}, now=25.0)
+    coord.plan_actions(candidate, {"A": [{"filename": "A/01 One.flac", "size": 100, "state": "Completed, Succeeded", "averageSpeed": 50}]}, now=40.0)
+    assert len(recorded) == 1
+    assert recorded[0][0] == "A"
+    assert recorded[0][2] == 15.0
+
+
 def test_definite_queue_failure_after_cancel_marks_track_unassigned():
     import httpx
     from types import SimpleNamespace

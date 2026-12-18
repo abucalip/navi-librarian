@@ -391,7 +391,7 @@ def _attempt_queue_candidates(
                         "message": "This acquisition was dismissed before helper sources could be queued.",
                     }, ensure_ascii=False)
             except httpx.HTTPError as exc:
-                if services["queue_failure_action"](exc) == "retry_source":
+                if services["queue_failure_action"](exc) in {"retry_source", "fatal"}:
                     failed_helpers.add(helper_peer.casefold())
                 # Monitor an uncertain submission on its original peer.
             except (ValueError, TypeError):
