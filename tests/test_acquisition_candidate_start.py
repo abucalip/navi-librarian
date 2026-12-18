@@ -128,6 +128,43 @@ class CandidateStartValidationTests(unittest.TestCase):
             "username": "peer", "files": [{"filename": "Album/01.flac"}],
         }, timeout=0.5))
 
+    def test_cancels_compound_queued_remotely_state(self):
+        self.transfers = [{
+            "id": "queued-id",
+            "filename": "Album/01.flac",
+            "state": "Queued, Remotely",
+            "_transfer_directory": "Album",
+        }]
+        self.assertIs(self.run_check({
+            "username": "peer", "files": [{"filename": "Album/01.flac"}],
+        }, timeout=0.5), False)
+        self.assertEqual(len(self.http.calls), 1)
+        self.assertIn("/peer/queued-id", self.http.calls[0][0])
+
+    def test_mixed_queued_and_unknown_state_refuses_fallback(self):
+        self.transfers = [
+            {
+                "id": "queued-id",
+                "filename": "Album/01.flac",
+                "state": "Queued, Remotely",
+                "_transfer_directory": "Album",
+            },
+            {
+                "id": "other-id",
+                "filename": "Album/02.flac",
+                "state": "Connecting",
+                "_transfer_directory": "Album",
+            },
+        ]
+        self.assertIsNone(self.run_check({
+            "username": "peer",
+            "files": [
+                {"filename": "Album/01.flac"},
+                {"filename": "Album/02.flac"},
+            ],
+        }, timeout=0.5))
+        self.assertEqual(self.http.calls, [])
+
     def test_transfer_lookup_error_is_uncertain(self):
         def broken_lookup(*_args):
             raise FakeHTTPError("transfer lookup failed")

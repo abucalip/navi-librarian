@@ -40,12 +40,16 @@ def dismiss_acquisition(artist, album, *, services):
             return json.dumps({
                 "ok": True, "status": "dismissed", "message": "Acquisition is already dismissed."
             })
-        try:
-            details = json.loads(details_json or "{}")
-            candidate = json.loads(candidate_json or "{}")
-            saved_settings = json.loads(settings_json or "{}")
-        except (ValueError, TypeError):
-            details, candidate, saved_settings = {}, {}, {}
+        def _load_json_dict(raw):
+            try:
+                parsed = json.loads(raw or "{}")
+            except (ValueError, TypeError):
+                return {}
+            return parsed if isinstance(parsed, dict) else {}
+
+        details = _load_json_dict(details_json)
+        candidate = _load_json_dict(candidate_json)
+        saved_settings = _load_json_dict(settings_json)
 
         files = candidate.get("files") or []
         source_cleanup_required = cleanup_required(status, details)
