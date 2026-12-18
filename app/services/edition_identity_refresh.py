@@ -58,9 +58,10 @@ def _owned_album(row, raw_songs, artist_ids, root):
         label = catalog_label(tags.get("catalog"), tags.get("label"))
         if all(label):
             labels.add(label)
+        duration_ms = _number(tags.get("duration_ms")) or _number(raw.get("duration")) * 1000
         track = Track(
             _number(raw.get("discNumber"), 1), _number(raw.get("track")), raw.get("title") or "",
-            _number(raw.get("duration")) * 1000, normalize_mbid(raw.get("musicBrainzId")),
+            duration_ms, normalize_mbid(raw.get("musicBrainzId")),
             artist_ids.get(raw.get("artistId"), ()), raw.get("artist") or "",
             frozenset(filter(None, map(isrc_key, tags.get("isrcs", ())))),
         )
@@ -214,7 +215,9 @@ def refresh_once(librarian, path, stop, *, now=time.time):
         scanned = store.schedule(db, generation)
         pending = [album for album in albums.values() if album["id"] not in scanned
                    or scanned[album["id"]]["retry_at"] <= current
-                   or scanned[album["id"]]["basis"] != store.album_basis(album)]
+                   or scanned[album["id"]]["basis"] != store.album_basis(album)
+                   or (scanned[album["id"]]["needs_complete"]
+                       and scanned[album["id"]]["retry_at"] - scanned[album["id"]]["checked_at"] > _RETRY)]
         if pending and not stop.is_set():
             album = min(pending, key=lambda row: _scan_order(scanned.get(row["id"])))
             _refresh_album(librarian, db, (generation, album["id"]), album, artists, root, stop, current)

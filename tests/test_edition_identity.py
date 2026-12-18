@@ -221,6 +221,64 @@ def test_confirmation_alone_or_a_truncated_medium_cannot_prove_completeness():
         assert not refresh._complete(winner, scored, rows)
 
 
+def test_owned_album_prefers_container_duration_ms_over_truncated_seconds(tmp_path, monkeypatch):
+    row = _work_release(_CATALOG[0])
+    disc, = row["media"]
+    track, = disc["tracks"]
+    mb_ms = 184_200
+    track["length"] = mb_ms
+    edition = release_edition(row)
+    raw = {"id": "s1", "path": "a.flac", "discNumber": disc["position"], "track": track["position"],
+           "title": track["title"], "duration": 182, "musicBrainzId": track["recording"]["id"], "artist": _ARTIST}
+    album = {"id": "alb1", "album": row["title"], "artist": _ARTIST, "artist_id": "a", "release_mbid": row["id"]}
+    monkeypatch.setattr(recording_audio, "inspect_audio", lambda *_: ((1,), {"duration_ms": 182_900}))
+    owned_exact, _ = refresh._owned_album(album, [raw], {}, tmp_path)
+    assert owned_exact.tracks[0].duration_ms == 182_900
+    assert edition_score(owned_exact, edition)["tracklist_durations"] == 40
+    monkeypatch.setattr(recording_audio, "inspect_audio", lambda *_: ((), {}))
+    owned_fallback, _ = refresh._owned_album(album, [raw], {}, tmp_path)
+    assert owned_fallback.tracks[0].duration_ms == 182_000
+    assert "tracklist_durations" not in edition_score(owned_fallback, edition)
+
+
+def test_refresh_once_backfills_legacy_confirmed_rows_without_looping_on_defers(tmp_path, monkeypatch):
+    row = _work_release(_CATALOG[0])
+    disc, = row["media"]
+    track, = disc["tracks"]
+    album = {"id": "alb-legacy", "album": row["title"], "artist": _ARTIST, "artist_id": "a",
+             "release_mbid": row["id"], "song_count": 1}
+    deferred = {"id": "alb-deferred", "album": "Other", "artist": _ARTIST, "artist_id": "a",
+                "release_mbid": None, "song_count": 1}
+    backing_off = {"id": "alb-backoff", "album": "Backoff", "artist": _ARTIST, "artist_id": "a",
+                   "release_mbid": row["id"], "song_count": 1}
+    navidrome = {"id": album["id"], "song": [
+        {"id": "s1", "artist": _ARTIST, "title": track["title"], "track": track["position"],
+         "discNumber": disc["position"], "duration": track["length"] // 1000,
+         "musicBrainzId": track["recording"]["id"]},
+    ]}
+    db_path = tmp_path / "knowledge.db"
+    ensure_store(db_path)
+    with closing(open_writer(db_path)) as db:
+        store.save_album(db, (0, album["id"]), store.album_basis(album),
+                         (1000, 1000 + refresh._REFRESH), {"status": "confirmed", "release_mbid": row["id"], "fields": {}}, {})
+        store.defer(db, (0, deferred["id"]), store.album_basis(deferred), 1000, 1000 + refresh._RETRY)
+        store.save_album(db, (0, backing_off["id"]), store.album_basis(backing_off),
+                         (1000, 1000 + refresh._RETRY), {"status": "confirmed", "release_mbid": row["id"], "fields": {}}, {})
+    seen = []
+    lib = SimpleNamespace(
+        MUSIC_DIR=tmp_path, _discovery_settings_read=lambda: {},
+        api_call=lambda method, id: (seen.append(id), {"album": navidrome})[1], items=list,
+    )
+    monkeypatch.setattr(refresh, "snapshot_lists", lambda *_: ([{"id": "a"}], [album, deferred, backing_off]))
+    monkeypatch.setattr(IdentityProvider, "releases", lambda self, _album: [row])
+    monkeypatch.setattr(IdentityProvider, "sleeve", lambda self, mbid: None)
+    refresh.refresh_once(lib, db_path, Event(), now=lambda: 1060)
+    assert seen == [album["id"]]
+    songs = [song_entry({**navidrome["song"][0], "albumId": album["id"]})]
+    loaded = store.load_album(db_path, 0, album, songs)
+    assert loaded["status"] == "confirmed" and loaded["complete"] is True
+
+
 def test_worker_persists_gold_live_and_studio_as_distinct_recordings_with_one_work(tmp_path, monkeypatch):
     expected = set(_GOLD["controls"]["same_work_live_studio"])
     rows = [_work_release(row) for row in _CATALOG if any(rec["mbid"] in expected for rec in row["recordings"])]

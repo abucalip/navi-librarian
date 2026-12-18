@@ -18,7 +18,10 @@ def album_basis(album):
 
 def schedule(db, generation):
     return {row["album_id"]: row for row in db.execute(
-        "SELECT album_id, basis, checked_at, retry_at FROM owned_edition_identity WHERE generation = ?",
+        """SELECT album_id, basis, checked_at, retry_at,
+                  json_extract(payload, '$.status') = 'confirmed'
+                  AND json_type(payload, '$.complete') IS NULL AS needs_complete
+           FROM owned_edition_identity WHERE generation = ?""",
         (generation,),
     )}
 
