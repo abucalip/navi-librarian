@@ -9,6 +9,7 @@ import sqlite3
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -563,6 +564,43 @@ class MetadataSnapshotStore:
             self._retire_snapshot(conn, row[0])
             return json.loads(row[1])
 
+    def list_recently_edited_album_ids(self, limit: int = 200) -> dict[str, float]:
+        """Return ``{album_id: latest_created_at}`` for albums with tag or cover snapshots."""
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                """
+                SELECT scope_key, MAX(created_at) AS latest_at
+                FROM metadata_snapshots
+                WHERE scope_key LIKE 'album:%' OR scope_key LIKE 'cover:%'
+                GROUP BY scope_key
+                ORDER BY latest_at DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)) * 2,),
+            ).fetchall()
+            aliases = conn.execute("SELECT alias_id, target_id FROM album_id_aliases").fetchall()
+
+        alias_map: dict[str, list[str]] = defaultdict(list)
+        for src, dst in aliases:
+            if src and dst:
+                alias_map[str(src)].append(str(dst))
+                alias_map[str(dst)].append(str(src))
+
+        latest: dict[str, float] = {}
+        for scope_key, created_at in rows:
+            raw = str(scope_key or "")
+            if ":" not in raw:
+                continue
+            aid = raw.split(":", 1)[1].strip()
+            if not aid:
+                continue
+            ts = float(created_at or 0.0)
+            for candidate in [aid, *alias_map.get(aid, ())]:
+                if ts > latest.get(candidate, 0.0):
+                    latest[candidate] = ts
+        ordered = sorted(latest.items(), key=lambda item: -item[1])[: max(1, int(limit))]
+        return dict(ordered)
+
 
 def write_album_cover(
     music_root: Path,
@@ -675,11 +713,97 @@ def _mb_get_json(
     raise RuntimeError("MusicBrainz request failed without response")
 
 
+def _year_prefix(value: str) -> str:
+    match = re.match(r"^\s*(\d{4})", value or "")
+    return match.group(1) if match else ""
+
+
+def _digits_only(value: str) -> str:
+    return "".join(ch for ch in (value or "") if ch.isdigit())
+
+
+def _text_similarity_points(local_val: str, candidate_val: str, *, exact: int, partial: int) -> int:
+    a = _normalized_track_title(local_val)
+    b = _normalized_track_title(candidate_val)
+    if not a or not b:
+        return 0
+    if a == b:
+        return exact
+    if a in b or b in a:
+        return partial
+    tok_a = set(a.split())
+    tok_b = set(b.split())
+    if not tok_a or not tok_b:
+        return 0
+    overlap = len(tok_a & tok_b) / len(tok_a | tok_b)
+    return round(partial * overlap)
+
+
+def score_mb_release_candidate(
+    candidate: Mapping[str, Any],
+    *,
+    local_album: str = "",
+    local_artist: str = "",
+    local_track_count: int | None = None,
+    local_date: str = "",
+    local_barcode: str = "",
+    local_label: str = "",
+    local_catalog_number: str = "",
+) -> tuple[int, list[str]]:
+    """Compute a 0–100 match confidence score and concise evidence strings for an MB release."""
+    score = 0
+    reasons: list[str] = []
+
+    cand_tracks = int(candidate.get("track_count") or 0)
+    if local_track_count and local_track_count > 0:
+        if cand_tracks == local_track_count:
+            score += 35
+            reasons.append(f"{cand_tracks}/{local_track_count} tracks")
+        elif abs(cand_tracks - local_track_count) <= 2:
+            score += 10
+            reasons.append(f"{cand_tracks} vs {local_track_count} tracks")
+        else:
+            reasons.append(f"{cand_tracks} vs {local_track_count} tracks")
+
+    score += _text_similarity_points(local_album, str(candidate.get("title") or ""), exact=25, partial=15)
+    score += _text_similarity_points(local_artist, str(candidate.get("artist") or ""), exact=20, partial=12)
+
+    local_bc = _digits_only(local_barcode)
+    cand_bc = _digits_only(str(candidate.get("barcode") or ""))
+    if local_bc and cand_bc and local_bc == cand_bc:
+        score += 15
+        reasons.append("barcode")
+
+    local_yr = _year_prefix(local_date)
+    cand_yr = _year_prefix(str(candidate.get("date") or ""))
+    if local_yr and cand_yr and local_yr == cand_yr:
+        score += 8
+        reasons.append("year")
+
+    if local_catalog_number and str(candidate.get("catalog_number") or "").strip():
+        if _normalized_track_title(local_catalog_number) == _normalized_track_title(str(candidate["catalog_number"])):
+            score += 6
+            reasons.append("catalog #")
+    elif local_label and str(candidate.get("label") or "").strip():
+        if _normalized_track_title(local_label) == _normalized_track_title(str(candidate["label"])):
+            score += 4
+            reasons.append("label")
+
+    status = str(candidate.get("status") or "").strip().casefold()
+    if status == "official":
+        score += 4
+    elif status in {"bootleg", "pseudo-release"}:
+        score -= 6
+
+    return max(0, min(100, score)), reasons
+
+
 def search_mb_releases(
     query: str | None = None,
     mbid_or_url: str | None = None,
     *,
     limit: int = 10,
+    local_context: Mapping[str, Any] | None = None,
     client: httpx.Client | None = None,
 ) -> list[dict[str, Any]]:
     """Search MusicBrainz releases by text query or resolve a direct MB Release URL/ID."""
@@ -703,28 +827,50 @@ def search_mb_releases(
         releases = data.get("releases") or []
 
     results: list[dict[str, Any]] = []
-    for rel in releases:
+    for idx, rel in enumerate(releases):
         media = rel.get("media") or []
         track_count = sum(int(m.get("track-count") or 0) for m in media)
         formats = sorted({str(m.get("format")) for m in media if m.get("format")})
         label_info = rel.get("label-info") or []
         label_name = ((label_info[0].get("label") or {}).get("name") or "") if label_info else ""
         catalog_no = (label_info[0].get("catalog-number") or "") if label_info else ""
-        results.append(
-            {
-                "mbid": rel.get("id", ""),
-                "title": rel.get("title", ""),
-                "artist": _format_artist_credit(rel.get("artist-credit")),
-                "date": rel.get("date", ""),
-                "country": rel.get("country", ""),
-                "status": rel.get("status", ""),
-                "format": " + ".join(formats),
-                "track_count": track_count,
-                "label": label_name,
-                "catalog_number": catalog_no,
-                "barcode": rel.get("barcode", "") or "",
-            }
-        )
+        item: dict[str, Any] = {
+            "mbid": rel.get("id", ""),
+            "title": rel.get("title", ""),
+            "artist": _format_artist_credit(rel.get("artist-credit")),
+            "date": rel.get("date", ""),
+            "country": rel.get("country", ""),
+            "status": rel.get("status", ""),
+            "format": " + ".join(formats),
+            "track_count": track_count,
+            "label": label_name,
+            "catalog_number": catalog_no,
+            "barcode": rel.get("barcode", "") or "",
+        }
+        if local_context:
+            score, reasons = score_mb_release_candidate(
+                item,
+                local_album=str(local_context.get("album") or ""),
+                local_artist=str(local_context.get("album_artist") or local_context.get("artist") or ""),
+                local_track_count=local_context.get("track_count"),
+                local_date=str(local_context.get("date") or ""),
+                local_barcode=str(local_context.get("barcode") or ""),
+                local_label=str(local_context.get("label") or ""),
+                local_catalog_number=str(local_context.get("catalog_number") or ""),
+            )
+            item["match_score"] = score
+            item["match_reasons"] = reasons
+        else:
+            raw_score = rel.get("score")
+            item["match_score"] = int(raw_score) if isinstance(raw_score, (int, float)) else None
+            item["match_reasons"] = []
+        item["_orig_idx"] = idx
+        results.append(item)
+
+    if local_context:
+        results.sort(key=lambda r: (-(r["match_score"] if r["match_score"] is not None else -1), r["_orig_idx"]))
+    for item in results:
+        item.pop("_orig_idx", None)
     return results
 
 

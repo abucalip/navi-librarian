@@ -285,6 +285,22 @@ class TagHealthIgnoreRequest(BaseModel):
     ignored: bool = True
 
 
+class TagHealthBulkIgnoreRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    album_ids: list[str] = Field(min_length=1, max_length=200)
+    ignored: bool = True
+
+
+class TagHealthAutoMatchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    album_ids: list[str] = Field(min_length=1, max_length=25)
+    min_score: int = Field(default=90, ge=70, le=100)
+    dry_run: bool = False
+    update_cover: bool = False
+
+
 @router.get("/album/{album_id}")
 def get_album_metadata(album_id: str, librarian=Depends(get_librarian)):
     album, tracks = _load_album_tracks(librarian, album_id)
@@ -487,15 +503,122 @@ def restore_tag_revision(kind: TagScope, target: str, revision: int, librarian=D
     return {"ok": True, "restored_files": len(files), "scan_triggered": _trigger_navidrome_scan(librarian)}
 
 
+def _local_release_context(librarian: Any, album_id: str | None) -> dict[str, Any] | None:
+    clean_id = str(album_id or "").strip()
+    if not clean_id:
+        return None
+    try:
+        album, tracks = _load_album_tracks(librarian, clean_id)
+        first_tags = tracks[0]["tags"]
+        return {
+            "album": first_tags.get("album") or album.get("name") or "",
+            "album_artist": first_tags.get("album_artist") or album.get("artist") or "",
+            "date": first_tags.get("date") or (str(album.get("year")) if album.get("year") else ""),
+            "barcode": first_tags.get("barcode") or "",
+            "label": first_tags.get("label") or "",
+            "catalog_number": first_tags.get("catalog_number") or "",
+            "track_count": len(tracks),
+        }
+    except HTTPException:
+        pass
+    try:
+        view = owned_view(librarian)
+        data = getattr(view, "data", None)
+        for alb in getattr(data, "albums", None) or ():
+            if str(alb.get("id") or "") == clean_id:
+                return {
+                    "album": alb.get("name") or "",
+                    "album_artist": alb.get("artist") or "",
+                    "date": str(alb.get("year") or ""),
+                    "track_count": int(alb.get("song_count") or 0) or None,
+                }
+    except Exception:  # pylint: disable=broad-exception-caught
+        return None
+    return None
+
+
+def _evaluate_suggested_match(
+    album: dict[str, Any],
+    tracks: list[dict[str, Any]],
+    *,
+    min_candidate_score: int = 60,
+    min_confident_score: int = 85,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Find the best MusicBrainz candidate for an album and evaluate timing match."""
+    first_tags = tracks[0]["tags"]
+    title = (first_tags.get("album") or album.get("name") or "").strip()
+    artist = (first_tags.get("album_artist") or album.get("artist") or "").strip()
+    query = " ".join(part for part in (artist, title) if part)
+    if not query:
+        return None, None
+    context = {
+        "album": title,
+        "album_artist": artist,
+        "date": first_tags.get("date") or (str(album.get("year")) if album.get("year") else ""),
+        "barcode": first_tags.get("barcode") or "",
+        "label": first_tags.get("label") or "",
+        "catalog_number": first_tags.get("catalog_number") or "",
+        "track_count": len(tracks),
+    }
+    candidates = search_mb_releases(query=query, limit=5, local_context=context)
+    if not candidates:
+        return None, None
+    top = candidates[0]
+    score = int(top.get("match_score") or 0)
+    if score < min_candidate_score:
+        return None, None
+
+    matched_tracks: int | None = None
+    max_delta: int | None = None
+    diff: dict[str, Any] | None = None
+    confident = False
+    if int(top.get("track_count") or 0) == len(tracks) and top.get("mbid"):
+        try:
+            mb_release = fetch_mb_release_detail(top["mbid"])
+            diff = build_mb_album_diff(tracks, mb_release)
+            matched_tracks = sum(1 for td in diff["track_diffs"] if td["matched"])
+            deltas = [abs(td["duration_delta_sec"]) for td in diff["track_diffs"] if td.get("duration_delta_sec") is not None]
+            max_delta = max(deltas) if deltas else None
+            confident = (
+                score >= min_confident_score
+                and matched_tracks == len(tracks)
+                and (max_delta is None or max_delta <= 3)
+            )
+        except (ValueError, httpx.HTTPError):
+            diff = None
+
+    suggestion = {
+        **top,
+        "matched_tracks": matched_tracks,
+        "total_tracks": len(tracks),
+        "max_duration_delta_sec": max_delta,
+        "confident": confident,
+    }
+    return suggestion, diff
+
+
 @router.get("/musicbrainz/releases")
 def search_musicbrainz_releases(
     query: str | None = Query(default=None),
     mbid: str | None = Query(default=None),
+    album_id: str | None = Query(default=None),
+    librarian=Depends(get_librarian),
 ):
+    local_context = _local_release_context(librarian, album_id)
     try:
-        return {"releases": search_mb_releases(query=query, mbid_or_url=mbid)}
+        return {"releases": search_mb_releases(query=query, mbid_or_url=mbid, local_context=local_context)}
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"MusicBrainz lookup failed: {exc}") from exc
+
+
+@router.get("/album/{album_id}/suggested-match")
+def get_album_suggested_match(album_id: str, librarian=Depends(get_librarian)):
+    album, tracks = _load_album_tracks(librarian, album_id)
+    try:
+        suggestion, _ = _evaluate_suggested_match(album, tracks)
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"MusicBrainz lookup failed: {exc}") from exc
+    return {"album_id": str(album.get("id") or album_id), "suggestion": suggestion}
 
 
 @router.get("/musicbrainz/recordings")
@@ -689,12 +812,16 @@ def get_library_tag_health(
                 "health_score": 100,
                 "missing_mbid_count": 0,
                 "incomplete_core_tags_count": 0,
+                "no_artwork_count": 0,
+                "unknown_album_count": 0,
+                "recently_edited_count": 0,
                 "ignored_count": 0,
             },
             "total_matching": 0,
             "items": [],
         }
     ignored_ids = _ignore_store(librarian).list_ignored_ids()
+    recently_edited = _snapshot_store(librarian).list_recently_edited_album_ids()
     return compute_library_tag_health(
         view.data.albums,
         view.data.songs,
@@ -703,7 +830,93 @@ def get_library_tag_health(
         query=q,
         limit=limit,
         offset=offset,
+        recently_edited=recently_edited,
     )
+
+
+@router.post("/tag-health/ignore-bulk")
+def set_tag_health_ignored_bulk(
+    body: TagHealthBulkIgnoreRequest,
+    librarian=Depends(get_librarian),
+):
+    updated = _ignore_store(librarian).set_ignored_bulk(body.album_ids, body.ignored)
+    return {"ok": True, "updated": updated, "ignored": body.ignored}
+
+
+@router.post("/tag-health/auto-match")
+def auto_match_tag_health_albums(
+    body: TagHealthAutoMatchRequest,
+    librarian=Depends(get_librarian),
+):
+    """Apply high-confidence MusicBrainz matches in bulk, saving a rollback snapshot for every album."""
+    store = _snapshot_store(librarian)
+    matched: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    total_updated = 0
+
+    for album_id in list(dict.fromkeys(body.album_ids)):
+        try:
+            album, tracks = _load_album_tracks(librarian, album_id)
+            suggestion, diff = _evaluate_suggested_match(
+                album, tracks, min_candidate_score=body.min_score, min_confident_score=body.min_score,
+            )
+        except HTTPException as exc:
+            skipped.append({"album_id": album_id, "reason": str(exc.detail)})
+            continue
+        except httpx.HTTPError as exc:
+            skipped.append({"album_id": album_id, "reason": f"MusicBrainz lookup failed: {exc}"})
+            continue
+
+        if not suggestion or not suggestion.get("confident") or diff is None:
+            score = suggestion.get("match_score") if suggestion else None
+            skipped.append({"album_id": album_id, "reason": "No confident match", "match_score": score})
+            continue
+
+        if body.dry_run:
+            matched.append({"album_id": album_id, "release_mbid": suggestion["mbid"], "match_score": suggestion["match_score"], "updated_files": 0})
+            continue
+
+        album_updates = {d["field"]: d["proposed"] for d in diff["album_diffs"] if d["changed"] and d["proposed"]}
+        snapshot_files: list[dict[str, Any]] = []
+        for trk, td in zip(tracks, diff["track_diffs"], strict=True):
+            merged = dict(album_updates)
+            merged.update({fd["field"]: fd["proposed"] for fd in td["fields"] if fd["changed"] and fd["proposed"]})
+            if merged:
+                prev = write_file_tags(trk["full_path"], merged)
+                snapshot_files.append({"relative_path": trk["relative_path"], "tags": prev})
+        if snapshot_files:
+            store.save_snapshot(
+                f"album:{album_id}",
+                {"files": snapshot_files, "song_ids": [t["song_id"] for t in tracks if t.get("song_id")]},
+            )
+            total_updated += len(snapshot_files)
+
+        if body.update_cover:
+            covers = fetch_caa_covers(suggestion["mbid"])
+            front = next((c for c in covers if c["front"]), covers[0] if covers else None)
+            if front and front.get("image_url"):
+                try:
+                    img_bytes = download_cover_bytes(front["image_url"], max_seconds=20.0)
+                    write_album_cover(_music_root(librarian), _album_folder_rel(tracks), img_bytes, store, album_id)
+                except (httpx.HTTPError, ValueError):
+                    logger.warning("Failed to fetch/write CAA cover during auto-match", exc_info=True)
+
+        matched.append({
+            "album_id": album_id,
+            "release_mbid": suggestion["mbid"],
+            "match_score": suggestion["match_score"],
+            "updated_files": len(snapshot_files),
+        })
+
+    scan_triggered = total_updated > 0 and _trigger_navidrome_scan(librarian)
+    return {
+        "ok": True,
+        "processed": len(list(dict.fromkeys(body.album_ids))),
+        "matched": matched,
+        "skipped": skipped,
+        "updated_files": total_updated,
+        "scan_triggered": scan_triggered,
+    }
 
 
 @router.post("/tag-health/{album_id}/ignore")
