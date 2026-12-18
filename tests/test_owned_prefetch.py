@@ -175,7 +175,7 @@ class RunTests(StoreCase):
         warmed = []
 
         def fake_warm(kind):
-            def run(network, view_or_data, entry):
+            def run(network, view_or_data, entry, *args):
                 warmed.append((kind, entry["id"]))
                 return (warm or (lambda *_: True))(kind, entry, network)
             return run

@@ -18,6 +18,7 @@ from discovery.edition_identity import (
     Edition, Track, align, barcode_key, catalog_label, edition_score, recording_evidence, select_edition,
     select_recordings,
 )
+from discovery.search.index import song_entry
 from integrations.musicbrainz.edition_identity import IdentityProvider, recording_works, release_edition
 from intelligence.store import ensure_store, open_writer
 from intelligence.store import edition_identity as store
@@ -206,6 +207,20 @@ def test_provider_paces_lookup_and_uses_post_for_fingerprint():
     assert [lane.calls for lane in lanes.values()] == [1, 1, 1]
 
 
+def test_confirmation_alone_or_a_truncated_medium_cannot_prove_completeness():
+    row = _work_release(_CATALOG[0])
+    edition = release_edition(row)
+    rows = {edition.mbid: row}
+    for local in (replace(edition, tracks=edition.tracks[:-1]), edition):
+        scored = {edition.mbid: edition_score(local, edition)}
+        winner = select_edition(scored)
+        assert winner == edition.mbid
+        if local is edition:
+            medium = row["media"][0]
+            medium["track-count"] = len(medium["tracks"]) + 1
+        assert not refresh._complete(winner, scored, rows)
+
+
 def test_worker_persists_gold_live_and_studio_as_distinct_recordings_with_one_work(tmp_path, monkeypatch):
     expected = set(_GOLD["controls"]["same_work_live_studio"])
     rows = [_work_release(row) for row in _CATALOG if any(rec["mbid"] in expected for rec in row["recordings"])]
@@ -232,7 +247,10 @@ def test_worker_persists_gold_live_and_studio_as_distinct_recordings_with_one_wo
     ensure_store(db_path)
     for current in (1000, 1060):
         refresh.refresh_once(lib, db_path, Event(), now=lambda: current)
-    results = [store.load_album(db_path, 0, row) for row in snapshots]
+    songs = [song_entry({**song, "albumId": key}) for key, album in navidrome.items() for song in album["song"]]
+    results = [store.load_album(db_path, 0, row, songs) for row in snapshots]
+    assert all(row["complete"] and "track_basis" not in row for row in results)
+    assert not store.load_album(db_path, 0, snapshots[0], [{**songs[0], "id": "replacement"}])["complete"]
     recordings = [next(iter(row["recordings"].values())) for row in results]
     assert {recording["recording_mbid"] for recording in recordings} == expected
     assert len({recording["works"][0]["mbid"] for recording in recordings}) == 1

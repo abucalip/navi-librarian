@@ -37,6 +37,7 @@ from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.popularity import fetch_release_group_popularity
 from integrations.musicbrainz import album_year as mb_year
 from intelligence.store import open_store
+from intelligence.store.edition_identity import load_decision
 
 logger = logging.getLogger(__name__)
 
@@ -147,10 +148,11 @@ def _warm_artist(network, view, artist) -> bool:
     return page.status == "ok" and not page.partial
 
 
-def _warm_album(network, data, album) -> bool:
+def _warm_album(network, data, album, db) -> bool:
     sections = list(album_sections(
         network, data, album=album, artist=album["artist"], artist_key=album["artist_key"], name=album["name"],
-        year=album["year"], release_group_mbid=album["release_group_mbid"]))
+        year=album["year"], release_group_mbid=album["release_group_mbid"],
+        edition_identity=load_decision(db, data.generation, album, data.songs)))
     return not any(s["reason"] in ("deadline", "source_failed") for s in sections)
 
 
@@ -193,7 +195,7 @@ def _walk(librarian, db, data, spend, date, stop, clock):
         return run
 
     walks = {"artists": (artists, with_extras("artists", lambda n: _warm_artist(network, view, n))),
-             "albums": (albums, with_extras("albums", lambda n: _warm_album(network, data, n)))}
+             "albums": (albums, with_extras("albums", lambda n: _warm_album(network, data, n, db)))}
     cursor = prefetch_state.load_cursor(db)
     done = {name: 0 for name in walks}         # entities handled in this run, per list
     counts = {"complete": 0, "partial": 0, "failed": 0}

@@ -17,6 +17,7 @@ from discovery.edition_identity import (
     LONG_RECORDING_SECONDS, Edition, Track, align, barcode_key, catalog_label, duration_matches, edition_score, isrc_key,
     recording_evidence, select_edition, select_recordings,
 )
+from discovery.search.index import song_entry
 from discovery.search.multilingual_norm import lookup_keys
 from discovery.search.normalize import normalize_mbid
 from integrations.arabic_mediawiki import ArabicWikisourceClient
@@ -136,6 +137,17 @@ def _wanted(owned, editions, confirmed):
     return wanted
 
 
+def _complete(winning, scored, rows):
+    """Only a full layout match on the winning release can suppress the provider race."""
+    if not winning or not scored[winning].get("tracklist_durations"):
+        return False
+    media = rows[winning].get("media") or []
+    return bool(media) and all(
+        medium.get("tracks") and medium.get("track-count", len(medium["tracks"])) == len(medium["tracks"])
+        for medium in media
+    )
+
+
 def _decision(winning, scored, rows):
     return {
         "status": "confirmed" if winning else "ambiguous",
@@ -160,6 +172,9 @@ def _identify(batch, librarian, album, artists):
     rows, editions, scored = _candidates(batch.provider, owned) if owned else ({}, {}, {})
     winning = select_edition(scored)
     decision = _decision(winning, scored, rows)
+    decision["complete"] = _complete(winning, scored, rows)
+    if decision["complete"]:
+        decision["track_basis"] = store.track_basis(map(song_entry, raw_songs))
     try:
         hits, pending = batch.collect(songs, _wanted(owned, editions, winning)) if owned else ({}, False)
     except OSError:

@@ -505,7 +505,7 @@ def album(
         name=shown_name, year=year, release_group_mbid=mbid,
         artwork_choice=_artwork_choice(librarian, owned_entry),
         edition_identity=load_album(
-            librarian.DATA_DIR / STORE_FILE, data.generation, owned_entry,
+            librarian.DATA_DIR / STORE_FILE, data.generation, owned_entry, data.songs,
         ) if owned_entry else None,
         cached_description=cached_album_description(owned_entry["artist"], owned_entry["name"])
         if not enrich and owned_entry else None,
