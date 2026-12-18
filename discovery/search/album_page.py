@@ -1,6 +1,6 @@
 """Album page sections: ``album``, ``year``, ``genre``, ``description``, ``tracks``, ``similar_artists`` and ``similar_albums``.
 
-The tracklist comes from a race between the providers that can supply one (Deezer,
+Verified complete editions use only their library tracks. Otherwise the tracklist comes from a race between the providers that can supply one (Deezer,
 MusicBrainz): the first non-empty answer wins, so the page waits for the fastest source rather
 than the best one. Each track is marked ``owned`` against the library's songs for that album
 (by title, by track number and length, or by track number and a near-identical title), and library songs the provider does not list are
@@ -629,10 +629,10 @@ def album_sections(
         return pool.submit(run_noting_stale, job)
 
     try:
-        pending = {
-            submit(tracks_job): "tracks",
-            submit(description_job): "description",
-        }
+        pending = {submit(description_job): "description"}
+        if not (album and early_tracks and edition_identity and edition_identity.get("status") == "confirmed"
+                and edition_identity.get("complete") is True):
+            pending[submit(tracks_job)] = "tracks"
         if needs_network_artists:
             pending[submit(album_artists_job)] = "album_artists"
         if not various_artists:

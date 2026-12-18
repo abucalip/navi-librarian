@@ -1,6 +1,7 @@
 """Store owned edition decisions and the work links of separately identified songs."""
 
 from contextlib import closing
+import hashlib
 import json
 import sqlite3
 
@@ -162,18 +163,34 @@ def _recordings(db, key):
     return tracks
 
 
-def load_album(path, generation, album):
+def track_basis(songs):
+    """Bind completeness to the indexed files and layout, even across same-count edits."""
+    rows = sorted((s["id"], s.get("disc_number") or 1, s["track_number"], s["name"],
+                   s["duration"], s.get("recording_mbid")) for s in songs)
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
+
+
+def load_decision(db, generation, album, songs):
+    row = db.execute(
+        "SELECT payload FROM owned_edition_identity WHERE generation = ? AND album_id = ? AND basis = ?",
+        (generation, album["id"], album_basis(album)),
+    ).fetchone()
+    if not row or not (payload := json.loads(row["payload"])):
+        return None
+    basis = payload.pop("track_basis", None)
+    if payload.get("complete"):
+        payload["complete"] = basis == track_basis(s for s in songs if s["album_id"] == album["id"])
+    return payload
+
+
+def load_album(path, generation, album, songs=()):
     if not album or generation is None:
         return None
     key = generation, album["id"]
     try:
         with closing(open_readonly(path)) as db:
             db.execute("BEGIN")
-            row = db.execute(
-                "SELECT payload FROM owned_edition_identity WHERE generation = ? AND album_id = ? AND basis = ?",
-                (*key, album_basis(album)),
-            ).fetchone()
-            if row and (payload := json.loads(row["payload"])):
+            if payload := load_decision(db, generation, album, songs):
                 return {**payload, "recordings": _recordings(db, key)}
     except sqlite3.Error:
         return None

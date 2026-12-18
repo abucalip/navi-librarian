@@ -255,10 +255,24 @@ class TrackOwnershipTests(unittest.TestCase):
 class EarlyLibraryTracksTests(unittest.TestCase):
     """An owned album's library tracklist goes out first (permanent, docs/plans/efficiency.md K3 "K3 part 2 measured")."""
 
-    def stream(self, network):
+    def stream(self, network, identity=None):
         data = owned()
         return list(album_sections(network, data, album=find_album(data, "radiohead", "kid a", None),
-                                   artist="Radiohead", artist_key="radiohead", name="Kid A", year=2000, release_group_mbid="rg1"))
+                                   artist="Radiohead", artist_key="radiohead", name="Kid A", year=2000,
+                                   release_group_mbid="rg1", edition_identity=identity))
+
+    def test_only_confirmed_complete_editions_skip_the_track_race(self):
+        for identity, races in [({"status": "confirmed", "complete": True}, 0),
+                                ({"status": "confirmed", "complete": False}, 1),
+                                ({"status": "confirmed"}, 1),
+                                ({"status": "ambiguous", "complete": True}, 1)]:
+            with self.subTest(identity=identity), patch("discovery.search.album_page.race_tracks") as race:
+                race.return_value = [track(1, "Everything In Its Right Place"), track(2, "Bonus")]
+                sections = self.stream(make_network(), identity)
+                self.assertEqual(race.call_count, races)
+                tracks = [s["items"] for s in sections if s["section"] == "tracks"]
+                self.assertEqual(len(tracks), 1 + races)
+                self.assertEqual("Bonus" in [t["title"] for t in tracks[-1]], bool(races))
 
     def test_the_library_tracklist_comes_before_the_provider_and_the_provider_replaces_it(self):
         sections = self.stream(make_network(deezer_tracks=lambda a, b: [track(1, "Everything In Its Right Place"), track(2, "Kid A")]))
