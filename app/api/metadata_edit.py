@@ -6,7 +6,7 @@ import base64
 import logging
 import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -258,10 +258,15 @@ class ManualSongEditRequest(BaseModel):
     mb_recording_id: str | None = None
 
 
-class MBApplyRequest(BaseModel):
+class MBMatchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     release_mbid: str
+    track_mapping: dict[str, str] = Field(default_factory=dict)
+    excluded_song_ids: set[str] = Field(default_factory=set)
+
+
+class MBApplyRequest(MBMatchRequest):
     selected_album_fields: list[str] = Field(default_factory=list)
     selected_track_fields: list[str] = Field(default_factory=list)
     update_cover: bool = False
@@ -437,6 +442,51 @@ def revert_song_metadata(song_id: str, librarian=Depends(get_librarian)):
     return {"ok": True, "scan_triggered": scan_triggered}
 
 
+TagScope = Literal["album", "song"]
+
+
+@router.get("/{kind}/{target}/history")
+def list_tag_history(
+    kind: TagScope, target: str, before: int | None = Query(None, gt=0),
+    limit: int = Query(20, ge=1, le=100), librarian=Depends(get_librarian),
+):
+    revisions = _snapshot_store(librarian).tag_history(kind, target, before=before, limit=limit)
+    return {"revisions": revisions}
+
+
+@router.get("/{kind}/{target}/history/{revision}")
+def get_tag_revision(kind: TagScope, target: str, revision: int, librarian=Depends(get_librarian)):
+    rows = _snapshot_store(librarian).tag_history(kind, target, revision=revision)
+    if not rows:
+        raise HTTPException(status_code=404, detail="Tag revision not found")
+    return rows[0]
+
+
+@router.post("/{kind}/{target}/history/{revision}/restore")
+def restore_tag_revision(kind: TagScope, target: str, revision: int, librarian=Depends(get_librarian)):
+    files = get_tag_revision(kind, target, revision, librarian)["files"]
+    if kind == "album":
+        _, tracks = _load_album_tracks(librarian, target)
+        paths = {track["relative_path"] for track in tracks}
+    else:
+        paths = {get_song_metadata(target, librarian)["relative_path"]}
+    # Validate every target and back up current tags before the first write.
+    if not files or any(item["relative_path"] not in paths for item in files):
+        raise HTTPException(status_code=409, detail="Revision files no longer belong to this target")
+    root = _music_root(librarian)
+    try:
+        targets = [resolve_music_path(root, item["relative_path"], require_exists=True) for item in files]
+        backup = [{"relative_path": item["relative_path"], "tags": read_file_tags(path)}
+                  for path, item in zip(targets, files, strict=True)]
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=409, detail="Cannot read all revision files") from exc
+    snapshot = {"files": backup, "song_ids": [t["song_id"] for t in tracks]} if kind == "album" else backup[0]
+    _snapshot_store(librarian).save_snapshot(f"{kind}:{target}", snapshot)
+    for path, item in zip(targets, files, strict=True):
+        write_file_tags(path, item["tags"])
+    return {"ok": True, "restored_files": len(files), "scan_triggered": _trigger_navidrome_scan(librarian)}
+
+
 @router.get("/musicbrainz/releases")
 def search_musicbrainz_releases(
     query: str | None = Query(default=None),
@@ -462,14 +512,28 @@ def get_musicbrainz_album_diff(
     release_mbid: str = Query(min_length=1),
     librarian=Depends(get_librarian),
 ):
+    return preview_musicbrainz_album(album_id, MBMatchRequest(release_mbid=release_mbid), librarian)
+
+
+@router.post("/album/{album_id}/musicbrainz-diff")
+def preview_musicbrainz_album(album_id: str, body: MBMatchRequest, librarian=Depends(get_librarian)):
     _, tracks = _load_album_tracks(librarian, album_id)
+    return _release_diff(tracks, body)
+
+
+def _release_diff(tracks, body: MBMatchRequest):
     try:
-        mb_release = fetch_mb_release_detail(release_mbid)
+        mb_release = fetch_mb_release_detail(body.release_mbid)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"MusicBrainz fetch failed: {exc}") from exc
-    return build_mb_album_diff(tracks, mb_release)
+    try:
+        return build_mb_album_diff(
+            tracks, mb_release, track_mapping=body.track_mapping, excluded_song_ids=body.excluded_song_ids,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @router.post("/album/{album_id}/musicbrainz-apply")
@@ -478,15 +542,8 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
         return {"ok": True, "updated_files": 0, "cover_updated": False, "scan_triggered": False}
 
     _, tracks = _load_album_tracks(librarian, album_id)
-    try:
-        mb_release = fetch_mb_release_detail(body.release_mbid)
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except httpx.HTTPError as exc:
-        raise HTTPException(status_code=502, detail=f"MusicBrainz fetch failed: {exc}") from exc
-
-    diff = build_mb_album_diff(tracks, mb_release)
-    unmatched = sum(not track["matched"] for track in diff["track_diffs"])
+    diff = _release_diff(tracks, body)
+    unmatched = sum(not track["matched"] and not track["excluded"] for track in diff["track_diffs"])
     if unmatched:
         raise HTTPException(
             status_code=409,
@@ -506,6 +563,8 @@ def apply_musicbrainz_album(album_id: str, body: MBApplyRequest, librarian=Depen
     store = _snapshot_store(librarian)
     snapshot_files: list[dict[str, Any]] = []
     for trk, td in zip(tracks, diff["track_diffs"], strict=True):
+        if td["excluded"]:
+            continue
         merged = dict(album_updates)
         merged.update({fd["field"]: fd["proposed"] for fd in td["fields"] if fd["field"] in allow_track})
         if merged:

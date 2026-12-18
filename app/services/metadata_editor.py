@@ -437,8 +437,43 @@ class MetadataSnapshotStore:
             ).fetchone()
             if row is None:
                 return None
-            conn.execute("DELETE FROM metadata_snapshots WHERE id = ?", (row[0],))
+            self._retire_snapshot(conn, row[0])
             return json.loads(row[1])
+
+    @staticmethod
+    def _retire_snapshot(conn: sqlite3.Connection, revision: int) -> None:
+        # Keep reverted tag revisions browsable without putting them back on the undo stack.
+        conn.execute(
+            "UPDATE metadata_snapshots SET scope_key = 'history:' || scope_key "
+            "WHERE id = ? AND (scope_key LIKE 'album:%' OR scope_key LIKE 'song:%')",
+            (revision,),
+        )
+        conn.execute("DELETE FROM metadata_snapshots WHERE id = ? AND scope_key LIKE 'cover:%'", (revision,))
+
+    def tag_history(
+        self, kind: str, target: str, *, before: int | None = None, limit: int = 20,
+        revision: int | None = None,
+    ) -> list[dict[str, Any]]:
+        if kind not in {"album", "song"}:
+            raise ValueError("Unknown tag scope")
+        ids = self.related_album_ids(target) if kind == "album" else [target]
+        scopes = [f"{prefix}{kind}:{key}" for key in ids for prefix in ("", "history:")]
+        placeholders = ",".join("?" for _ in scopes)
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                f"SELECT id, created_at, payload_json FROM metadata_snapshots WHERE scope_key IN ({placeholders}) "
+                "AND (? IS NULL OR id < ?) AND (? IS NULL OR id = ?) ORDER BY id DESC LIMIT ?",
+                (*scopes, before, before, revision, revision, limit),
+            ).fetchall()
+        result = []
+        for key, timestamp, raw in rows:
+            snap = json.loads(raw)
+            files = snap["files"] if kind == "album" else [snap]
+            item = {"id": key, "created_at": timestamp, "file_count": len(files)}
+            if revision is not None:
+                item["files"] = files
+            result.append(item)
+        return result
 
     def record_alias(self, old_id: str, new_id: str) -> None:
         if not old_id or not new_id or old_id == new_id:
@@ -501,7 +536,7 @@ class MetadataSnapshotStore:
             ).fetchone()
             if row is None:
                 return None
-            conn.execute("DELETE FROM metadata_snapshots WHERE id = ?", (row[0],))
+            self._retire_snapshot(conn, row[0])
             return json.loads(row[1])
 
 
@@ -775,9 +810,38 @@ def _match_mb_album_tracks(
     return [index if index is not None and claims[index] == 1 else None for index in matches]
 
 
+def _apply_track_mapping(owned, candidates, matches, mapping, excluded):
+    """Resolve only release-track IDs from this release, never client-supplied tag values."""
+    local_ids = {track["song_id"] for track in owned}
+    requested = set(mapping) | excluded
+    if "" in requested or not requested <= local_ids or excluded.intersection(mapping):
+        raise ValueError("Unknown song or conflicting exclusion")
+    targets = defaultdict(list)
+    for index, candidate in enumerate(candidates):
+        targets[candidate["mb_track_id"]].append(index)
+    claimed = set()
+    for pos, track in enumerate(owned):
+        song_id = track["song_id"]
+        if song_id in excluded:
+            matches[pos] = None
+        elif song_id in mapping:
+            key = mapping[song_id]
+            if not key or len(targets[key]) != 1:
+                raise ValueError("Unknown or ambiguous release track")
+            matches[pos] = targets[key][0]
+        index = matches[pos]
+        if index is not None:
+            if index in claimed:
+                raise ValueError("A release track cannot be assigned twice")
+            claimed.add(index)
+
+
 def build_mb_album_diff(
     owned_tracks: list[dict[str, Any]],
     mb_release: dict[str, Any],
+    *,
+    track_mapping: dict[str, str] | None = None,
+    excluded_song_ids: set[str] | None = None,
 ) -> dict[str, Any]:
     """Compute a side-by-side Current -> MusicBrainz diff across all MB tags."""
     rg = mb_release.get("release-group") or {}
@@ -867,6 +931,8 @@ def build_mb_album_diff(
     matches = _match_mb_album_tracks(
         owned_tracks, mb_tracks, release_id=mb_release.get("id") or "", single_medium=len(media_list) == 1,
     )
+    excluded = excluded_song_ids or set()
+    _apply_track_mapping(owned_tracks, mb_tracks, matches, track_mapping or {}, excluded)
     for owned, index in zip(owned_tracks, matches, strict=True):
         proposed_trk = mb_tracks[index] if index is not None else {}
         cur_tags = owned.get("tags") or {}
@@ -892,6 +958,9 @@ def build_mb_album_diff(
                 "song_id": owned["song_id"],
                 "relative_path": owned["relative_path"],
                 "matched": index is not None,
+                "excluded": owned["song_id"] in excluded,
+                "mb_track_id": proposed_trk.get("mb_track_id"),
+                "manual": owned["song_id"] in (track_mapping or {}),
                 "owned_duration_sec": owned_dur if owned_dur > 0 else None,
                 "mb_duration_sec": mb_dur if mb_dur > 0 else None,
                 "duration_delta_sec": delta_sec,
@@ -907,6 +976,11 @@ def build_mb_album_diff(
         "track_count_matches": len(owned_tracks) == len(mb_tracks),
         "album_diffs": album_diffs,
         "track_diffs": track_diffs,
+        "release_tracks": [
+            {**{k: v for k, v in track.items() if not k.startswith("_")},
+             "length_ms": int(track["_length_ms"]) if track["_length_ms"].isdigit() else None}
+            for track in mb_tracks
+        ],
     }
 
 
