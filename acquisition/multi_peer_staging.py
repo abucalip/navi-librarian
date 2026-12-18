@@ -60,8 +60,12 @@ def _locate_peer_folder(root: Path, wanted: str) -> tuple[Path | None, str]:
 
     matches: list[Path] = []
     try:
-        for path in root.rglob(wanted):
-            if path.name != wanted or path.is_symlink() or not path.is_dir():
+        for current, dirs, _files in os.walk(root, followlinks=False):
+            dirs[:] = [name for name in dirs if not (Path(current) / name).is_symlink()]
+            if wanted not in dirs:
+                continue
+            path = Path(current) / wanted
+            if path.is_symlink() or not path.is_dir():
                 continue
             try:
                 resolved = path.resolve(strict=True)
@@ -240,10 +244,12 @@ def inspect_multi_peer_album(download_root: str | Path, candidate: dict[str, Any
             },
         }
 
+    active_candidate = {"files": active_files}
+
     # If all peers happened to share the same folder name, no staging copy is needed.
     if len(source_folders) == 1:
         only_dir = next(iter(source_folders))
-        if completion.match_completed_album_files(only_dir, candidate) is not None:
+        if completion.match_completed_album_files(only_dir, active_candidate) is not None:
             return {
                 "path": only_dir,
                 "diagnostics": {
@@ -264,7 +270,7 @@ def inspect_multi_peer_album(download_root: str | Path, candidate: dict[str, Any
             },
         }
 
-    if completion.match_completed_album_files(staged_dir, candidate) is None:
+    if completion.match_completed_album_files(staged_dir, active_candidate) is None:
         return {
             "path": None,
             "diagnostics": {

@@ -694,6 +694,32 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.job()["status"], "source_switch_failed")
         self.assertNotIn("v", [call.args[2] for call in queue.call_args_list])
 
+    def test_third_retry_waits_interval_before_switching_source(self):
+        fallback = {"username": "v", "folder": "Other", "track_file": {"filename": "Other\\Time.mp3", "size": 7}}
+        self.lib.transfers = [self.done_record(state="Completed, Errored", sent=0)]
+        events = []
+
+        def record_queue(_base, _headers, user, _files, **_kwargs):
+            events.append((user, self.clock.now))
+
+        with patch.object(track_service.transfers, "queue_download_files", side_effect=record_queue), \
+                patch.object(self.lib, "is_dismissed", side_effect=[False] * 80 + [True] * 1000):
+            self.watch({**self.candidate, "fallback_candidates": [fallback]})
+        retry_times = [ts for user, ts in events if user == "u"]
+        switch_times = [ts for user, ts in events if user == "v"]
+        self.assertEqual(len(retry_times), track_service.RETRY_LIMIT)
+        self.assertTrue(switch_times)
+        self.assertGreaterEqual(switch_times[0] - retry_times[-1], track_service.RETRY_INTERVAL_SECONDS)
+
+    def test_import_completed_track_handles_disappeared_source_folder(self):
+        download_root = self.folder.parent
+        missing = download_root / "vanished"
+        result = track_service.import_completed_track(
+            self.lib, self.ctx, self.candidate, missing, download_root=download_root
+        )
+        self.assertEqual(result, "failed")
+        self.assertEqual(self.job()["status"], "download_complete_move_failed")
+
 
 class DismissAndStatusTests(unittest.TestCase):
     def setUp(self):

@@ -430,6 +430,8 @@ def watch_track(runtime: Any, ctx: dict[str, Any], candidate: dict[str, Any], se
                             pass  # counted as an attempt; the next poll re-evaluates
                         _status(runtime, ctx, "downloading", candidate, track_retries=retries,
                                 message="Retrying the failed song from the same source.")
+                elif last_retry_at is not None and now - last_retry_at < RETRY_INTERVAL_SECONDS:
+                    pass
                 elif candidate.get("fallback_candidates"):
                     candidate = _switch_source(runtime, ctx, candidate, settings, download_root, base_url, headers)
                     if candidate is None:
@@ -521,7 +523,11 @@ def import_completed_track(runtime: Any, ctx: dict[str, Any], candidate: dict[st
             _status(runtime, ctx, "library_mount_unavailable", candidate, source_folder=str(source_folder))
             return "failed"
         matched = None
-        if source_folder.is_relative_to(download_root) and source_folder.resolve(strict=True) == source_folder:
+        try:
+            resolved_source = source_folder.resolve(strict=True)
+        except (OSError, RuntimeError):
+            resolved_source = None
+        if resolved_source is not None and source_folder.is_relative_to(download_root) and resolved_source == source_folder:
             matched = match_completed_album_files(source_folder, _as_album_candidate(candidate))
         if not matched or len(matched) != 1:
             _status(runtime, ctx, "download_complete_move_failed", candidate,

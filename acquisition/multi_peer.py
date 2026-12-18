@@ -755,7 +755,7 @@ class MultiPeerCoordinator:
             }
 
             if is_done:
-                self._queued_since.pop((pkey, bkey), None)
+                queued_at = self._queued_since.pop((pkey, bkey), None)
                 self._slow_straggler_since.pop((pkey, bkey), None)
                 if (pkey, bkey) not in self._recorded_completions:
                     self._recorded_completions.add((pkey, bkey))
@@ -763,8 +763,8 @@ class MultiPeerCoordinator:
                     if final_speed > 0:
                         self._peer_completed_speeds.setdefault(pkey, []).append(final_speed)
                     ttfb = None
-                    if (pkey, bkey) in self._active_since and (pkey, bkey) in self._queued_since:
-                        ttfb = max(0.0, self._active_since[(pkey, bkey)] - self._queued_since[(pkey, bkey)])
+                    if (pkey, bkey) in self._active_since and queued_at is not None:
+                        ttfb = max(0.0, self._active_since[(pkey, bkey)] - queued_at)
                     if self._reputation is not None:
                         self._reputation.record_completion(peer, speed_bps=final_speed, ttfb_seconds=ttfb)
                 continue

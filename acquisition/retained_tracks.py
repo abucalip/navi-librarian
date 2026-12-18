@@ -95,7 +95,9 @@ def carry_files(download_root, folder, retained, persist):
         persist()
         return
     if (target.exists() or target.is_symlink() or any(
-            filename_key(wanted) == filename_key(name) for _, dirs, _ in os.walk(root) for name in dirs)):
+            filename_key(wanted) == filename_key(name)
+            and (Path(current) / name).resolve(strict=False) != source.resolve(strict=False)
+            for current, dirs, _ in os.walk(root) for name in dirs)):
         raise FallbackFolderOccupied("Fallback folder already exists; refusing to combine unrelated downloads")
 
     with ExitStack() as descriptors:
@@ -119,8 +121,9 @@ def carry_files(download_root, folder, retained, persist):
                     current = os.stat(name, dir_fd=destination, follow_symlinks=False)
                     if os.path.samestat(current, info):
                         os.unlink(name, dir_fd=destination)
-            if os.path.samestat(target.lstat(), os.fstat(destination)):
-                os.rmdir(wanted, dir_fd=root_fd)
+            with suppress(FileNotFoundError):
+                if os.path.samestat(target.lstat(), os.fstat(destination)):
+                    os.rmdir(wanted, dir_fd=root_fd)
             raise
         for item, (name, placed) in zip(retained, copied):
             current = os.stat(name, dir_fd=destination, follow_symlinks=False)

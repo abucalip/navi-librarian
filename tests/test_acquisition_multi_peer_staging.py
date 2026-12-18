@@ -152,3 +152,26 @@ def test_live_download_progress_aggregates_bytes_and_speed_across_all_peers():
     p2 = status_service.live_download_progress(job, services=services)
     assert p2["speed_bytes_per_second"] == 200
     assert p2["percent"] == 63.3
+
+
+def test_multi_peer_staging_handles_glob_chars_and_skipped_tracks(tmp_path):
+    downloads = tmp_path / "downloads"
+    nested = downloads / "nested" / "Album [FLAC]"
+    nested.mkdir(parents=True)
+    (nested / "01 - Intro.flac").write_bytes(b"a" * 100)
+
+    candidate = {
+        "username": "peerA",
+        "folder": "Album [FLAC]",
+        "multi_peer": True,
+        "peer_folders": {"peera": "Album [FLAC]"},
+        "files": [
+            {"filename": "Album [FLAC]/01 - Intro.flac", "size": 100},
+            {"filename": "Album [FLAC]/02 - Skipped.flac", "size": 200, "skipped": True},
+        ],
+    }
+
+    result = multi_peer_staging.inspect_multi_peer_album(downloads, candidate)
+    assert result["path"] == nested.resolve()
+    assert result["diagnostics"]["multi_peer_assembled"] is False
+    assert result["diagnostics"]["file_count"] == 1

@@ -88,6 +88,23 @@ class SlskdTransferListingTests(unittest.TestCase):
         )])
         self.assertEqual(response.raise_calls, 1)
 
+    def test_queue_encodes_username(self):
+        response = FakeResponse(payload={"queued": True})
+        calls = []
+
+        class QueueHTTP:
+            def post(self, url, **kwargs):
+                calls.append((url, kwargs))
+                return response
+
+        queue_download_files(
+            "http://slskd", {}, "peer/name with space", [], http_client=QueueHTTP()
+        )
+        self.assertEqual(
+            calls[0][0],
+            "http://slskd/api/v0/transfers/downloads/peer%2Fname%20with%20space",
+        )
+
     def test_queue_http_errors_propagate(self):
         response = FakeResponse(status_code=500, error=RuntimeError("queue failed"))
 
