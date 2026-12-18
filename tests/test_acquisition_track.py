@@ -694,6 +694,52 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.job()["status"], "source_switch_failed")
         self.assertNotIn("v", [call.args[2] for call in queue.call_args_list])
 
+    def test_switch_source_stops_on_uncertain_http_error(self):
+        import httpx
+
+        first = {"username": "v1", "folder": "Other1", "track_file": {"filename": "Other1\\Time.mp3", "size": 7}}
+        second = {"username": "v2", "folder": "Other2", "track_file": {"filename": "Other2\\Time.mp3", "size": 7}}
+        self.lib.transfers = [self.done_record(state="Completed, Errored", sent=0)]
+        calls = []
+
+        def timeout_first(_base, _headers, user, _files, **_kwargs):
+            calls.append(user)
+            if user == "v1":
+                raise httpx.ReadTimeout("unknown outcome")
+
+        with patch.object(track_service.transfers, "queue_download_files", side_effect=timeout_first), \
+                patch.object(self.lib, "is_dismissed", side_effect=[False] * 80 + [True] * 1000):
+            self.watch({**self.candidate, "fallback_candidates": [first, second]})
+        self.assertIn("v1", calls)
+        self.assertNotIn("v2", calls)
+        self.assertEqual(self.job()["candidate"]["username"], "v1")
+
+    def test_import_track_file_rolls_back_destination_when_source_unlink_fails(self):
+        from acquisition import track_import
+
+        music = Path(self.temp.name).resolve() / "music"
+        music.mkdir(exist_ok=True)
+        album_dir = music / "Pink Floyd" / "Dark Side"
+        source = self.folder / "04 Time.flac"
+        source.write_bytes(b"audio")
+        import os
+
+        real_unlink = os.unlink
+        calls = []
+
+        def fail_source_unlink(name, *args, **kwargs):
+            calls.append(name)
+            if len(calls) == 1:
+                raise OSError("perm denied")
+            return real_unlink(name, *args, **kwargs)
+
+        with patch("acquisition.track_import.os.unlink", side_effect=fail_source_unlink):
+            with self.assertRaises(OSError):
+                track_import.import_track_file(source, album_dir, music, "04 Time.flac", 5)
+        self.assertTrue(source.exists())
+        self.assertFalse((album_dir / "04 Time.flac").exists())
+        self.assertFalse((music / "Pink Floyd").exists())
+
 
 class DismissAndStatusTests(unittest.TestCase):
     def setUp(self):

@@ -289,3 +289,35 @@ def test_invalid_album_never_published(tmp_path):
             import_matched_album_files(source, destination, candidate)
         assert not destination.exists()
         assert len(list(source.iterdir())) == 2
+
+
+def test_exdev_quarantine_failure_removes_staged_copy_and_staging_dir(tmp_path):
+    import errno
+    import os
+    from unittest.mock import patch
+    import pytest
+
+    source = tmp_path / "download"
+    source.mkdir()
+    parent = tmp_path / "library" / "Artist"
+    parent.mkdir(parents=True)
+    destination = parent / "Album"
+    (source / "01 One.flac").write_bytes(b"data")
+    candidate = {"files": [{"filename": "01 One.flac", "size": 4}]}
+
+    real_rename = os.rename
+
+    def fake_rename(src, dst, *args, **kwargs):
+        if kwargs.get("src_dir_fd") != kwargs.get("dst_dir_fd"):
+            raise OSError(errno.EXDEV, "cross-device link")
+        if str(dst).startswith(".navidrome-import-source-"):
+            raise OSError(errno.EPERM, "quarantine refused")
+        return real_rename(src, dst, *args, **kwargs)
+
+    with patch("acquisition.import_files.os.rename", side_effect=fake_rename):
+        with pytest.raises(OSError):
+            import_matched_album_files(source, destination, candidate)
+
+    assert not destination.exists()
+    assert list(parent.iterdir()) == []
+    assert (source / "01 One.flac").read_bytes() == b"data"

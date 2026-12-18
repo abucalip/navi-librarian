@@ -490,14 +490,31 @@ def _switch_source(runtime, ctx, candidate, settings, download_root, base_url, h
         while fallbacks:
             nxt = fallbacks.pop(0)
             nxt = {**nxt, "fallback_candidates": fallbacks}
+            uncertain = False
             try:
                 transfers.queue_download_files(base_url, headers, nxt["username"],
                                                [dict(nxt["track_file"])], http_client=httpx)
-            except Exception:
+            except httpx.HTTPError as exc:
+                action = queue_failure_action(exc)
+                if action == "retry_source":
+                    continue
+                if action == "fatal":
+                    code = getattr(getattr(exc, "response", None), "status_code", None)
+                    _status(runtime, ctx, "slskd_error", candidate, message=(
+                        f"slskd rejected the queue request with HTTP {code}; "
+                        "check the API key and its permissions."))
+                    return None
+                uncertain = True
+            except (ValueError, TypeError):
                 continue
+            message = (
+                "The fallback queue request returned an HTTP error, so its outcome is uncertain. "
+                "Monitoring this source before trying another."
+                if uncertain else "Switched to the next source."
+            )
             runtime.save_job(
                 ctx["artist"], ctx["job_album"], "downloading",
-                _details(ctx, nxt, message="Switched to the next source."),
+                _details(ctx, nxt, message=message),
                 candidate=nxt, settings=_safe_settings(settings))
             return nxt
         _status(runtime, ctx, "queue_failed", candidate,

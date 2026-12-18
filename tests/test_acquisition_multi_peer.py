@@ -311,3 +311,44 @@ def test_queue_timeout_keeps_new_owner_for_monitoring():
     assert updated["files"][0]["peer_override"] == "B"
     assert not updated["files"][0]["unassigned"]
     assert multi_peer.valid_inventory(updated)
+
+
+def test_definite_queue_failure_after_cancel_marks_track_unassigned():
+    import httpx
+    from types import SimpleNamespace
+
+    candidate = _make_peer("A", "A", [("01 One.flac", 100), ("02 Two.flac", 100)])
+    candidate["files"][1]["peer_override"] = "C"
+    target = {"filename": "B/2 Two.flac", "size": 100}
+    action = dict(
+        action="reassign", track_index=1, from_peer="C",
+        target_file=target, to_peer="B", reason="straggler_slow",
+    )
+
+    class FakeHTTP:
+        def __init__(self):
+            self.cancelled = False
+
+        def delete(self, *args, **kwargs):
+            self.cancelled = True
+            return SimpleNamespace(status_code=204)
+
+    http = FakeHTTP()
+
+    def lookup(_base, _headers, peer):
+        if peer == "C":
+            state = "Completed, Cancelled" if http.cancelled else "Queued, Remotely"
+            return [{"id": "t-1", "filename": "A/02 Two.flac", "size": 100, "state": state}]
+        return []
+
+    def reject(*args):
+        request = httpx.Request("POST", "http://slskd/api/v0/transfers/downloads/B")
+        response = httpx.Response(404, request=request)
+        raise httpx.HTTPStatusError("not found", request=request, response=response)
+
+    updated, count = multi_peer.apply_coordinator_actions(
+        candidate, [action], base_url="http://slskd", headers={}, http_client=http,
+        download_transfer_files=lookup, queue_files=reject)
+    assert count == 1
+    assert updated["files"][1]["unassigned"] is True
+    assert "peer_override" not in updated["files"][1]
