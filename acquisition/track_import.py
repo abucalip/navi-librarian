@@ -101,6 +101,7 @@ def import_track_file(
 
     created: list[Path] = []
     source_dir_fd = destination_dir_fd = source_fd = -1
+    published = False
     try:
         for directory, parent in ((artist_dir, root), (album_dir, None)):
             if not directory.exists() and not directory.is_symlink():
@@ -133,9 +134,15 @@ def import_track_file(
                 opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns]:
             raise OSError("Downloaded song changed before publication")
         _copy_fd_to_directory(source_fd, destination_dir_fd, name, opened)
+        published = True
         if not defer_cleanup:
             os.unlink(source.name, dir_fd=source_dir_fd)
     except BaseException:
+        if published and destination_dir_fd >= 0:
+            try:
+                os.unlink(name, dir_fd=destination_dir_fd)
+            except OSError:
+                pass
         for directory in reversed(created):
             try:
                 directory.rmdir()

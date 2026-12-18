@@ -451,7 +451,6 @@ def clean_acquisition_source(
                 keys = {item["expected"]["name"].casefold() for item in complete}
                 if len(keys) != len(complete):
                     return False
-                retained.extend(dict(item, folder=str(resolved_target)) for item in complete)
             for item in planned_deletions:
                 if retained is not None and item["size"] == item["expected"]["size"]:
                     continue
@@ -466,8 +465,10 @@ def clean_acquisition_source(
                 or (named_target_stat.st_dev, named_target_stat.st_ino) != target_identity
             ):
                 return False
-            if not retained:
+            if retained is None or not complete:
                 os.rmdir(target_name, dir_fd=parent_fd)
+            if retained is not None:
+                retained.extend(dict(item, folder=str(resolved_target)) for item in complete)
         elif planned_deletions:
             return False
 

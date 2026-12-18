@@ -302,3 +302,50 @@ class AcquisitionDismissalCleanupSafetyTests(unittest.TestCase):
         self.assertTrue(result)
         self.assertFalse(nested.exists())
 
+    def test_failed_unlink_does_not_mutate_retained_list(self):
+        from unittest.mock import patch
+
+        partial = self.folder / "02.flac"
+        partial.write_bytes(b"12")
+        candidate = {
+            "username": "peer",
+            "folder": "Album",
+            "files": [
+                {"filename": "Album/01.flac", "size": 4},
+                {"filename": "Album/02.flac", "size": 4},
+            ],
+        }
+        retained = []
+        with patch("acquisition.cleanup.os.unlink", side_effect=OSError("boom")):
+            result = _clean_acquisition_source(
+                self.root,
+                candidate,
+                "http://slskd",
+                {"X-API-KEY": "test"},
+                safe_folder_name=self.safe_folder_name,
+                download_transfer_files=lambda *_args: [],
+                http_client=self.http_client,
+                retained=retained,
+            )
+        self.assertFalse(result)
+        self.assertEqual(retained, [])
+        self.assertTrue(self.track.exists())
+        self.assertTrue(partial.exists())
+
+    def test_empty_folder_removed_when_retained_is_prepopulated_but_no_complete_tracks(self):
+        self.track.write_bytes(b"12")  # incomplete relative to expected size 4
+        retained = [{"name": "other.flac", "expected": {"name": "other.flac"}}]
+        result = _clean_acquisition_source(
+            self.root,
+            self.candidate,
+            "http://slskd",
+            {"X-API-KEY": "test"},
+            safe_folder_name=self.safe_folder_name,
+            download_transfer_files=lambda *_args: [],
+            http_client=self.http_client,
+            retained=retained,
+        )
+        self.assertTrue(result)
+        self.assertFalse(self.folder.exists())
+        self.assertEqual(len(retained), 1)
+

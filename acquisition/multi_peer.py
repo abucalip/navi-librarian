@@ -1095,6 +1095,7 @@ def apply_coordinator_actions(
         if not available_on_peer(base_url, headers, to_peer, target_file["filename"], download_transfer_files):
             continue
         touched.add(idx)
+        cancelled_from_peer = False
         if act["action"] == "reassign":
             from_peer = act["from_peer"]
             old_path = files[idx]["filename"]
@@ -1105,17 +1106,32 @@ def apply_coordinator_actions(
                 http_client=http_client,
             ):
                 continue
+            cancelled_from_peer = True
+
+        def _mark_unassigned_after_cancel():
+            entry = dict(files[idx])
+            entry.pop("peer_override", None)
+            entry["unassigned"] = True
+            entry["skipped"] = False
+            entry["note"] = "Waiting for fastest peer"
+            files[idx] = entry
 
         uncertain = False
         try:
             queue_files(base_url, headers, to_peer, [target_file])
         except httpx.HTTPError as exc:
             if queue_failure_action(exc) != "uncertain":
+                if cancelled_from_peer:
+                    _mark_unassigned_after_cancel()
+                    applied += 1
                 continue
             # The POST may have succeeded. Persist the new owner instead of
             # retrying the cancelled peer or immediately assigning another copy.
             uncertain = True
         except Exception:
+            if cancelled_from_peer:
+                _mark_unassigned_after_cancel()
+                applied += 1
             continue
 
         entry = dict(files[idx])

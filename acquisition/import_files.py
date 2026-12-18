@@ -335,46 +335,52 @@ def import_matched_album_files(
                     _copy_fd_to_directory(
                         file_fd, staging_fd, expected_name, opened
                     )
-                    moved.append((expected_name, source_name))
-                    staged_stat = os.stat(
-                        expected_name, dir_fd=staging_fd, follow_symlinks=False
-                    )
-                    if (
-                        not stat.S_ISREG(staged_stat.st_mode)
-                        or staged_stat.st_size != snapshot["size"]
-                    ):
-                        raise OSError(f"Staged track failed validation: {expected_name}")
-
-                    # Move the source name to a private name, verify its inode,
-                    # and only then unlink it. This prevents deleting a swapped
-                    # replacement entry during cross-filesystem copy fallback.
-                    quarantine_name = ".navidrome-import-source-" + uuid.uuid4().hex
-                    os.rename(
-                        source_name,
-                        quarantine_name,
-                        src_dir_fd=source_fd,
-                        dst_dir_fd=source_fd,
-                    )
-                    quarantined = os.stat(
-                        quarantine_name, dir_fd=source_fd, follow_symlinks=False
-                    )
-                    if (
-                        not stat.S_ISREG(quarantined.st_mode)
-                        or (quarantined.st_dev, quarantined.st_ino)
-                        != (snapshot["device"], snapshot["inode"])
-                    ):
-                        if _entry_stat(source_fd, source_name) is None:
-                            os.rename(
-                                quarantine_name,
-                                source_name,
-                                src_dir_fd=source_fd,
-                                dst_dir_fd=source_fd,
-                            )
-                        os.unlink(expected_name, dir_fd=staging_fd)
-                        raise OSError(
-                            f"Expected track changed during staging: {expected_name}"
+                    try:
+                        staged_stat = os.stat(
+                            expected_name, dir_fd=staging_fd, follow_symlinks=False
                         )
-                    os.unlink(quarantine_name, dir_fd=source_fd)
+                        if (
+                            not stat.S_ISREG(staged_stat.st_mode)
+                            or staged_stat.st_size != snapshot["size"]
+                        ):
+                            raise OSError(f"Staged track failed validation: {expected_name}")
+
+                        # Move the source name to a private name, verify its inode,
+                        # and only then unlink it. This prevents deleting a swapped
+                        # replacement entry during cross-filesystem copy fallback.
+                        quarantine_name = ".navidrome-import-source-" + uuid.uuid4().hex
+                        os.rename(
+                            source_name,
+                            quarantine_name,
+                            src_dir_fd=source_fd,
+                            dst_dir_fd=source_fd,
+                        )
+                        quarantined = os.stat(
+                            quarantine_name, dir_fd=source_fd, follow_symlinks=False
+                        )
+                        if (
+                            not stat.S_ISREG(quarantined.st_mode)
+                            or (quarantined.st_dev, quarantined.st_ino)
+                            != (snapshot["device"], snapshot["inode"])
+                        ):
+                            if _entry_stat(source_fd, source_name) is None:
+                                os.rename(
+                                    quarantine_name,
+                                    source_name,
+                                    src_dir_fd=source_fd,
+                                    dst_dir_fd=source_fd,
+                                )
+                            raise OSError(
+                                f"Expected track changed during staging: {expected_name}"
+                            )
+                        os.unlink(quarantine_name, dir_fd=source_fd)
+                    except Exception:
+                        try:
+                            os.unlink(expected_name, dir_fd=staging_fd)
+                        except OSError:
+                            pass
+                        raise
+                    moved.append((expected_name, source_name))
 
             finally:
                 os.close(file_fd)

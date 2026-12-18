@@ -141,3 +141,32 @@ def test_dismiss_allows_job_without_inventory_when_cleanup_is_unnecessary(dismis
     assert job["status"] == "dismissed"
     services["slskd_config"].assert_not_called()
     services["cancel_and_clean_source"].assert_not_called()
+
+
+def test_dismiss_keeps_candidate_inventory_when_details_or_settings_json_corrupt(dismissal):
+    import sqlite3
+
+    root, services = dismissal
+    folder = root / "Album"
+    folder.mkdir()
+    (folder / "01.flac").write_bytes(b"data")
+    candidate = {
+        "username": "peer",
+        "folder": "Album",
+        "files": [{"filename": "Album/01.flac", "size": 4}],
+    }
+    save_job("Artist", "Album", "retry_requested", candidate=candidate, services=services)
+    with sqlite3.connect(services["db_path"], timeout=10) as db:
+        db.execute(
+            "UPDATE discovery_acquisitions SET details_json='{bad', settings_json='[1,2]' "
+            "WHERE artist_key='artist' AND album_key='album'"
+        )
+        db.commit()
+
+    result = json.loads(dismiss_acquisition("Artist", "Album", services=services))
+
+    assert result["ok"] is True
+    assert not folder.exists()
+    services["cancel_and_clean_source"].assert_called_once_with(
+        root, candidate, "http://slskd", {"X-API-KEY": "test-key"}
+    )

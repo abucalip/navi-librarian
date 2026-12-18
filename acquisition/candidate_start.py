@@ -77,12 +77,18 @@ def candidate_start_state(
         sleep(1)
     if not last_files:
         return False
-    queued = [
+    non_failed = [
         item for item in last_files
-        if str(item.get("state") or "").replace("_", "").casefold()
-        in {"queued", "initializing", "requested"}
+        if not (state_tokens(item.get("state")) & FAILED_TOKENS)
     ]
-    if not queued:
+    if not non_failed:
+        return False
+    queued_tokens = {"queued", "initializing", "requested"}
+    queued = [
+        item for item in non_failed
+        if state_tokens(item.get("state")) & queued_tokens
+    ]
+    if len(queued) != len(non_failed):
         return None
     # Do not start another source while the first one's files remain queued.
     # A failed cancellation is uncertain rather than permission to duplicate.
