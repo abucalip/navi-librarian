@@ -644,3 +644,91 @@ def test_fetch_caa_covers_prefers_1200_thumbnail_and_download_respects_deadline(
     with httpx.Client(transport=httpx.MockTransport(slow_handler)) as mock_client:
         with pytest.raises(httpx.ReadTimeout):
             download_cover_bytes("https://coverartarchive.org/release/abc/1200.jpg", max_seconds=20.0, client=mock_client)
+
+
+def test_custom_release_mapping_and_exclusion(mb_album_api):
+    client, files, release, scans = mb_album_api
+    release["media"][0]["tracks"][1]["recording"]["isrcs"] = ["USABC1234567"]
+    base = "/api/metadata-edit/album/album"
+    request = {"release_mbid": release["id"], "track_mapping": {"1": "track-2"}, "excluded_song_ids": ["3"]}
+    before = files[1].read_bytes()
+    diff = client.post(base + "/musicbrainz-diff", json=request).json()
+    assert [t["title"] for t in diff["release_tracks"]] == ["First", "Second", "Third"]
+    assert diff["track_diffs"][0]["manual"] and diff["track_diffs"][0]["mb_track_id"] == "track-2"
+    assert diff["track_diffs"][1]["excluded"]
+    assert not scans
+    request.update(selected_album_fields=["album"], selected_track_fields=["title", "mb_track_id", "isrc"])
+    result = client.post(base + "/musicbrainz-apply", json=request)
+    assert result.json()["updated_files"] == 1 and len(scans) == 1
+    tags = read_file_tags(files[0])
+    assert tags["title"] == "Second" and tags["album"] == release["title"]
+    assert tags["mb_track_id"] == "track-2" and tags["isrc"] == "USABC1234567"
+    assert files[1].read_bytes() == before
+
+
+@pytest.mark.parametrize(("mapping", "excluded"), [
+    ({"1": "track-3"}, []), ({"1": "missing"}, []), ({"4": "track-2"}, []),
+    ({"1": "track-1"}, ["1"]), ({}, ["unknown"]), ({"1": "track-2", "3": "track-2"}, []),
+])
+def test_invalid_mapping_rejects_before_writes(mb_album_api, mapping, excluded):
+    client, files, release, scans = mb_album_api
+    before = [path.read_bytes() for path in files]
+    response = client.post("/api/metadata-edit/album/album/musicbrainz-apply", json={
+        "release_mbid": release["id"], "track_mapping": mapping, "excluded_song_ids": excluded,
+        "selected_album_fields": ["album"], "selected_track_fields": ["title"],
+    })
+    assert response.status_code == 409
+    assert not scans and before == [path.read_bytes() for path in files]
+
+
+def test_history_scoped_paged_and_restorable_after_undo(mb_album_api):
+    client, files, _, scans = mb_album_api
+    base = "/api/metadata-edit/album/album"
+    for title in ("Edit A", "Edit B"):
+        assert client.post(base, json={"album": title}).is_success
+    latest = client.get(base + "/history?limit=1").json()["revisions"]
+    assert len(latest) == 1 and latest[0]["file_count"] == 2
+    first, = client.get(base + "/history", params={"before": latest[0]["id"]}).json()["revisions"]
+    detail = f"/history/{first['id']}"
+    assert client.get(base + detail).json()["files"][0]["tags"]["album"] == "Keep this album title"
+    assert client.post("/api/metadata-edit/album/other" + detail + "/restore").status_code == 404
+    assert client.get("/api/metadata-edit/song/album" + detail).status_code == 404
+    assert client.post(base + detail + "/restore").json()["restored_files"] == 2
+    assert all(read_file_tags(path)["album"] == "Keep this album title" for path in files)
+    assert client.post(base + "/revert").is_success
+    assert all(read_file_tags(path)["album"] == "Edit B" for path in files)
+    assert len(client.get(base + "/history").json()["revisions"]) == 3
+    assert len(scans) == 4
+
+
+def test_history_restore_rejects_foreign_paths_before_writing(mb_album_api, tmp_path):
+    client, files, _, scans = mb_album_api
+    store = MetadataSnapshotStore(tmp_path / "data" / "metadata_edit_snapshots.db")
+    store.save_snapshot("album:album", {"files": [
+        {"relative_path": "Album/1.mp3", "tags": {"title": "Wrong"}},
+        {"relative_path": "../outside.mp3", "tags": {"title": "Wrong"}},
+    ]})
+    assert client.post("/api/metadata-edit/album/album/history/1/restore").status_code == 409
+    assert read_file_tags(files[0])["title"] == "First" and not scans
+
+
+def test_song_history_restore_survives_reopen(tmp_path):
+    music = tmp_path / "music"
+    path = _make_minimal_mp3(music / "Song.mp3")
+
+    def open_client():
+        app = FastAPI()
+        app.include_router(metadata_edit_router)
+        lib = SimpleNamespace(NAVIDROME_MUSIC_DIR=music, DATA_DIR=tmp_path / "data",
+                              api_call=lambda *args, **kwargs: {"song": {"path": "Song.mp3"}})
+        app.dependency_overrides[get_librarian] = lambda: lib
+        return TestClient(app)
+
+    base = "/api/metadata-edit/song/solo"
+    assert open_client().post(base, json={"title": "Edited"}).is_success
+    client = open_client()
+    revision, = client.get(base + "/history").json()["revisions"]
+    assert client.post(f"{base}/history/{revision['id']}/restore").is_success
+    assert read_file_tags(path)["title"] == "Original Title"
+    assert client.post(base + "/revert").is_success
+    assert read_file_tags(path)["title"] == "Edited"
