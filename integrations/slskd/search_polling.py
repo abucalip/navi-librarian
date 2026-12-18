@@ -14,6 +14,7 @@ def collect_search_responses(
     new_search_id,
     response_items,
     overall_timeout=45,
+    has_match=None,
 ):
     """Run progressive slskd queries and wait for advertised peer payloads.
 
@@ -41,7 +42,7 @@ def collect_search_responses(
                 "searchText": query,
                 "fileLimit": 1000,
                 "filterResponses": True,
-                "maximumPeerQueueLength": 100,
+                "maximumPeerQueueLength": 1000,
                 "minimumResponseFileCount": 1,
                 "minimumPeerUploadSpeed": 0,
                 "responseLimit": 100,
@@ -151,8 +152,9 @@ def collect_search_responses(
             "collected_peer_response_count": len(attempt_payload_by_peer),
         })
         if attempt_payload_by_peer:
-            payload_by_peer = attempt_payload_by_peer
-            break
+            payload_by_peer.update(attempt_payload_by_peer)
+            if has_match is None or has_match(list(payload_by_peer.values())):
+                break
 
     return {
         "search_id": search_id,

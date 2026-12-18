@@ -144,8 +144,21 @@ class RadioRouteTests(unittest.TestCase):
     def logged_play(self, artist="Pink Floyd", title="Time"):
         return self.store.record_play("1", "Rock FM", f"{artist} - {title}", artist, title, 90)
 
+    def test_get_reuses_now_playing_album_without_provider_retry(self):
+        play = self.logged_play()
+        self.now.remember_resolved_album("1", "Pink Floyd - Time", "Dark Side")
+        with mock.patch.object(radio, "lookup_recording_album") as lookup, \
+                mock.patch.object(radio.track_service, "request_track",
+                                  return_value={"ok": True, "status": "downloading"}) as request:
+            body = self.client.post(f"/api/radio/plays/{play}/get").json()
+        lookup.assert_not_called()
+        self.assertTrue(body["ok"])
+        self.assertEqual(request.call_args.args[2], "Dark Side")
+        self.assertEqual(self.store.get_play(play)["album"], "Dark Side")
+
     def test_get_looks_up_the_album_once_and_hands_the_song_to_the_track_get(self):
         play = self.logged_play()
+        self.now.remember_resolved_album("1", "Another Song", "Wrong Album")
         with mock.patch.object(radio, "lookup_recording_album",
                                return_value={"album": "The Dark Side of the Moon", "year": 1973}) as lookup, \
                 mock.patch.object(radio.track_service, "request_track",

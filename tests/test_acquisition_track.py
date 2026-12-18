@@ -111,6 +111,13 @@ def peer(user, *files, speed=100):
 
 
 class TrackSearchTests(unittest.TestCase):
+    def test_known_album_is_searched_before_wildcards(self):
+        queries = track_search.track_search_queries("Ozferti", "Fetsum", "Addis Aboumbap")
+        self.assertEqual(queries[:2], ["Ozferti Fetsum", "Ozferti Addis Aboumbap"])
+        self.assertFalse(track_search.file_is_song(
+            "Ozferti/Addis Aboumbap/11 Exit Addis.mp3", "Ozferti", "Addis Aboumbap", "Fetsum",
+        ))
+
     def test_queries_are_bounded_and_include_masked_artist(self):
         queries = track_search.track_search_queries("Pink Floyd", "Time (2011 Remaster)")
         self.assertEqual(queries[0], "Pink Floyd Time")

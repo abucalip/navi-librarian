@@ -296,6 +296,15 @@ def radio_delete_play(play_id: int, store=Depends(get_store)):
     return {"ok": True}
 
 
+def _known_play_album(play):
+    """Reuse Now Playing evidence only for the same station and raw song."""
+    station, raw = play["station_id"], play["raw_title"]
+    library = radio_now.NOW.library(station, raw) or {}
+    live = radio_now.NOW.live(station) or {}
+    feed_album = live.get("album") if live.get("raw") == raw else None
+    return library.get("album") or feed_album or radio_now.NOW.resolved_album(station, raw)[1]
+
+
 @router.post("/api/radio/plays/{play_id}/get")
 def radio_get_play(play_id: int, librarian=Depends(get_librarian), store=Depends(get_store)):
     """Download a logged song with the song-only Get, once its album is known."""
@@ -304,7 +313,7 @@ def radio_get_play(play_id: int, librarian=Depends(get_librarian), store=Depends
         raise HTTPException(status_code=404, detail="No such song in the radio log.")
     if not play["artist"]:
         return {"ok": False, "message": "The station did not name an artist for this song."}
-    album, year = play["album"], play["year"]
+    album, year = play["album"] or _known_play_album(play), play["year"]
     if not album:
         try:
             found = lookup_recording_album(play["artist"], play["title"])
@@ -313,6 +322,7 @@ def radio_get_play(play_id: int, librarian=Depends(get_librarian), store=Depends
         if not found:
             return {"ok": False, "message": "Could not find which album this song is on."}
         album, year = found["album"], found["year"]
+    if not play["album"]:
         store.set_album(play_id, album, year)
     try:
         result = track_service.request_track(
