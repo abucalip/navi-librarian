@@ -180,6 +180,8 @@ Record decisions here when they constrain future implementation. Add new entries
 
 **Consequence:** `docs/contracts/ANDROID_CROSSFADE_CONTRACT.md` is the governing contract (X0 started by the owner on 2026-11-01; its proposed defaults stand until overridden). The web UI and Librarian are unchanged (D-016 untouched). Work runs in phases X0 to X5, each one PR except X0 (documentation, direct to `main`); X1 is a spike that is not merged. Crossfade on manual skips, normalisation and automatic mix points stay out of scope.
 
+> Web portions of D-022 through D-024 are superseded. The web client and sign-in page use Listening Room exclusively.
+
 ## D-022 — The web UI offers nine themes and six Brut font pairs; Neobrut is an opt-in exception to the flat-depth rule
 
 **Decision:** Settings > Appearance (web) offers nine colour themes and seven font pairs, chosen per browser and kept in `localStorage`. Themes: Dark (Ink, the default and unchanged; Vinyl; Nocturne), Light (Parchment, Gallery, Sleeve) and Neobrut (Brut · Cassette, Brut · Mint Desk, Brut · Night Shift). "Follow system" uses a Day theme (a light one) and a Night theme (a dark one). Fonts, independent of the theme: the Discair pair (Peace Sans / Open Sans, the default) and six Brut pairs: Baseline, Technical, Editorial, Modern, Poster shout, Swiss brut (each a title face, a body face and a mono face; the title face also sets rank numerals). The wordmark's i-dots take the theme's accent. The Android app has the same six Brut font pairs and, separately, its own twenty themes (D-022 does not port the app's themes to the web, and the web's themes are not the app's).

@@ -35,15 +35,8 @@
   /* Page and section titles use Peace Sans, matching the Discair wordmark: -85 tracking, 1.05 line height. */
   --title: "Peace Sans", "Arial Black", sans-serif;
   --title-tracking: -.085em; --title-leading: 1.05;
-  /* Theme and font hooks (static/themes.css). The defaults below are today's look: a Brut font pair or a Neobrut
-     theme changes them, nothing else does. --title-scale shrinks wide display faces; --display-weight is the
-     weight of rank numerals (600 for Big Shoulders). --bw is the outline width of boxes; --brut-sh is the hard
-     shadow offset (0 = none) and --brut-lift the hover nudge of a Neobrut control. */
   --title-weight: 400; --title-case: none; --title-scale: 1; --display-weight: 600;
-  --bw: 1px; --brut-sh: 0px; --brut-shadow-color: transparent; --brut-lift: 0px;
-  /* --focus is the keyboard focus ring (the accent, unless a theme's accent is too pale to see). The --name-* tokens are
-     for album, artist and song names: they follow the title face by default, and a font pair that sets titles in capitals
-     or in a caps-only face points them at the body face instead, so a name is never re-cased (DESIGN: names stay as they are). */
+  --bw: 1px;
   --focus: var(--accent);
   --name-face: var(--title); --name-weight: var(--title-weight); --name-tracking: var(--title-tracking); --name-scale: var(--title-scale);
 }
@@ -167,22 +160,6 @@ p { line-height: 1.55; }
 .settings-tab-panel label { display: block; margin: 14px 0; color: var(--text-muted); font-size: var(--text-sm); }
 .settings-tab-panel input { display: block; box-sizing: border-box; width: 100%; min-height: 44px; margin-top: 6px; padding: 10px 12px; border: var(--bw) solid var(--edge-strong); border-radius: 4px; color: var(--text); background: var(--surface); }
 .settings-tab-panel button { margin-right: 6px; }
-/* Settings > Appearance: FONT and THEME as rows of pill buttons, as in the owner's screenshot (a native radio group, so the arrow
-   keys work). A heavy text-coloured outline, the chosen pill filled with the text colour. The pill is 32px tall; the invisible
-   radio input is 44px tall, so the tap target keeps the 44px floor. The pills are not buttons, so Neobrut gives them no shadow. */
-#settingsAppearance { max-width: none; }
-.settings-tab-panel > .appearance-row { grid-column: 1 / -1; }
-.appearance-row { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 0 var(--space-4); margin: 0 0 var(--space-3); }
-.appearance-label { flex: 0 0 auto; padding-top: 9px; color: var(--text); font: 700 var(--text-sm)/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; }
-.appearance-pills { display: flex; flex: 1 1 auto; flex-wrap: wrap; gap: var(--space-3) 3px; min-width: 0; }
-.appearance-pill { position: relative; display: inline-flex; }
-.settings-tab-panel .appearance-pill input { position: absolute; inset: -6px 0; z-index: 1; display: block; width: 100%; height: calc(100% + 12px); min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 999px; background: transparent; opacity: 0; cursor: pointer; appearance: none; }
-.appearance-pill span { display: inline-flex; align-items: center; min-height: 32px; padding: 0 13px; color: var(--text); background: var(--surface); border: max(var(--bw), 2px) solid var(--text); border-radius: 999px; font-size: .875rem; font-weight: 600; white-space: nowrap; }
-.appearance-pill input:checked + span { color: var(--ink); background: var(--text); }
-.appearance-pill input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
-/* Phone width: the label sits above its pills (not beside them), so the pills use the whole row and flow two or three to a line. */
-@media (max-width: 620px) { .appearance-row { flex-wrap: wrap; margin-bottom: var(--space-5); } .appearance-label { flex: 1 0 100%; padding-top: 0; margin-bottom: var(--space-2); } }
-
 .settings-actions { margin: 14px 0; }
 /* Two columns for fields from 900px up; headings, notes, status lines and the tier list span both. */
 @media (min-width: 900px) {

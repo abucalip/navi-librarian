@@ -1,0 +1,9 @@
+:root[data-layout="listeningroom"] {
+  color-scheme: dark;
+  --ink-rail: #0c0d10; --ink: #101114; --surface: #16181d; --surface-raised: #23262d; --surface-hover: #2a2d35;
+  --edge: #2a2d35; --edge-strong: #666c78;
+  --text: #f2f1ee; --text-muted: #c5c8ce; --text-subtle: #a7abb3;
+  --accent: #f5b544; --accent-text: #f5b544; --focus: #f5b544; --accent-hover: #ffd27f; --accent-dim: #3d2e14; --on-accent: #1a1300;
+  --chart-red: #ff8a7a; --chart-red-text: #ff8a7a; --ok: #7fd69a; --caution: #f5b544;
+  --shadow-menu: 0 8px 24px rgba(0,0,0,.45);
+}
