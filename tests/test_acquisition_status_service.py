@@ -171,3 +171,61 @@ def test_status_resumes_only_one_eligible_monitor_and_hides_private_state():
     )
     thread.start.assert_called_once_with()
     assert all(call.args[0] is not dismissed for call in services["live_progress"].call_args_list)
+
+
+def test_status_releases_active_identity_when_recovery_thread_start_fails():
+    job = {
+        "artist": "Artist", "album": "Album", "artist_key": "artist", "album_key": "album",
+        "status": "downloading", "details": {},
+        "candidate": {"username": "Peer", "files": [{"filename": "01.flac"}]},
+        "settings": {},
+    }
+    thread = Mock()
+    thread.start.side_effect = RuntimeError("can't start new thread")
+    services = {
+        "list_jobs": lambda: [job],
+        "active": set(),
+        "import_lock": threading.Lock(),
+        "watcher_entry": Mock(),
+        "live_progress": Mock(return_value=None),
+        "thread_factory": Mock(return_value=thread),
+    }
+
+    with pytest.raises(RuntimeError, match="can't start new thread"):
+        get_acquisition_status(services=services)
+    assert services["active"] == set()
+
+
+def test_live_progress_isolates_helper_error_and_skips_inactive_peers():
+    polled = []
+
+    def fetch(_url, _headers, peer):
+        polled.append(peer)
+        if peer == "badHelper":
+            raise RuntimeError("peer timeout")
+        return [{"filename": "01.flac", "state": "InProgress", "size": 100, "bytesTransferred": 50}]
+
+    job = {
+        "artist": "Artist", "album": "Album", "artist_key": "artist", "album_key": "album",
+        "candidate": {
+            "username": "Main",
+            "files": [
+                {"filename": "01.flac", "size": 100},
+                {"filename": "02.flac", "size": 100, "peer_override": "badHelper"},
+                {"filename": "03.flac", "size": 100, "peer_override": "skippedPeer", "skipped": True},
+                {"filename": "04.flac", "size": 100, "peer_override": "unassignedPeer", "unassigned": True},
+            ],
+        },
+    }
+    services = {
+        "slskd_config": lambda: ("http://slskd", "key", {}),
+        "download_transfer_files": fetch,
+        "monotonic": lambda: 10.0,
+        "music_key": str.casefold,
+        "progress_snapshots": ProgressSnapshots(),
+    }
+
+    progress = live_download_progress(job, services=services)
+    assert progress["available"] is True
+    assert set(polled) == {"Main", "badHelper"}
+    assert progress["percent"] == 16.7

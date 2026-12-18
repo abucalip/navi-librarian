@@ -184,13 +184,3 @@ def reconcile_interrupted_import(
             return False
         except (OSError, RuntimeError, TypeError, ValueError):
             return False
-
-        update_status(artist, album, "imported", {
-            "source_folder": details.get("source_folder"),
-            "destination": str(album_dir),
-            "source_username": candidate.get("username"),
-            "imported_at": now(),
-            "recovered_after_restart": True,
-        })
-        notify_imported(artist, album)
-        return True

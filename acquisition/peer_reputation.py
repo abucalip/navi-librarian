@@ -6,6 +6,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from os import PathLike
 from typing import Any, NamedTuple
 
@@ -137,7 +138,7 @@ class PeerReputationStore:
         ts = self._clock() if now is None else float(now)
         observed_speed = max(0.0, float(speed_bps or 0.0))
         with self._lock:
-            with sqlite3.connect(self._resolve_path(), timeout=10) as db:
+            with closing(sqlite3.connect(self._resolve_path(), timeout=10)) as db:
                 self._ensure_schema(db)
                 cur = self._read_decayed_row(db, peer_key, ts) or {
                     "username": username.strip(),
@@ -176,7 +177,7 @@ class PeerReputationStore:
             return
         ts = self._clock() if now is None else float(now)
         with self._lock:
-            with sqlite3.connect(self._resolve_path(), timeout=10) as db:
+            with closing(sqlite3.connect(self._resolve_path(), timeout=10)) as db:
                 self._ensure_schema(db)
                 cur = self._read_decayed_row(db, peer_key, ts) or {
                     "username": username.strip(),
@@ -214,7 +215,7 @@ class PeerReputationStore:
         ts = self._clock() if now is None else float(now)
         observed_speed = max(0.0, float(speed_bps or 0.0))
         with self._lock:
-            with sqlite3.connect(self._resolve_path(), timeout=10) as db:
+            with closing(sqlite3.connect(self._resolve_path(), timeout=10)) as db:
                 self._ensure_schema(db)
                 cur = self._read_decayed_row(db, peer_key, ts) or {
                     "username": username.strip(),
@@ -258,7 +259,7 @@ class PeerReputationStore:
         ts = self._clock() if now is None else float(now)
         try:
             with self._lock:
-                with sqlite3.connect(self._resolve_path(), timeout=10) as db:
+                with closing(sqlite3.connect(self._resolve_path(), timeout=10)) as db:
                     self._ensure_schema(db)
                     row = self._read_decayed_row(db, peer_key, ts)
         except sqlite3.Error:
@@ -291,7 +292,7 @@ class PeerReputationStore:
         ts = self._clock() if now is None else float(now)
         try:
             with self._lock:
-                with sqlite3.connect(self._resolve_path(), timeout=10) as db:
+                with closing(sqlite3.connect(self._resolve_path(), timeout=10)) as db:
                     self._ensure_schema(db)
                     rows = db.execute(
                         "SELECT username, ema_speed_bps, ema_ttfb_seconds, completed_tracks, "

@@ -131,3 +131,27 @@ class AcquisitionStateStoreTests(unittest.TestCase):
         self.assertEqual(job["details"], {"status": "failed"})
         self.assertEqual(job["candidate"], {})
         self.assertEqual(job["settings"], {})
+
+    def test_authoritative_status_and_updated_at_override_stale_details_keys(self):
+        save_job(
+            "Artist", "Album", "imported",
+            {"status": "downloading", "updated_at": 1.0, "message": "ok"},
+            services=self.services,
+        )
+        job = list_jobs(services=self.services)[0]
+        self.assertEqual(job["details"]["status"], "imported")
+        self.assertEqual(job["details"]["updated_at"], job["updated_at"])
+        self.assertNotEqual(job["details"]["updated_at"], 1.0)
+
+    def test_save_job_handles_non_dict_previous_details_json(self):
+        self.services["init"]()
+        with sqlite3.connect(self.db_path) as db:
+            db.execute(
+                "INSERT INTO discovery_acquisitions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ("artist", "album", "Artist", "Album", "failed", "[]", "{}", "{}", 1, 1),
+            )
+            db.commit()
+        save_job("Artist", "Album", "downloading", {"message": "retry"}, services=self.services)
+        job = list_jobs(services=self.services)[0]
+        self.assertEqual(job["status"], "downloading")
+        self.assertEqual(job["details"]["message"], "retry")
