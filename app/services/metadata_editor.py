@@ -110,6 +110,24 @@ ID3_TXXX_MAP: dict[str, str] = {
     "mb_work_id": "MusicBrainz Work Id",
 }
 
+ID3_TXXX_ALIASES: dict[str, tuple[str, ...]] = {
+    "mb_release_id": ("MUSICBRAINZ_ALBUMID",),
+    "mb_release_group_id": ("MUSICBRAINZ_RELEASEGROUPID",),
+    "mb_artist_id": ("MUSICBRAINZ_ARTISTID",),
+    "mb_album_artist_id": ("MUSICBRAINZ_ALBUMARTISTID",),
+    "mb_track_id": ("MUSICBRAINZ_RELEASETRACKID",),
+    "mb_work_id": ("MUSICBRAINZ_WORKID",),
+}
+
+
+def _matching_txxx_keys(id3: ID3, desc: str, aliases: tuple[str, ...] = ()) -> list[str]:
+    targets = {desc.lower(), *(alias.lower() for alias in aliases)}
+    matches: list[str] = []
+    for key in list(id3.keys()):
+        if key.startswith("TXXX:") and key[5:].lower() in targets:
+            matches.append(key)
+    return matches
+
 ALL_EDITABLE_KEYS = tuple(VORBIS_TAG_MAP.keys())
 
 
@@ -210,6 +228,12 @@ def read_file_tags(file_path: Path) -> dict[str, str]:
             tags["mb_recording_id"] = ufid.data.decode("utf-8", errors="replace").strip()
         for norm_key, desc in ID3_TXXX_MAP.items():
             frame = id3.get(f"TXXX:{desc}")
+            if frame is None:
+                aliases = ID3_TXXX_ALIASES.get(norm_key, ())
+                for key in _matching_txxx_keys(id3, desc, aliases):
+                    frame = id3.get(key)
+                    if frame is not None:
+                        break
             if frame is not None:
                 tags[norm_key] = _first_str(frame.text)
         return tags
@@ -317,11 +341,11 @@ def write_file_tags(file_path: Path, updates: dict[str, str]) -> dict[str, str]:
         for norm_key, desc in ID3_TXXX_MAP.items():
             if norm_key in filtered:
                 val = filtered[norm_key]
-                frame_key = f"TXXX:{desc}"
+                aliases = ID3_TXXX_ALIASES.get(norm_key, ())
+                for stale_key in _matching_txxx_keys(id3, desc, aliases):
+                    del id3[stale_key]
                 if val:
-                    id3[frame_key] = TXXX(encoding=3, desc=desc, text=[val])
-                elif frame_key in id3:
-                    del id3[frame_key]
+                    id3[f"TXXX:{desc}"] = TXXX(encoding=3, desc=desc, text=[val])
         audio.save()
         return previous
 
@@ -1075,3 +1099,65 @@ def download_cover_bytes(
         return _stream_from(client)
     with httpx.Client(timeout=timeout, follow_redirects=True) as own_client:
         return _stream_from(own_client)
+
+
+def _has_alias_release_mbid(path: Path) -> bool:
+    """Return True if an MP3 contains a legacy/alias TXXX release-MBID frame."""
+    if path.suffix.lower() != ".mp3":
+        return False
+    try:
+        audio = mutagen.File(str(path), easy=False)
+    except Exception:
+        return False
+    if not isinstance(audio, MP3) or audio.tags is None:
+        return False
+    aliases = {a.lower() for a in ID3_TXXX_ALIASES.get("mb_release_id", ())}
+    return any(
+        key.startswith("TXXX:") and key[5:].lower() in aliases
+        for key in audio.tags.keys()
+    )
+
+
+_MBID_AUDIO_EXTS = frozenset({".mp3", ".flac", ".ogg", ".opus", ".m4a", ".mp4", ".wma"})
+
+
+def normalize_album_dir_mbids(album_dir: Path) -> int:
+    """Align release MBIDs and strip stale ID3 TXXX aliases across an album folder.
+
+    Returns the number of audio files updated. Never raises on unreadable files.
+    """
+    if not album_dir.is_dir():
+        return 0
+
+    audio_files = sorted(
+        p for p in album_dir.iterdir()
+        if p.is_file() and not p.is_symlink() and p.suffix.lower() in _MBID_AUDIO_EXTS
+    )
+    if not audio_files:
+        return 0
+
+    mbid_by_file: dict[Path, str] = {}
+    counts: dict[str, int] = {}
+    for path in audio_files:
+        try:
+            tags = read_file_tags(path)
+        except Exception:
+            continue
+        mbid = (tags.get("mb_release_id") or "").strip()
+        mbid_by_file[path] = mbid
+        if mbid:
+            counts[mbid] = counts.get(mbid, 0) + 1
+
+    if not counts:
+        return 0
+
+    target_mbid = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+    updated = 0
+    for path, current_mbid in mbid_by_file.items():
+        if current_mbid != target_mbid or _has_alias_release_mbid(path):
+            try:
+                write_file_tags(path, {"mb_release_id": target_mbid})
+                updated += 1
+            except Exception:
+                continue
+    return updated
