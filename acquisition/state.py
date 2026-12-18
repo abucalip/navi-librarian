@@ -34,7 +34,7 @@ def save_job(artist, album, status, details=None, *, candidate=None, settings=No
     if not artist_key or not album_key:
         raise ValueError("artist and album are required")
     details = details or {}
-    with sqlite3.connect(db_path, timeout=10) as db:
+    with closing(sqlite3.connect(db_path, timeout=10)) as db:
         # A write that omits "metadata" keeps the request metadata already stored (for example
         # the lens of a Get); a write that includes it, even {}, replaces it.
         if not details.get("quality_summary") or "metadata" not in details:
@@ -47,6 +47,8 @@ def save_job(artist, album, status, details=None, *, candidate=None, settings=No
                 try:
                     previous_details = json.loads(previous[0] or "{}")
                 except (ValueError, TypeError):
+                    previous_details = {}
+                if not isinstance(previous_details, dict):
                     previous_details = {}
                 previous_quality = previous_details.get("quality_summary")
                 if previous_quality and not details.get("quality_summary"):
@@ -65,7 +67,7 @@ def save_job(artist, album, status, details=None, *, candidate=None, settings=No
             "updated_at=excluded.updated_at",
             (
                 artist_key, album_key, artist.strip(), album.strip(), status,
-                json.dumps({"status": status, "updated_at": now, **details}, ensure_ascii=False),
+                json.dumps({**details, "status": status, "updated_at": now}, ensure_ascii=False),
                 json.dumps(candidate or {}, ensure_ascii=False),
                 json.dumps(settings or {}, ensure_ascii=False), now, now,
             ),
@@ -98,7 +100,7 @@ def update_status(artist, album, status, details=None, *, services):
                 if row:
                     metadata = row.get("metadata") or {}
                     metadata["auto_acquisition"] = {
-                        "status": status, "updated_at": services["clock"](), **details
+                        **details, "status": status, "updated_at": services["clock"](),
                     }
                     services["save_feedback"]("album", artist, album, "for_me", metadata)
             except Exception:
@@ -113,7 +115,7 @@ def update_status(artist, album, status, details=None, *, services):
 def list_jobs(*, services):
     """Return decoded acquisition rows in most-recently-updated order."""
     services["init"]()
-    with sqlite3.connect(services["db_path"], timeout=10) as db:
+    with closing(sqlite3.connect(services["db_path"], timeout=10)) as db:
         rows = db.execute(
             "SELECT artist_key, album_key, artist, album, status, details_json, "
             "candidate_json, settings_json, created_at, updated_at "
@@ -188,7 +190,7 @@ def reactivate_dismissed_job(artist, album, metadata=None, *, services):
         "retry_requested_at": now,
         "metadata": metadata if isinstance(metadata, dict) else {},
     }
-    with sqlite3.connect(db_path, timeout=10) as db:
+    with closing(sqlite3.connect(db_path, timeout=10)) as db:
         cursor = db.execute(
             "UPDATE discovery_acquisitions SET status=?, details_json=?, "
             "candidate_json='{}', settings_json='{}', updated_at=? "

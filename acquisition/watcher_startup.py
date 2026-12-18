@@ -35,7 +35,10 @@ def start_import_watcher(artist, album, candidate, settings, request_metadata=No
         try:
             services["save_job"](artist, album, "downloading", details,
                                  candidate=candidate, settings=safe_settings)
-            services["update_status"](artist, album, "downloading", details)
+            if services["update_status"](artist, album, "downloading", details) is False:
+                with import_lock:
+                    active.discard(identity)
+                return False
         except Exception:
             with import_lock:
                 active.discard(identity)

@@ -20,15 +20,24 @@ def live_download_progress(job, *, services):
     try:
         base_url, api_key, _ = services["slskd_config"]()
         headers = {"X-API-KEY": api_key}
-        peers = {str(username)}
+        peers_by_key = {str(username).strip().casefold(): str(username)}
         for item in expected_files:
+            if item.get("skipped") or item.get("unassigned"):
+                continue
             override = str(item.get("peer_override") or "").strip()
             if override:
-                peers.add(override)
+                peers_by_key.setdefault(override.casefold(), override)
+        peers = list(peers_by_key.values())
         tracked_by_peer = {}
+        peer_errors = 0
         for peer in peers:
-            peer_files = services["download_transfer_files"](base_url, headers, peer)
-            tracked_by_peer[peer] = peer_files
+            try:
+                tracked_by_peer[peer] = services["download_transfer_files"](base_url, headers, peer)
+            except Exception:
+                tracked_by_peer[peer] = []
+                peer_errors += 1
+        if peer_errors == len(peers):
+            raise RuntimeError("all peers failed")
     except Exception:
         retained = sum(1 for item in expected_files if item.get("retained"))
         active_total = sum(1 for item in expected_files if not item.get("skipped"))
@@ -142,12 +151,17 @@ def get_acquisition_status(*, services):
             if identity in active:
                 continue
             active.add(identity)
-        thread_factory(
-            target=services["watcher_entry"],
-            args=(job["artist"], job["album"], candidate, settings, identity),
-            name="navidrome-import-recovery",
-            daemon=True,
-        ).start()
+        try:
+            thread_factory(
+                target=services["watcher_entry"],
+                args=(job["artist"], job["album"], candidate, settings, identity),
+                name="navidrome-import-recovery",
+                daemon=True,
+            ).start()
+        except Exception:
+            with services["import_lock"]:
+                active.discard(identity)
+            raise
     acquisitions = []
     for job in jobs:
         if job["status"] == "dismissed":
