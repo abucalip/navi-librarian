@@ -75,6 +75,24 @@ def acquire_album_impl(
     headers = {"X-API-KEY": api_key}
     search_queries = slskd_search.search_queries(artist, album)
     try:
+        expected_track_count = slskd_search.expected_track_count(metadata)
+        titles = _catalog_titles(metadata)
+
+        def extract(payload):
+            return services["extract_candidates"](
+                payload, artist, album, priority, expected_track_count=expected_track_count,
+            )
+
+        def eligible(items):
+            clear_candidates = []
+            for candidate in items:
+                selected = dict(candidate, expected_track_count=expected_track_count or candidate.get("expected_track_count"))
+                selected["intended_tracks"] = multi_peer.album_keys(selected["files"])
+                if (candidate["clear_match"] and multi_peer.valid_inventory(selected)
+                        and _matches_catalog(selected, titles, artist)):
+                    clear_candidates.append(selected)
+            return clear_candidates
+
         search_result = search_polling.collect_search_responses(
             search_queries,
             base_url,
@@ -84,25 +102,15 @@ def acquire_album_impl(
             sleep=services["sleep"],
             new_search_id=services["new_search_id"],
             response_items=slskd_search.response_items,
+            has_match=lambda payload: bool(eligible(extract(payload))),
         )
         search_id = search_result["search_id"]
         payload_by_peer = search_result["payload_by_peer"]
-        expected_track_count = slskd_search.expected_track_count(metadata)
-        candidates = services["extract_candidates"](
-            list(payload_by_peer.values()), artist, album, priority,
-            expected_track_count=expected_track_count,
-        )
+        candidates = extract(list(payload_by_peer.values()))
         candidate_diagnostics = search_diagnostics.candidate_diagnostics(candidates)
         if not candidates:
             return _handle_no_candidates(artist, album, metadata, search_result, services=services)
-        titles = _catalog_titles(metadata)
-        clear_candidates = []
-        for candidate in candidates:
-            selected = dict(candidate, expected_track_count=expected_track_count or candidate.get("expected_track_count"))
-            selected["intended_tracks"] = multi_peer.album_keys(selected["files"])
-            if (candidate["clear_match"] and multi_peer.valid_inventory(selected)
-                    and _matches_catalog(selected, titles, artist)):
-                clear_candidates.append(selected)
+        clear_candidates = eligible(candidates)
         runtime = getattr(services.get("slskd_config"), "__self__", None)
         reputation = services.get("peer_reputation") or getattr(runtime, "peer_reputation", None)
         active_peers = services.get("active_peers") or getattr(runtime, "active_peers", None)

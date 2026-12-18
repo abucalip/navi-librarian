@@ -55,7 +55,7 @@ def core_title(title: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip() or str(title or "").strip()
 
 
-def track_search_queries(artist: str, title: str) -> list[str]:
+def track_search_queries(artist: str, title: str, album: str = "") -> list[str]:
     """A small, ordered set of Soulseek queries for one song, widest wildcard last."""
     from integrations.slskd.search import masked_artist_variants
 
@@ -69,6 +69,7 @@ def track_search_queries(artist: str, title: str) -> list[str]:
     variants = [
         f"{primary_artist} {plain_title}" if primary_artist != artist or plain_title != core else f"{artist} {core}",
         f"{artist} {core}",
+        *([f"{primary_artist} {album}"] if album.strip() else []),
         *(f"{masked} {plain_title}" for masked in masked_artist_variants(primary_artist)),
         f"{artist} {plain_title}",
     ]

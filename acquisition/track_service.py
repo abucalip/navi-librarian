@@ -209,16 +209,20 @@ def _search_and_queue(runtime: Any, ctx: dict[str, Any], metadata: dict[str, Any
     try:
         from integrations.slskd.search import response_items
 
+        def extract(payload):
+            return track_search.extract_track_candidates(
+                payload, artist, album, title, priority,
+                music_key=music_key, album_path_match=album_path_match,
+                quality_tier=quality_tier,
+            )
+
         search = collect_search_responses(
-            track_search.track_search_queries(artist, title), base_url, headers,
+            track_search.track_search_queries(artist, title, album), base_url, headers,
             http_client=httpx, monotonic=time.monotonic, sleep=time.sleep,
             new_search_id=lambda: str(uuid.uuid4()), response_items=response_items,
+            has_match=extract,
         )
-        found = track_search.extract_track_candidates(
-            list(search["payload_by_peer"].values()), artist, album, title, priority,
-            music_key=music_key, album_path_match=album_path_match,
-            quality_tier=quality_tier,
-        )
+        found = extract(list(search["payload_by_peer"].values()))
         if not found:
             message = ("No single file clearly matching this song was found. "
                        "You can try again later.")

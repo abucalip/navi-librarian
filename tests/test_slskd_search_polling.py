@@ -80,7 +80,7 @@ class FakeSlskdClient:
 
 
 class SlskdSearchPollingTests(unittest.TestCase):
-    def run_search(self, client, queries):
+    def run_search(self, client, queries, has_match=None):
         clock = [0.0]
         ids = iter(f"search-{index}" for index in range(1, 10))
         return collect_search_responses(
@@ -92,7 +92,20 @@ class SlskdSearchPollingTests(unittest.TestCase):
             sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds),
             new_search_id=lambda: next(ids),
             response_items=response_items,
+            has_match=has_match,
         )
+
+    def test_unusable_files_do_not_stop_search_and_earlier_peers_survive(self):
+        client = FakeSlskdClient("fallback")
+
+        def complete(peers):
+            client.peer = {"username": "second", "files": [{"filename": "album/02.mp3"}]}
+            return len(peers) == 2
+
+        result = self.run_search(client, ["empty", "partial", "complete", "unused"], complete)
+        self.assertEqual(len(client.posted), 3)
+        self.assertEqual(len(result["payload_by_peer"]), 2)
+        self.assertGreaterEqual(client.posted[0]["payload"]["maximumPeerQueueLength"], 665)
 
     def test_retries_broader_query_when_exact_query_has_no_payload(self):
         client = FakeSlskdClient("fallback")
