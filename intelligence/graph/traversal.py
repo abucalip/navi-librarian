@@ -16,9 +16,18 @@ import binascii
 import sqlite3
 import time
 from collections import deque
-from dataclasses import dataclass, replace
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
 from typing import Callable, Iterable
 
+from intelligence.graph.album_curation import (
+    album_group_key,
+    album_type_rank,
+    canonical_album_title,
+    is_essential,
+    release_group_members,
+    resolve_release_groups,
+)
 from intelligence.store.generations import current_generation
 
 DIRECTIONS = ("out", "in", "both")
@@ -88,6 +97,8 @@ class Page:
     # ``loaded[page_offset:]`` are this page's hops. Used to find edges among loaded nodes.
     loaded: tuple[int, ...] = ()
     page_offset: int = 0
+    # Canonical album entity_id -> tuple of folded edition release entity_ids (including member_of releases).
+    folded_editions: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
 
 def is_credit(evidence: Evidence) -> bool:
@@ -108,6 +119,8 @@ def explore(
     limits: Limits = Limits(),
     cursor: str | None = None,
     clock: Callable[[], float] = time.monotonic,
+    album_popularity: Mapping[str, tuple[int, int]] | None = None,
+    initial_albums: int = 8,
 ) -> Page:
     """Entities within ``limits.max_depth`` steps of ``start_id``, nearest first.
 
@@ -131,11 +144,10 @@ def explore(
     truncated: str | None = None
     entity_types: dict[int, str] = {}
 
-    split = 0
-    deferred: list[Hop] = []
+    folded_editions: dict[int, tuple[int, ...]] = {}
     artist_walk = collapse_tracks and _entity_type(db, start_id, entity_types) in _PEOPLE
 
-    def neighbours(parent):
+    def neighbours(parent, member_ids=()):
         album = collapse_tracks and _entity_type(db, parent, entity_types) in _ALBUM_TYPES
         tracks = []
         has_album = False
@@ -159,67 +171,321 @@ def explore(
                 for target, _, _ in _albums_of(db, track, wanted, gen, credits_only, entity_types):
                     yield target, ev
         if album:
-            for track, _, _ in _tracks_of(db, parent, wanted, gen, credits_only, entity_types):
+            for track, _, _ in _tracks_of(db, parent, wanted, gen, credits_only, entity_types, member_ids=member_ids):
                 for other, ev in _edges_at(db, track, direction, wanted, gen, credits_only):
                     # Another edition containing the same track is not a contributor.
                     if _entity_type(db, other, entity_types) not in _TRACK_TYPES | _ALBUM_TYPES:
                         yield other, ev
 
-    for depth in range(1, limits.max_depth + 1):
-        found: dict[int, tuple[int, list[Evidence]]] = {}
-        for parent in frontier:
-            if clock() > deadline:
-                truncated = "time"
-                break
-            for i, (neighbour, ev) in enumerate(neighbours(parent)):
-                if collapse_tracks and i and i % 64 == 0 and clock() > deadline:
+    page_breaks: list[int] = []
+    if artist_walk:
+        ordered, truncated, folded_editions, page_breaks = _explore_artist(
+            db, start_id, gen=gen, limits=limits, direction=direction, wanted=wanted,
+            credits_only=credits_only, entity_types=entity_types, neighbours=neighbours,
+            clock=clock, deadline=deadline, album_popularity=album_popularity,
+            initial_albums=initial_albums,
+        )
+    else:
+        for depth in range(1, limits.max_depth + 1):
+            found: dict[int, tuple[int, list[Evidence]]] = {}
+            for parent in frontier:
+                if clock() > deadline:
                     truncated = "time"
                     break
-                if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
-                    found[neighbour][1].append(ev)
-            if collapse_tracks and clock() > deadline:
-                truncated = "time"
+                for i, (neighbour, ev) in enumerate(neighbours(parent)):
+                    if collapse_tracks and i and i % 64 == 0 and clock() > deadline:
+                        truncated = "time"
+                        break
+                    if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
+                        found[neighbour][1].append(ev)
+                if collapse_tracks and clock() > deadline:
+                    truncated = "time"
+                    break
+            # Shortest path wins: an entity found at this depth is never revisited deeper.
+            level = []
+            for entity_id in sorted(found):
+                parent, evs = found[entity_id]
+                level.append(Hop(entity_id, depth, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
+            room = limits.max_rows - len(ordered)
+            if len(level) > room:
+                level, truncated = level[:room], truncated or "rows"
+            ordered.extend(level)
+            seen.update(h.entity_id for h in level)
+            frontier = [h.entity_id for h in level]
+            if truncated or not frontier:
                 break
-        # Shortest path wins: an entity found at this depth is never revisited deeper.
-        level = []
-        for entity_id in sorted(found):
-            parent, evs = found[entity_id]
-            level.append(Hop(entity_id, depth, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
-        room = limits.max_rows - len(ordered)
-        if artist_walk:
-            # Visit albums before incidental links, then their people before
-            # other neighbours. Keep the id tie-break and reserve expansion room.
-            preferred = _ALBUM_TYPES if depth == 1 else _PEOPLE
-            level.sort(key=lambda h: entity_types[h.entity_id] not in preferred)
-            if depth == 1 and limits.max_depth > 1 and len(level) > max(1, room // 2):
-                seen.update(found)
-                split = max(1, room // 2)
-                level, deferred = level[:split], level[split:]
-        if len(level) > room:
-            level, truncated = level[:room], truncated or "rows"
-        ordered.extend(level)
-        seen.update(h.entity_id for h in level)
-        frontier = [h.entity_id for h in level]
-        if truncated or not frontier:
-            break
 
-    if deferred:
-        # If the expansion did not use its allowance, return more direct links.
-        extra = deferred[:limits.max_rows - len(ordered)]
-        ordered[split:split] = extra
-        if not truncated:
-            truncated = "rows"
     start = 0
     if after is not None:
         if artist_walk:
             start = next((i + 1 for i, h in enumerate(ordered) if (h.depth, h.entity_id) == after), len(ordered))
         else:
             start = next((i for i, h in enumerate(ordered) if (h.depth, h.entity_id) > after), len(ordered))
-    page = ordered[start:start + limits.page_size]
-    more = start + limits.page_size < len(ordered)
-    loaded = (start_id, *(h.entity_id for h in ordered[:start + len(page)]))
+    end = start + limits.page_size
+    if artist_walk and page_breaks:
+        next_break = next((b for b in page_breaks if start < b < end), None)
+        if next_break is not None:
+            end = next_break
+    page = ordered[start:end]
+    more = end < len(ordered)
+    loaded = (start_id, *(h.entity_id for h in ordered[:end]))
     return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated,
-                loaded, 1 + start)
+                loaded, 1 + start, folded_editions=folded_editions)
+
+
+def _album_meta(
+    db: sqlite3.Connection,
+    entity_ids: Iterable[int],
+) -> dict[int, tuple[str, str, str, int, str]]:
+    """Batch-read ``(type, mbid, canonical_name, owned, earliest_date)`` for album entities."""
+    ids = sorted(set(entity_ids))
+    meta: dict[int, tuple[str, str, str, int, str]] = {}
+    for at in range(0, len(ids), 500):
+        chunk = ids[at:at + 500]
+        marks = ",".join("?" * len(chunk))
+        rows = db.execute(
+            f"SELECT e.id, e.type, e.mbid, e.canonical_name, e.owned, f.date "
+            f"FROM entities e LEFT JOIN release_facts f ON f.entity_id = e.id "
+            f"WHERE e.id IN ({marks})",
+            chunk,
+        ).fetchall()
+        for row in rows:
+            meta[row["id"]] = (
+                row["type"] or "",
+                (row["mbid"] or "").lower(),
+                row["canonical_name"] or "",
+                int(row["owned"] or 0),
+                row["date"] or "",
+            )
+    return meta
+
+
+def _explore_artist(
+    db: sqlite3.Connection,
+    start_id: int,
+    *,
+    gen: int,
+    limits: Limits,
+    direction: str,
+    wanted: frozenset[str] | None,
+    credits_only: bool,
+    entity_types: dict[int, str],
+    neighbours: Callable[..., Iterable[tuple[int, Evidence]]],
+    clock: Callable[[], float],
+    deadline: float,
+    album_popularity: Mapping[str, tuple[int, int]] | None,
+    initial_albums: int,
+) -> tuple[list[Hop], str | None, dict[int, tuple[int, ...]], list[int]]:
+    """Curated artist walk: fold reissues, rank Essentials/studio first, and interleave sidemen."""
+    truncated: str | None = None
+    seen = {start_id}
+    found_d1: dict[int, list[Evidence]] = {}
+    for i, (nbr, ev) in enumerate(neighbours(start_id)):
+        if i and i % 64 == 0 and clock() > deadline:
+            truncated = "time"
+            break
+        if nbr not in seen:
+            found_d1.setdefault(nbr, []).append(ev)
+
+    album_ids = [eid for eid in sorted(found_d1) if _entity_type(db, eid, entity_types) in _ALBUM_TYPES]
+    other_ids = [eid for eid in sorted(found_d1) if _entity_type(db, eid, entity_types) not in _ALBUM_TYPES]
+    rg_cache: dict[int, int | None] = {}
+    release_d1 = [eid for eid in album_ids if entity_types.get(eid) == "release"]
+    if release_d1:
+        resolve_release_groups(db, release_d1, gen, rg_cache)
+
+    # Read metadata for discovered albums and any linked release groups.
+    meta_ids = set(album_ids) | {gid for gid in rg_cache.values() if gid is not None}
+    meta = _album_meta(db, meta_ids)
+
+    # Fold editions by release_group (preferred) or canonical title.
+    groups: dict[tuple[str, int | str], list[int]] = {}
+    for eid in album_ids:
+        etype, _, cname, _, _ = meta.get(eid, (entity_types.get(eid, ""), "", "", 0, ""))
+        key = album_group_key(db, eid, etype, cname, generation=gen, rg_cache=rg_cache)
+        groups.setdefault(key, []).append(eid)
+
+    rg_group_ids = [key[1] for key in groups if key[0] == "rg" and isinstance(key[1], int)]
+    rg_members = release_group_members(db, rg_group_ids, gen) if rg_group_ids else {}
+    all_member_ids = [mid for mids in rg_members.values() for mid in mids if mid not in meta]
+    if all_member_ids:
+        meta.update(_album_meta(db, all_member_ids))
+
+    folded_editions: dict[int, tuple[int, ...]] = {}
+    album_hops: dict[int, Hop] = {}
+    for key, members in groups.items():
+        if key[0] == "rg" and isinstance(key[1], int) and key[1] in meta:
+            rep_id = key[1]
+            entity_types[rep_id] = meta[rep_id][0]
+            all_releases = set(rg_members.get(rep_id, ())) | {m for m in members if entity_types.get(m) == "release"}
+        else:
+            def _rep_order(eid: int) -> tuple[str, int, int, int]:
+                _, _, cname, owned, date = meta.get(eid, ("", "", "", 0, ""))
+                return (date or "9999", len(cname), -owned, eid)
+            rep_id = min(members, key=_rep_order)
+            all_releases = {m for m in members if entity_types.get(m) == "release"}
+        if all_releases:
+            folded_editions[rep_id] = tuple(sorted(all_releases))
+        evs_by_id: dict[int, Evidence] = {}
+        for mid in members:
+            for ev in found_d1[mid]:
+                evs_by_id.setdefault(ev.edge_id, ev)
+        if rep_id in album_hops:
+            for ev in album_hops[rep_id].evidence:
+                evs_by_id.setdefault(ev.edge_id, ev)
+        album_hops[rep_id] = Hop(rep_id, 1, start_id, tuple(sorted(evs_by_id.values(), key=lambda e: e.edge_id)))
+
+    # Mark all folded member releases and canonical reps as seen so depth-2 never re-emits them.
+    d1_reserved = set(album_hops) | set(other_ids)
+    for mids in folded_editions.values():
+        d1_reserved.update(mids)
+    d1_reserved.update(album_ids)
+
+    rep_ids = list(album_hops)
+    rep_names = {rid: meta.get(rid, ("", "", "", 0, ""))[2] for rid in rep_ids}
+    type_ranks = album_type_rank(db, rep_ids, rep_names, generation=gen, rg_cache=rg_cache)
+
+    # Pre-scan depth-2 neighbours for each canonical album when max_depth >= 2.
+    album_d2: dict[int, dict[int, list[Evidence]]] = {}
+    sideman_counts: dict[int, int] = {}
+    if limits.max_depth >= 2:
+        for rid in rep_ids:
+            if clock() > deadline:
+                truncated = "time"
+                break
+            nbr_evs: dict[int, list[Evidence]] = {}
+            for nbr, ev in neighbours(rid, member_ids=folded_editions.get(rid, ())):
+                if nbr == start_id or nbr in d1_reserved:
+                    continue
+                nbr_evs.setdefault(nbr, []).append(ev)
+            album_d2[rid] = nbr_evs
+            sideman_counts[rid] = sum(1 for nid in nbr_evs if _entity_type(db, nid, entity_types) in _PEOPLE)
+
+    pop = album_popularity or {}
+
+    def _album_sort_key(rid: int) -> tuple:
+        _, mbid, cname, rep_owned, rep_date = meta.get(rid, ("", "", "", 0, ""))
+        members = folded_editions.get(rid, ())
+        owned = rep_owned or any(meta.get(m, ("", "", "", 0, ""))[3] for m in members)
+        dates = [d for d in (rep_date, *(meta.get(m, ("", "", "", 0, ""))[4] for m in members)) if d]
+        earliest = min(dates) if dates else "9999"
+        trank = type_ranks.get(rid, 0)
+        counts = pop.get(mbid) if mbid else None
+        if counts is None:
+            counts = pop.get(canonical_album_title(cname))
+        playcount, listeners = counts if counts is not None else (0, 0)
+        essential = is_essential(playcount, listeners)
+        sc = sideman_counts.get(rid, 0)
+        return (trank >= 3, not essential, -playcount, trank, sc == 0, -int(bool(owned)), -sc, earliest, rid)
+
+    sorted_album_ids = sorted(rep_ids, key=_album_sort_key)
+    non_album_hops = [Hop(eid, 1, start_id, tuple(sorted(found_d1[eid], key=lambda e: e.edge_id))) for eid in other_ids]
+    non_album_hops.sort(key=lambda h: (entity_types.get(h.entity_id) not in _PEOPLE, h.entity_id))
+
+    ordered: list[Hop] = []
+    if limits.max_depth == 1:
+        for rid in sorted_album_ids:
+            if len(ordered) >= limits.max_rows:
+                truncated = truncated or "rows"
+                break
+            ordered.append(album_hops[rid])
+        for hop in non_album_hops:
+            if len(ordered) >= limits.max_rows:
+                truncated = truncated or "rows"
+                break
+            ordered.append(hop)
+        return ordered, truncated, folded_editions, []
+
+    # Interleaved album-batch ordering so Page 1 shows canonical albums AND their sidemen.
+    # Batch size and per-batch sideman cap are independent of ``limits.page_size`` so paging
+    # at any size yields the exact same walk order and merged edges as a single page.
+    batch_size = max(1, initial_albums)
+    per_batch_budget = max(batch_size, 50)
+    emitted = set(d1_reserved) | {start_id}
+    d2_frontier: list[int] = []
+    page_breaks: list[int] = []
+
+    for at in range(0, len(sorted_album_ids), batch_size):
+        room = limits.max_rows - len(ordered)
+        if room <= 0:
+            truncated = truncated or "rows"
+            break
+        if ordered:
+            page_breaks.append(len(ordered))
+        batch = sorted_album_ids[at:at + min(batch_size, room)]
+        batch_hops = [album_hops[rid] for rid in batch]
+        ordered.extend(batch_hops)
+        # Gather unseen depth-2 neighbours across this batch.
+        cand: dict[int, tuple[int, list[Evidence], int]] = {}  # nid -> (parent_album, evs, album_count)
+        seen_in_album: dict[int, set[int]] = {}
+        for rid in batch:
+            for nid, evs in album_d2.get(rid, {}).items():
+                if nid in emitted:
+                    continue
+                if nid not in cand:
+                    cand[nid] = (rid, list(evs), 1)
+                    seen_in_album[nid] = {rid}
+                elif rid not in seen_in_album[nid]:
+                    seen_in_album[nid].add(rid)
+                    parent, prev_evs, count = cand[nid]
+                    cand[nid] = (parent, prev_evs, count + 1)
+        d2_ids = sorted(
+            cand,
+            key=lambda nid: (
+                _entity_type(db, nid, entity_types) not in _PEOPLE,
+                -cand[nid][2],
+                -len(cand[nid][1]),
+                nid,
+            ),
+        )
+        d2_room = min(
+            max(0, per_batch_budget - len(batch_hops)),
+            max(0, limits.max_rows - len(ordered)),
+        )
+        if len(d2_ids) > d2_room:
+            d2_ids = d2_ids[:d2_room]
+            if limits.max_rows - len(ordered) <= d2_room:
+                truncated = truncated or "rows"
+        for nid in d2_ids:
+            parent, evs, _ = cand[nid]
+            emitted.add(nid)
+            d2_frontier.append(nid)
+            ordered.append(Hop(nid, 2, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
+
+    # Append direct non-album depth-1 hops if room remains.
+    for hop in non_album_hops:
+        if len(ordered) >= limits.max_rows:
+            truncated = truncated or "rows"
+            break
+        ordered.append(hop)
+
+    # Depth 3 expansion if requested and budget remains.
+    if limits.max_depth >= 3 and d2_frontier and len(ordered) < limits.max_rows and truncated != "time":
+        found_d3: dict[int, tuple[int, list[Evidence]]] = {}
+        for parent in d2_frontier:
+            if clock() > deadline:
+                truncated = "time"
+                break
+            for i, (nbr, ev) in enumerate(neighbours(parent)):
+                if i and i % 64 == 0 and clock() > deadline:
+                    truncated = "time"
+                    break
+                if nbr not in emitted and found_d3.setdefault(nbr, (parent, []))[0] == parent:
+                    found_d3[nbr][1].append(ev)
+            if clock() > deadline:
+                truncated = "time"
+                break
+        level3 = [
+            Hop(eid, 3, parent, tuple(sorted(evs, key=lambda e: e.edge_id)))
+            for eid, (parent, evs) in sorted(found_d3.items())
+        ]
+        level3.sort(key=lambda h: (_entity_type(db, h.entity_id, entity_types) not in _PEOPLE, h.entity_id))
+        room = limits.max_rows - len(ordered)
+        if len(level3) > room:
+            level3, truncated = level3[:room], truncated or "rows"
+        ordered.extend(level3)
+
+    return ordered, truncated, folded_editions, page_breaks
 
 
 def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) -> str:
@@ -396,7 +662,8 @@ def _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types, e
     for album in page.loaded:
         if _entity_type(db, album, types) not in _ALBUM_TYPES:
             continue
-        for track, scope, recording in _tracks_of(db, album, wanted, gen, credits_only, types):
+        member_ids = page.folded_editions.get(album, ())
+        for track, scope, recording in _tracks_of(db, album, wanted, gen, credits_only, types, member_ids=member_ids):
             if expired():
                 return None
             for other, ev in _edges_at(db, track, "both", wanted, gen, credits_only):
@@ -410,17 +677,19 @@ def _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types, e
     return folded
 
 
-def _tracks_of(db, album, wanted, gen, credits_only, types):
+def _tracks_of(db, album, wanted, gen, credits_only, types, member_ids=()):
     """(track id, scope, recording id) for the album's recordings and the works they perform.
 
     Membership links ignore ``direction`` (a recording belongs to its album whichever way it is stored).
     A work is reached only from a recording of this album, never from another recording of the work.
     """
-    queue, seen = deque(), {album}
-    for neighbour, _ in _edges_at(db, album, "both", wanted, gen, credits_only):
-        if _entity_type(db, neighbour, types) in _TRACK_TYPES and neighbour not in seen:
-            seen.add(neighbour)
-            queue.append((neighbour, neighbour))
+    roots = [album, *(mid for mid in member_ids if mid != album)]
+    queue, seen = deque(), set(roots)
+    for root in roots:
+        for neighbour, _ in _edges_at(db, root, "both", wanted, gen, credits_only):
+            if _entity_type(db, neighbour, types) in _TRACK_TYPES and neighbour not in seen:
+                seen.add(neighbour)
+                queue.append((neighbour, neighbour))
     while queue:
         track, recording = queue.popleft()
         kind = _entity_type(db, track, types)

@@ -8,6 +8,9 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from .album_curation import album_group_key
+from ..store.generations import current_generation
+
 MAX_SHARED_ALBUMS = 12
 
 
@@ -17,27 +20,32 @@ def _year(text: str | None) -> int | None:
 
 
 def shared_albums(db: sqlite3.Connection, release_ids: list[int]) -> list[dict[str, Any]]:
-    """The releases behind a stop's reasons as ``{album, year, owned}``, oldest first (undated last), one per title."""
+    """The releases behind a stop's reasons as ``{album, year, owned}``, oldest first (undated last), one per canonical album."""
     ids = list(dict.fromkeys(i for i in release_ids if i is not None))
     if not ids:
         return []
     marks = ", ".join("?" for _ in ids)
     rows = db.execute(
-        f"SELECT r.canonical_name AS name, r.owned AS owned, f.date AS date FROM entities r "
+        f"SELECT r.id AS id, r.canonical_name AS name, r.owned AS owned, f.date AS date FROM entities r "
         f"LEFT JOIN release_facts f ON f.entity_id = r.id WHERE r.type = 'release' AND r.id IN ({marks})",
         ids,
     ).fetchall()
-    best: dict[str, dict[str, Any]] = {}
+    gen = current_generation(db)
+    rg_cache: dict[int, int | None] = {}
+    best: dict[tuple[str, int | str], dict[str, Any]] = {}
     for row in rows:
         name = row["name"] or ""
         if not name:
             continue
+        key = album_group_key(db, row["id"], "release", name, generation=gen, rg_cache=rg_cache)
         item = {"album": name, "year": _year(row["date"]), "owned": bool(row["owned"])}
-        kept = best.get(name.casefold())
+        kept = best.get(key)
         if kept is None:
-            best[name.casefold()] = item
+            best[key] = item
             continue
         kept["owned"] = kept["owned"] or item["owned"]
+        if len(item["album"]) < len(kept["album"]):
+            kept["album"] = item["album"]
         if item["year"] and (kept["year"] is None or item["year"] < kept["year"]):
             kept["year"] = item["year"]
     ordered = sorted(best.values(), key=lambda a: (a["year"] is None, a["year"] or 0, a["album"].casefold()))

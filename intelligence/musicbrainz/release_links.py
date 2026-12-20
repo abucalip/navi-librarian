@@ -47,13 +47,14 @@ from .scan import RowFilter, scan_rows
 SOURCE = "musicbrainz_dump_releases"
 REL_TRACK_ON = "track_on"
 REL_RELEASE_ARTIST = "release_artist"
+REL_MEMBER_OF = "member_of"
 CREDIT_ROLES = ("instrument", "vocal", "main performer", "performer", "performing orchestra", "producer")
 VARIOUS_ARTISTS = "89ad4ac3-39f7-470e-963a-56509c546377"
 DEFAULT_MIN_RETAINED = 0.5
 # The two big tables are read from the archive, not the extracted folder.
 ARCHIVE_TABLES = ("track", "artist_credit_name")
 # Extracted tables this step reads (the main import already unpacks all of them).
-READ_TABLES = ("recording", "medium", "release", "release_status", "artist", "release_country",
+READ_TABLES = ("recording", "medium", "release", "release_group", "release_status", "artist", "release_country",
                "release_unknown_country", "iso_3166_1")
 
 # (table, key column index, ids to keep, columns to return) -> rows of integers
@@ -69,6 +70,8 @@ class LinkPlan:
     releases: dict[str, tuple] = field(default_factory=dict)                     # gid -> (name, date, country, status)
     leaders: dict[str, list[str]] = field(default_factory=dict)                  # release gid -> artist gids
     artists: dict[str, tuple] = field(default_factory=dict)                      # gid -> (name, sort_name)
+    release_groups: dict[str, str] = field(default_factory=dict)                 # rg gid -> name
+    memberships: list[tuple[str, str]] = field(default_factory=list)             # (release gid, rg gid)
     stats: dict[str, int] = field(default_factory=dict)
     credited: dict[str, int] = field(default_factory=dict)                       # recording MBID -> store id
 
@@ -199,18 +202,34 @@ def plan_links(
     plan.stats["recording_groups_left_out"] = groups_without_official
 
     used = sorted({rel for _, rel in chosen})
+    rg_ids_used = frozenset(release_rows[rel][3] for rel in used)
+    rg_rows: dict[int, tuple[str, str]] = {}
+    if rg_ids_used:
+        try:
+            for rg_id, rg_gid, rg_name in scan_rows(read, {"release_group": RowFilter(
+                    ("id", "gid", "name"), ints=(("id", rg_ids_used),))})["release_group"]:
+                rg_rows[int(rg_id)] = (rg_gid.lower(), rg_name)
+        except (FileNotFoundError, KeyError, StopIteration):
+            rg_rows = {}
+    memberships: list[tuple[str, str]] = []
     for rel in used:
-        gid, name, _, _, status = release_rows[rel]
+        gid, name, _, rg_id, status = release_rows[rel]
         date, country = facts[rel]
         plan.releases[gid] = (name, date, country, status)
         plan.leaders[gid] = sorted(set(leaders[rel]))
+        if rg_id in rg_rows:
+            rg_gid, rg_name = rg_rows[rg_id]
+            plan.release_groups.setdefault(rg_gid, rg_name)
+            memberships.append((gid, rg_gid))
+    plan.memberships = sorted(set(memberships))
     plan.links = sorted((recording_ids[rec], release_rows[rel][0]) for rec, rel in chosen)
     by_gid = {row[0]: row[1:] for row in artist_rows.values()}
     for gids in plan.leaders.values():
         for gid in gids:
             plan.artists.setdefault(gid, by_gid.get(gid, (gid, None)))
     plan.stats.update(track_on_links=len(plan.links), releases=len(plan.releases), leaders=len(plan.artists),
-                      release_artist_links=sum(len(v) for v in plan.leaders.values()))
+                      release_artist_links=sum(len(v) for v in plan.leaders.values()),
+                      release_groups=len(plan.release_groups), member_of_links=len(plan.memberships))
     return plan
 
 
@@ -259,6 +278,10 @@ def apply_links(
         previous = db.execute("SELECT COUNT(*) FROM edges WHERE source = ?", (SOURCE,)).fetchone()[0]
         release_ids = _find_or_create(db, "release", {g: (v[0], None) for g, v in plan.releases.items()}, generation, result)
         artist_ids = _find_or_create(db, "artist", plan.artists, generation, result)
+        rg_ids = (
+            _find_or_create(db, "release_group", {g: (name, None) for g, name in plan.release_groups.items()}, generation, result)
+            if plan.release_groups else {}
+        )
         for gid, (name, date, country, status) in plan.releases.items():
             if date or country or status:  # an existing row (an owned release) keeps what it has
                 db.execute("INSERT INTO release_facts (entity_id, date, country, status) VALUES (?, ?, ?, ?) "
@@ -269,6 +292,10 @@ def apply_links(
         for release, artists in plan.leaders.items():
             for artist in artists:
                 wanted[(release_ids[release], artist_ids[artist], REL_RELEASE_ARTIST)] = \
+                    f"https://musicbrainz.org/release/{release}"
+        for release, rg_gid in plan.memberships:
+            if release in release_ids and rg_gid in rg_ids:
+                wanted[(release_ids[release], rg_ids[rg_gid], REL_MEMBER_OF)] = \
                     f"https://musicbrainz.org/release/{release}"
         existing = {(r["from_id"], r["to_id"], r["relation"]): r["id"] for r in db.execute(
             "SELECT id, from_id, to_id, relation FROM edges WHERE source = ? AND generation = ?", (SOURCE, generation))}

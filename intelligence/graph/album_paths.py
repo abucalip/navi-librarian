@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterable
 from ..store import generations
 from ..store import repositories as repo
 from . import paths as artist_paths
+from .album_curation import album_group_key, album_type_rank
 from .paths import PathLimits, _REAL, _Names, _cg, _credited_names, _evidence
 
 ALBUM_PATH_KINDS = ("album_crew", "album_guests", "album_works", "album_room", "album_moment")
@@ -39,7 +40,7 @@ NOT_BUILT = {
     "album_gaps": "built in intelligence.graph.album_gaps; it needs play records",
 }
 CACHE_PREFIX = "path:"
-PRESENTATION_VERSION = 2
+PRESENTATION_VERSION = 3
 PERSON_CAP = 50   # albums kept per hub person
 WORK_CAP = 20     # albums kept per work
 ROOM_CAP = 50     # albums kept per place or event
@@ -401,17 +402,21 @@ def _presentation(db: sqlite3.Connection, stop_id: int, names: _Names, gen: int)
 
 
 def _one_per_album(db: sqlite3.Connection, ordered: list, names: _Names, gen: int) -> list:
-    """One stop per album title and credited artist (an album has many releases), and an album that has a library twin is owned.
+    """One stop per canonical album and credited artist (an album has many releases), and an album with a library twin is owned.
 
-    A release outside the library whose title and credited artist match an owned release is the library's album: it is
-    marked owned so it is never offered as a discovery, and it sorts with the owned stops.
+    A release outside the library whose canonical title and credited artist match an owned release is the library's album:
+    it is marked owned so it is never offered as a discovery, and it sorts with the owned stops.
     """
-    seen: set[tuple[str, str]] = set()
+    rg_cache: dict[int, int | None] = {}
+    seen: set[tuple[tuple[str, int | str], str]] = set()
     kept = []
     for stop_id, info in ordered:
-        name = ((names.get(stop_id) or {}).get("canonical_name") or "").casefold()
+        entity = names.get(stop_id) or {}
+        name = entity.get("canonical_name") or ""
+        etype = entity.get("type") or "release"
         artists = _credited_names(db, stop_id, direction="release", relations=("release_artist", "credited_to"), generation=gen)
-        key = (name, (artists[0] if artists else "").casefold())
+        gkey = album_group_key(db, stop_id, etype, name, generation=gen, rg_cache=rg_cache)
+        key = (gkey, (artists[0] if artists else "").casefold())
         if key in seen:
             continue
         seen.add(key)
@@ -486,8 +491,13 @@ def build_album_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits
         stop["seen"].add(key)
         stop["via"].add(r["via"])
         stop["reasons"].append(r)
-    # Albums outside the library first, then the most distinct people (or works), the nearer kind of link and the earlier release.
-    ordered = sorted(stops.items(), key=lambda kv: (kv[1]["owned"], -len(kv[1]["via"]), kv[1]["rank"], b.dates.get(kv[0]), kv[0]))
+    # Albums outside the library first, core studio/live albums before compilations,
+    # then the most distinct people (or works), the nearer kind of link and the earlier release.
+    stop_names = {sid: (names.get(sid) or {}).get("canonical_name") for sid in stops}
+    type_ranks = album_type_rank(db, stops.keys(), stop_names, generation=gen, rg_cache={})
+    ordered = sorted(stops.items(), key=lambda kv: (
+        kv[1]["owned"], type_ranks.get(kv[0], 0) >= 3, -len(kv[1]["via"]), kv[1]["rank"], b.dates.get(kv[0]), kv[0],
+    ))
     total = len(ordered)
     ordered = _one_per_album(db, ordered[:limits.max_stops * 4], names, gen)
     result_stops = []

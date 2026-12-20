@@ -21,6 +21,7 @@ from typing import Any, Callable, Iterable
 
 from .public import public
 from ..graph import Limits, explore, is_credit, pairs_for_page
+from ..graph.album_curation import cached_artist_essentials
 from ..graph.traversal import Evidence, Hop, Page, Pair
 from ..store import generations
 from ..store import repositories as repo
@@ -56,8 +57,9 @@ def slice_status(db: sqlite3.Connection, now: float | None = None) -> dict[str, 
 
 
 class KnowledgeReader:
-    def __init__(self, db: sqlite3.Connection, clock: Callable[[], float] = time.time):
-        self._db, self._clock = db, clock
+    def __init__(self, db: sqlite3.Connection, clock: Callable[[], float] = time.time,
+                 cache_get: Callable[..., Any] | None = None):
+        self._db, self._clock, self._cache_get = db, clock, cache_get
 
     # ---------------------------------------------------------------- entities
     def entity(self, type: str | None = None, *, id: int | None = None, mbid: str | None = None,
@@ -83,11 +85,13 @@ class KnowledgeReader:
                           limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)[1]
 
     def _walk(self, entity_id: int, *, credits_only: bool, relations: Iterable[str] | None, direction: str,
-              limits: Limits, cursor: str | None, collapse_tracks: bool) -> tuple[Page, dict[str, Any]]:
+              limits: Limits, cursor: str | None, collapse_tracks: bool,
+              album_popularity: dict[str, tuple[int, int]] | None = None) -> tuple[Page, dict[str, Any]]:
         page = explore(self._db, entity_id, relations=relations, direction=direction,
-                       credits_only=credits_only, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
+                       credits_only=credits_only, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks,
+                       album_popularity=album_popularity)
         return page, {
-            "hops": [self._hop(h) for h in page.hops],
+            "hops": [self._hop(h, folded_editions=page.folded_editions) for h in page.hops],
             "next_cursor": page.next_cursor,
             "truncated": page.truncated,
         }
@@ -105,8 +109,12 @@ class KnowledgeReader:
         start = self.entity(type, id=id, mbid=mbid, navidrome_id=navidrome_id)
         if start is None:
             return None
+        album_popularity = None
+        if collapse_tracks and start.get("type") in ("artist", "person", "group"):
+            album_popularity = cached_artist_essentials(self._cache_get, start.get("mbid"))
         page, walk = self._walk(start["id"], credits_only=credits_only, relations=relations, direction=direction,
-                                limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
+                                limits=limits, cursor=cursor, collapse_tracks=collapse_tracks,
+                                album_popularity=album_popularity)
         mbids = {start["id"]: start.get("mbid")}
         hops = []
         for hop in walk["hops"]:
@@ -144,7 +152,9 @@ class KnowledgeReader:
         known = self._entities_by_id(needed)
         edges = [self._edge(p, known) for p in pairs.pairs]
         arriving = ([start] if first_page else []) + [h["entity"] for h in hops]
-        dates, unfinished = self._album_dates([e for e in arriving if e["type"] in ALBUM_TYPES], limits)
+        dates, unfinished = self._album_dates(
+            [e for e in arriving if e["type"] in ALBUM_TYPES], limits, folded_editions=page.folded_editions,
+        )
         edge_reasons = [pairs.truncated] if pairs.truncated else []
         date_reasons = ["time"] if unfinished else []
         return {
@@ -188,19 +198,42 @@ class KnowledgeReader:
                 evidence.append(row)
         return {"from": end(pair.near_id), "to": end(pair.far_id), "credit": pair.credit, "evidence": evidence}
 
-    def _album_dates(self, albums: list[dict[str, Any]], limits: Limits) -> tuple[list[dict[str, Any]], int]:
+    def _album_dates(self, albums: list[dict[str, Any]], limits: Limits,
+                     folded_editions: dict[int, tuple[int, ...]] | None = None) -> tuple[list[dict[str, Any]], int]:
         """Earliest stated MusicBrainz date per album (timeline logic), in batches; the count left unread at the time limit."""
         from .timeline import album_dates
         deadline, out = self._clock() + limits.max_seconds, []
+        folded = folded_editions or {}
         for at in range(0, len(albums), 100):
             if self._clock() > deadline:
                 return out, len(albums) - at
             chunk = albums[at:at + 100]
             dated = album_dates(self._db, chunk)
+            extra_ids = [mid for album in chunk for mid in folded.get(album["id"], ()) if mid != album["id"]]
+            extra_dates = self._earliest_release_dates(extra_ids) if extra_ids else {}
             for album in chunk:
-                date = dated[album["id"]]
+                candidates = [dated[album["id"]]]
+                for mid in folded.get(album["id"], ()):
+                    if mid in extra_dates:
+                        candidates.append(extra_dates[mid])
+                present = [d for d in candidates if d]
+                date = min(present) if present else None
                 out.append({"type": album["type"], "mbid": album["mbid"], "date": date, "precision": _precision(date)})
         return out, 0
+
+    def _earliest_release_dates(self, release_ids: list[int]) -> dict[int, str]:
+        out: dict[int, str] = {}
+        ordered = sorted(set(release_ids))
+        for at in range(0, len(ordered), 500):
+            chunk = ordered[at:at + 500]
+            marks = ",".join("?" * len(chunk))
+            for row in self._db.execute(
+                f"SELECT entity_id, MIN(date) FROM release_facts "
+                f"WHERE date IS NOT NULL AND date != '' AND entity_id IN ({marks}) GROUP BY entity_id",
+                chunk,
+            ):
+                out[row[0]] = row[1]
+        return out
 
     def _coverage_of(self, hops: list[dict[str, Any]]) -> dict[str, Any]:
         status = slice_status(self._db, self._clock())
@@ -308,10 +341,21 @@ class KnowledgeReader:
         return public(song_facts_page(self, recording, album=album, artist=artist, limit=limit))
 
     # ---------------------------------------------------------------- helpers
-    def _hop(self, hop: Hop) -> dict[str, Any]:
+    def _hop(self, hop: Hop, *, folded_editions: dict[int, tuple[int, ...]] | None = None) -> dict[str, Any]:
         other = repo.get_entity(self._db, hop.entity_id) or {}
+        entity = {k: other.get(k) for k in ("id", "type", "mbid", "canonical_name", "owned")}
+        if folded_editions and entity.get("type") in ALBUM_TYPES and not entity.get("owned"):
+            members = folded_editions.get(hop.entity_id, ())
+            if members:
+                marks = ",".join("?" * len(members))
+                row = self._db.execute(
+                    f"SELECT 1 FROM entities WHERE id IN ({marks}) AND owned = 1 LIMIT 1",
+                    members,
+                ).fetchone()
+                if row is not None:
+                    entity["owned"] = 1
         return {
-            "entity": {k: other.get(k) for k in ("id", "type", "mbid", "canonical_name", "owned")},
+            "entity": entity,
             "depth": hop.depth,
             "via_entity_id": hop.via_entity_id,
             "credit": hop.credit,
