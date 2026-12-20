@@ -15,6 +15,7 @@ import base64
 import binascii
 import sqlite3
 import time
+from collections import deque
 from dataclasses import dataclass
 from typing import Callable, Iterable
 
@@ -32,6 +33,7 @@ _CONTEXT = frozenset({
     "member of band", "subgroup", "is person", "collaboration", "personal relationship",
     "recording contract", "personal publisher", "label founder", "artist rename",
     "influenced by", "inspiration", "teacher", "student", "tribute to",
+    "creative position at", "business association", "label ownership", "legal representation",
 })
 _TRACK_TYPES = frozenset(("recording", "work"))
 
@@ -129,7 +131,7 @@ def explore(
     entity_types: dict[int, str] = {}
 
     split = 0
-    deferred = []
+    deferred: list[Hop] = []
     artist_walk = collapse_tracks and _entity_type(db, start_id, entity_types) in _PEOPLE
 
     def neighbours(parent):
@@ -208,7 +210,10 @@ def explore(
             truncated = "rows"
     start = 0
     if after is not None:
-        start = next((i + 1 for i, h in enumerate(ordered) if (h.depth, h.entity_id) == after), len(ordered))
+        if artist_walk:
+            start = next((i + 1 for i, h in enumerate(ordered) if (h.depth, h.entity_id) == after), len(ordered))
+        else:
+            start = next((i for i, h in enumerate(ordered) if (h.depth, h.entity_id) > after), len(ordered))
     page = ordered[start:start + limits.page_size]
     more = start + limits.page_size < len(ordered)
     loaded = (start_id, *(h.entity_id for h in ordered[:start + len(page)]))
@@ -410,21 +415,20 @@ def _tracks_of(db, album, wanted, gen, credits_only, types):
     Membership links ignore ``direction`` (a recording belongs to its album whichever way it is stored).
     A work is reached only from a recording of this album, never from another recording of the work.
     """
-    out, queue, seen = [], [], {album}
+    queue, seen = deque(), {album}
     for neighbour, _ in _edges_at(db, album, "both", wanted, gen, credits_only):
         if _entity_type(db, neighbour, types) in _TRACK_TYPES and neighbour not in seen:
             seen.add(neighbour)
             queue.append((neighbour, neighbour))
     while queue:
-        track, recording = queue.pop(0)
+        track, recording = queue.popleft()
         kind = _entity_type(db, track, types)
-        out.append((track, "recording" if kind == "recording" else "work", recording))
+        yield track, "recording" if kind == "recording" else "work", recording
         if kind == "recording":
             for neighbour, _ in _edges_at(db, track, "both", wanted, gen, credits_only):
                 if _entity_type(db, neighbour, types) == "work" and neighbour not in seen:
                     seen.add(neighbour)
                     queue.append((neighbour, track))
-    return out
 
 
 def _albums_of(db, track, wanted, gen, credits_only, types):
