@@ -71,12 +71,31 @@ def _release_type(db, album: dict[str, Any]) -> dict[str, Any] | None:
 
 def _album_date(db, album: dict[str, Any]) -> str | None:
     """Earliest stated date of the album or of any edition in its release group (partial dates compare as text)."""
-    ids = [album["id"]]
-    if album["type"] == "release_group":
-        ids += [e["from_id"] for e in repo.edges_to(db, album["id"], REL_MEMBER_OF)]
-    marks = ",".join("?" * len(ids))
-    row = db.execute(f"SELECT MIN(date) FROM release_facts WHERE date IS NOT NULL AND date != '' AND entity_id IN ({marks})", ids).fetchone()
-    return row[0] if row and row[0] else None
+    return album_dates(db, [album])[album["id"]]
+
+
+def album_dates(db, albums: list[dict[str, Any]]) -> dict[int, str | None]:
+    """:func:`_album_date` for many albums in a few reads: ``{album id: earliest stated date or None}``."""
+    ids_of: dict[int, list[int]] = {a["id"]: [a["id"]] for a in albums}
+    groups = [a["id"] for a in albums if a["type"] == "release_group"]
+    for chunk in _chunks(groups):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(f"SELECT from_id, to_id FROM edges WHERE relation = ? AND to_id IN ({marks}) ORDER BY id",
+                              [REL_MEMBER_OF, *chunk]):
+            ids_of[row["to_id"]].append(row["from_id"])
+    every = sorted({i for ids in ids_of.values() for i in ids})
+    earliest: dict[int, str] = {}
+    for chunk in _chunks(every):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(f"SELECT entity_id, MIN(date) FROM release_facts WHERE date IS NOT NULL AND date != '' "
+                              f"AND entity_id IN ({marks}) GROUP BY entity_id", chunk):
+            earliest[row[0]] = row[1]
+    return {album_id: min((earliest[i] for i in ids if i in earliest), default=None) for album_id, ids in ids_of.items()}
+
+
+def _chunks(ids: list[int], size: int = 500):
+    for start in range(0, len(ids), size):
+        yield ids[start:start + size]
 
 
 def _evidence(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

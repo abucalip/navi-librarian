@@ -147,8 +147,11 @@ def connections(mbid: str | None = None, navidrome_id: str | None = None, type: 
                 credits_only: bool = False, relation: list[str] | None = Query(None),
                 direction: str = Query("both"), depth: int = Query(1, ge=1, le=MAX_DEPTH),
                 limit: int = Query(50, ge=1, le=MAX_LIMIT), cursor: str | None = None,
-                collapse_tracks: bool = False, librarian=Depends(get_librarian)):
-    """Bounded walk (depth, rows, time) from one entity, paged with an opaque cursor."""
+                collapse_tracks: bool = False, include_graph: bool = False, librarian=Depends(get_librarian)):
+    """Bounded walk (depth, rows, time) from one entity, paged with an opaque cursor.
+
+    ``include_graph=true`` adds ``edges``, ``album_dates`` and ``graph_coverage`` for the nodes of the page.
+    """
     _need_id(mbid, navidrome_id)
     if direction not in DIRECTIONS:
         raise HTTPException(status_code=400, detail=f"direction must be one of {', '.join(DIRECTIONS)}")
@@ -157,7 +160,8 @@ def connections(mbid: str | None = None, navidrome_id: str | None = None, type: 
     limits = Limits(max_depth=depth, max_rows=MAX_LIMIT, page_size=limit)
     return _read(librarian, lambda r: r.connections_page(
         mbid=mbid, navidrome_id=navidrome_id, type=type, credits_only=credits_only, relations=relation,
-        direction=direction, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks))
+        direction=direction, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks,
+        include_graph=include_graph))
 
 
 # Album inventory for the gaps path: re-paged when the scan marker changes or after 5 minutes (play data).

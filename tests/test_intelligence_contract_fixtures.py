@@ -70,7 +70,7 @@ class FixtureFileTests(unittest.TestCase):
                     yield from walk(v)
 
         names = sorted(p.name for p in FIXTURES.glob("knowledge_*.json"))
-        self.assertEqual(len(names), 11)
+        self.assertEqual(len(names), 15)
         for name in names:
             with self.subTest(fixture=name):
                 pairs = list(walk(json.loads((FIXTURES / name).read_text())["response"]))
@@ -89,6 +89,21 @@ class FixtureFileTests(unittest.TestCase):
         for hop in full["hops"]:
             self.assertTrue(1 <= hop["depth"] <= 2)
             self.assertIn("via_mbid", hop)
+
+    def test_connections_graph_fixtures_add_edges_without_changing_the_legacy_body(self):
+        load = lambda n: json.loads((FIXTURES / f"knowledge_connections_graph_{n}.json").read_text())["response"]  # noqa: E731
+        legacy, single, one, two = (load(n) for n in ("legacy", "single", "page1", "page2"))
+        for key in ("edges", "album_dates", "graph_coverage"):
+            self.assertNotIn(key, legacy)
+        self.assertEqual({k: v for k, v in single.items() if k in legacy}, legacy)
+        self.assertEqual(one["edges"] + two["edges"], single["edges"])
+        self.assertEqual(one["album_dates"] + two["album_dates"], single["album_dates"])
+        musician = [e for e in single["edges"] if e["to"]["type"] == "artist"]
+        self.assertEqual(len(musician), 3, "one musician, three album pairs")
+        self.assertEqual(len({e["evidence"][0]["track_mbid"] for e in musician}), 3)
+        self.assertEqual(sorted(e["from"]["mbid"] for e in two["edges"] if e["to"]["type"] == "artist"),
+                         sorted(e["from"]["mbid"] for e in musician), "all three pairs arrive with the musician")
+        self.assertEqual([d["precision"] for d in single["album_dates"]], ["month", "year", None])
 
     def test_slice_pending_fixture_says_so(self):
         body = json.loads((FIXTURES / "knowledge_person_slice_pending.json").read_text())["response"]

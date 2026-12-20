@@ -197,6 +197,54 @@ def _knowledge(db) -> dict[str, dict[str, Any]]:
     return {name: {"request": req, "response": body} for name, (req, body) in {**before, **pages}.items()}
 
 
+
+_G = {name: f"{n:08d}-0000-4000-8000-000000000090" for n, name in enumerate(
+    ("leader", "a", "b", "c", "musician", "rec_a", "rec_b", "rec_c"), start=1)}
+
+
+def _connections_graph_fixtures() -> dict[str, dict[str, Any]]:
+    """One musician credited on three albums across two pages: the legacy body and the ``include_graph=true`` bodies."""
+    with tempfile.TemporaryDirectory() as tmp:
+        db = open_store(Path(tmp) / "connections_graph.sqlite3")
+        try:
+            dump = dict(evidence_class="source_explicit", match_quality="exact_mbid", source="musicbrainz_dump")
+            e = lambda kind, name, key: repo.upsert_entity(db, kind, name, mbid=_G[key])[0]  # noqa: E731
+            leader = e("artist", "Example Leader", "leader")
+            musician = e("artist", "Example Musician", "musician")
+            for key, name, date in (("a", "First Album", "1961-05"), ("b", "Second Album", "1964"), ("c", "Third Album", None)):
+                album = e("release_group", name, key)
+                rec = e("recording", f"{name} Take", f"rec_{key}")
+                repo.add_edge(db, leader, album, "producer", **dump)
+                repo.add_edge(db, rec, album, "part_of_release", **dump)
+                repo.add_edge(db, musician, rec, "instrument", role="piano", **dump)
+                if date:
+                    with db:
+                        db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (album, date))
+            with db:
+                for key, value in (("dump_timestamp", "2026-11-04"), ("schema_sequence", "31"), ("loaded_at", "1000")):
+                    db.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (f"musicbrainz_slice.{key}", value))
+            r = KnowledgeReader(db, clock=lambda: 2000.0)
+            start = f"type=artist&mbid={_G['leader']}&depth=2&collapse_tracks=true"
+            walk = lambda size, **kw: r.connections_page(  # noqa: E731
+                mbid=_G["leader"], type="artist", collapse_tracks=True,
+                limits=Limits(max_depth=2, max_rows=200, page_size=size), **kw)
+            first = walk(2, include_graph=True)
+            docs = {
+                "knowledge_connections_graph_legacy.json": (f"GET /api/knowledge/connections?{start}&limit=50", walk(50)),
+                "knowledge_connections_graph_single.json": (
+                    f"GET /api/knowledge/connections?{start}&limit=50&include_graph=true", walk(50, include_graph=True)),
+                "knowledge_connections_graph_page1.json": (
+                    f"GET /api/knowledge/connections?{start}&limit=2&include_graph=true", first),
+                "knowledge_connections_graph_page2.json": (
+                    f"GET /api/knowledge/connections?{start}&limit=2&include_graph=true"
+                    "&cursor=<next_cursor of knowledge_connections_graph_page1.json>",
+                    walk(2, include_graph=True, cursor=first["next_cursor"])),
+            }
+            return {name: {"request": req, "response": body} for name, (req, body) in docs.items()}
+        finally:
+            db.close()
+
+
 _FB_NOW = 1_700_000_000.0
 _FB_DAY = 86400.0
 
@@ -405,6 +453,7 @@ def _build(db) -> dict[str, dict[str, Any]]:
     return {
         **_insight_fixtures(),
         **_knowledge_fixtures(),
+        **_connections_graph_fixtures(),
         **_feedback_fixtures(),
         **_smart_playlist_fixtures(),
         **_taste_fixtures(),

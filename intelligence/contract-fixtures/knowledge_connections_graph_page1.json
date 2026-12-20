@@ -1,0 +1,159 @@
+{
+  "request": "GET /api/knowledge/connections?type=artist&mbid=00000001-0000-4000-8000-000000000090&depth=2&collapse_tracks=true&limit=2&include_graph=true",
+  "response": {
+    "album_dates": [
+      {
+        "date": "1961-05",
+        "mbid": "00000002-0000-4000-8000-000000000090",
+        "precision": "month",
+        "type": "release_group"
+      },
+      {
+        "date": "1964",
+        "mbid": "00000003-0000-4000-8000-000000000090",
+        "precision": "year",
+        "type": "release_group"
+      }
+    ],
+    "edges": [
+      {
+        "credit": true,
+        "evidence": [
+          {
+            "credit": true,
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "scope": "album",
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "track": null,
+            "track_mbid": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "from": {
+          "mbid": "00000001-0000-4000-8000-000000000090",
+          "type": "artist"
+        },
+        "to": {
+          "mbid": "00000002-0000-4000-8000-000000000090",
+          "type": "release_group"
+        }
+      },
+      {
+        "credit": true,
+        "evidence": [
+          {
+            "credit": true,
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "scope": "album",
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "track": null,
+            "track_mbid": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "from": {
+          "mbid": "00000001-0000-4000-8000-000000000090",
+          "type": "artist"
+        },
+        "to": {
+          "mbid": "00000003-0000-4000-8000-000000000090",
+          "type": "release_group"
+        }
+      }
+    ],
+    "graph_coverage": {
+      "dates": {
+        "albums": 2,
+        "complete": true,
+        "dated": 2,
+        "reasons": [],
+        "unfinished": 0,
+        "unknown": 0
+      },
+      "edges": {
+        "checked": 2,
+        "complete": true,
+        "loaded": 2,
+        "reasons": []
+      }
+    },
+    "hops": [
+      {
+        "credit": true,
+        "depth": 1,
+        "entity": {
+          "canonical_name": "First Album",
+          "mbid": "00000002-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "release_group"
+        },
+        "evidence": [
+          {
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 1,
+        "via_mbid": "00000001-0000-4000-8000-000000000090"
+      },
+      {
+        "credit": true,
+        "depth": 1,
+        "entity": {
+          "canonical_name": "Second Album",
+          "mbid": "00000003-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "release_group"
+        },
+        "evidence": [
+          {
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 1,
+        "via_mbid": "00000001-0000-4000-8000-000000000090"
+      }
+    ],
+    "next_cursor": "MTo1",
+    "sources": {
+      "musicbrainz_dump": {
+        "coverage": "loaded",
+        "dump_timestamp": "2026-11-04"
+      }
+    },
+    "start": {
+      "canonical_name": "Example Leader",
+      "mbid": "00000001-0000-4000-8000-000000000090",
+      "owned": false,
+      "type": "artist"
+    },
+    "truncated": null
+  }
+}

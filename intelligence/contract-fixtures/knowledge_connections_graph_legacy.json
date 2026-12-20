@@ -1,0 +1,121 @@
+{
+  "request": "GET /api/knowledge/connections?type=artist&mbid=00000001-0000-4000-8000-000000000090&depth=2&collapse_tracks=true&limit=50",
+  "response": {
+    "hops": [
+      {
+        "credit": true,
+        "depth": 1,
+        "entity": {
+          "canonical_name": "First Album",
+          "mbid": "00000002-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "release_group"
+        },
+        "evidence": [
+          {
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 1,
+        "via_mbid": "00000001-0000-4000-8000-000000000090"
+      },
+      {
+        "credit": true,
+        "depth": 1,
+        "entity": {
+          "canonical_name": "Second Album",
+          "mbid": "00000003-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "release_group"
+        },
+        "evidence": [
+          {
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 1,
+        "via_mbid": "00000001-0000-4000-8000-000000000090"
+      },
+      {
+        "credit": true,
+        "depth": 1,
+        "entity": {
+          "canonical_name": "Third Album",
+          "mbid": "00000004-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "release_group"
+        },
+        "evidence": [
+          {
+            "direction": "out",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "producer",
+            "role": null,
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 1,
+        "via_mbid": "00000001-0000-4000-8000-000000000090"
+      },
+      {
+        "credit": true,
+        "depth": 2,
+        "entity": {
+          "canonical_name": "Example Musician",
+          "mbid": "00000005-0000-4000-8000-000000000090",
+          "owned": false,
+          "type": "artist"
+        },
+        "evidence": [
+          {
+            "direction": "in",
+            "evidence_class": "source_explicit",
+            "match_quality": "exact_mbid",
+            "relation": "instrument",
+            "role": "piano",
+            "source": "musicbrainz_dump",
+            "source_url": null,
+            "valid_from": null,
+            "valid_to": null
+          }
+        ],
+        "via_entity_id": 3,
+        "via_mbid": "00000002-0000-4000-8000-000000000090"
+      }
+    ],
+    "next_cursor": null,
+    "sources": {
+      "musicbrainz_dump": {
+        "coverage": "loaded",
+        "dump_timestamp": "2026-11-04"
+      }
+    },
+    "start": {
+      "canonical_name": "Example Leader",
+      "mbid": "00000001-0000-4000-8000-000000000090",
+      "owned": false,
+      "type": "artist"
+    },
+    "truncated": null
+  }
+}
