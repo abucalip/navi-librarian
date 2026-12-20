@@ -158,6 +158,19 @@ class PlanAndStoreTests(unittest.TestCase):
         self.assertEqual((again.edges_created, again.edges_existing, again.edges_removed), (0, 2, 0))
         self.assertEqual(again.entities_created, {})
 
+    def test_member_of_edges_persisted_when_release_group_table_present(self):
+        db, _ = new_store()
+        tbl = tables()
+        tbl["release_group"] = [{"id": "500", "gid": "rg-500", "name": "Leader Album"}]
+        result = run(db, tbl=tbl)
+        self.assertEqual(result.plan["release_groups"], 1)
+        self.assertEqual(result.plan["member_of_links"], 1)
+        rows = edges(db, rl.REL_MEMBER_OF)
+        self.assertEqual(len(rows), 1)
+        rel_ent = repo.get_entity(db, rows[0]["from_id"])
+        rg_ent = repo.get_entity(db, rows[0]["to_id"])
+        self.assertEqual((rel_ent["mbid"], rg_ent["type"], rg_ent["mbid"]), ("rel-30", "release_group", "rg-500"))
+
 
 class ExistingEntityTests(unittest.TestCase):
     def test_an_owned_release_is_matched_by_mbid_not_duplicated_or_unowned(self):

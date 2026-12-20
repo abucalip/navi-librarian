@@ -348,6 +348,81 @@ class ReaderGraphTests(GraphTestCase):
         self.assertEqual((edges["complete"], edges["reasons"]), (False, ["time"]))
         self.assertLess(edges["checked"], edges["loaded"])
 
+    def test_artist_walk_folds_reissues_ranks_essentials_first_and_includes_sidemen_on_page_one(self):
+        coltrane = self.ent("artist", "John Coltrane", mbid="mbid-coltrane")
+        elvin = self.ent("artist", "Elvin Jones", mbid="mbid-elvin")
+        mccoy = self.ent("artist", "McCoy Tyner", mbid="mbid-mccoy")
+        # 6 reissues of A Love Supreme (one owned, earliest date on another)
+        als_titles = [
+            ("A Love Supreme", 0, "1965-02"),
+            ("A Love Supreme (Deluxe Edition)", 0, "2002"),
+            ("A Love Supreme (Remastered)", 1, "2015"),
+            ("A Love Supreme [Japan SHM-CD]", 0, "2010"),
+            ("A Love Supreme (Bonus Tracks)", 0, "2008"),
+            ("A Love Supreme: Complete Masters", 0, "2015-11"),
+        ]
+        for idx, (title, owned, date) in enumerate(als_titles):
+            rel = self.ent("release", title, mbid=f"rel-als-{idx}", owned=owned)
+            self.link(rel, coltrane, "release_artist")
+            with self.db:
+                self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (rel, date))
+            rec = self.ent("recording", f"Acknowledgement {idx}", mbid=f"rec-als-{idx}")
+            self.link(rec, rel, "appears_on")
+            self.link(elvin, rec, "instrument", role="drums")
+            self.link(mccoy, rec, "instrument", role="piano")
+        # 10 more studio albums so total exceeds initial_albums=8
+        for i in range(10):
+            rel = self.ent("release", f"Studio Album {i:02d}", mbid=f"rel-studio-{i}")
+            self.link(rel, coltrane, "release_artist")
+            with self.db:
+                self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (rel, f"{1957 + (i % 8)}"))
+            rec = self.ent("recording", f"Track {i}", mbid=f"rec-studio-{i}")
+            self.link(rec, rel, "appears_on")
+            self.link(elvin, rec, "instrument", role="drums")
+        # 1 compilation box set (even with high plays, should sort after studio albums)
+        comp = self.ent("release", "The Best of John Coltrane", mbid="rel-comp")
+        self.link(comp, coltrane, "release_artist")
+        rec_comp = self.ent("recording", "Comp Track", mbid="rec-comp")
+        self.link(rec_comp, comp, "appears_on")
+        self.link(elvin, rec_comp, "instrument", role="drums")
+
+        def fake_cache_get(key, ttl_seconds=0):
+            if key == "lb:popularity:top-release-groups:mbid-coltrane":
+                return [
+                    {"release_group_mbid": "rg-als", "name": "A Love Supreme", "playcount": 50000, "listeners": 5000},
+                    {"release_group_mbid": "rg-s09", "name": "Studio Album 09", "playcount": 12000, "listeners": 1200},
+                    {"release_group_mbid": "rg-comp", "name": "The Best of John Coltrane", "playcount": 99999, "listeners": 9999},
+                ]
+            return None
+
+        reader = KnowledgeReader(self.db, cache_get=fake_cache_get)
+        page1 = reader.connections_page(
+            mbid="mbid-coltrane", type="artist", collapse_tracks=True, include_graph=True,
+            limits=Limits(max_depth=2, max_rows=200, page_size=50),
+        )
+        hops = page1["hops"]
+        d1_albums = [h for h in hops if h["depth"] == 1 and h["entity"]["type"] in ("release", "release_group")]
+        d2_people = [h for h in hops if h["depth"] == 2 and h["entity"]["type"] in ("artist", "person", "group")]
+        # Only 1 canonical A Love Supreme, Essentials first, compilation not on Page 1.
+        als_hits = [h for h in d1_albums if h["entity"]["canonical_name"].startswith("A Love Supreme")]
+        self.assertEqual(len(als_hits), 1)
+        self.assertEqual(als_hits[0]["entity"]["owned"], 1, "owned propagates from folded reissue")
+        self.assertEqual(d1_albums[0]["entity"]["canonical_name"], "A Love Supreme")
+        self.assertEqual(d1_albums[1]["entity"]["canonical_name"], "Studio Album 09")
+        self.assertNotIn("The Best of John Coltrane", [h["entity"]["canonical_name"] for h in d1_albums])
+        self.assertLessEqual(len(d1_albums), 8)
+        # Sidemen arrive on Page 1 alongside their albums.
+        self.assertEqual({h["entity"]["mbid"] for h in d2_people}, {"mbid-elvin", "mbid-mccoy"})
+        # Earliest date across folded editions is kept.
+        als_mbid = als_hits[0]["entity"]["mbid"]
+        date_by_mbid = {d["mbid"]: d["date"] for d in page1["album_dates"]}
+        self.assertEqual(date_by_mbid[als_mbid], "1965-02")
+        # Shared edges connect Elvin and McCoy to A Love Supreme.
+        self.assertTrue(any(
+            {e["from"]["mbid"], e["to"]["mbid"]} == {als_mbid, "mbid-elvin"} and e["credit"]
+            for e in page1["edges"]
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()

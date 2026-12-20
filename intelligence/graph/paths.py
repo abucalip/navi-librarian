@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from . import path_stop_facts
+from .album_curation import album_group_key, album_type_rank
 from ..store import generations
 from ..musicbrainz.release_links import CREDIT_ROLES
 from ..store import repositories as repo
@@ -41,7 +42,7 @@ CACHE_PREFIX = "path:"
 SLICE_RESOURCE = "musicbrainz_slice"
 SCENE_YEARS = 10
 PROGRESS_OPS = 5000  # how many SQLite steps pass between deadline checks
-PRESENTATION_VERSION = 9
+PRESENTATION_VERSION = 10
 MUSICIAN_STOPS = 3
 COVER_CANDIDATES = 5  # releases offered per recording, so the app can try each for a cover
 VARIOUS_NAMES = ("various artists", "various")
@@ -547,11 +548,18 @@ def build_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits: Path
         stop["seen"].add(key)
         stop["reasons"].append(r)
 
+    label_type_ranks: dict[int, int] = {}
+    rg_cache: dict[int, int | None] = {}
+    if kind == "label_path" and stops:
+        stop_names = {sid: (names.get(sid) or {}).get("canonical_name") for sid in stops}
+        label_type_ranks = album_type_rank(db, stops.keys(), stop_names, generation=gen, rg_cache=rg_cache)
     ordered = sorted(stops.items(), key=lambda kv: (
         kv[1]["rank"] if kind == "follow_the_musician" else 0,
+        label_type_ranks.get(kv[0], 0) >= 3 if kind == "label_path" else False,
         -len(kv[1]["reasons"]), kv[1]["rank"], kv[0]))
     result_stops = []
     seen_groups: set[str] = set()
+    seen_albums: set[tuple[str, int | str]] = set()
     musician_counts: dict[int, int] = {}
     unresolved = 0
     examined = 0
@@ -561,6 +569,14 @@ def build_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits: Path
         musician = info["reasons"][0]["via"]
         if kind == "follow_the_musician" and musician_counts.get(musician, 0) >= MUSICIAN_STOPS:
             continue
+        if kind == "label_path":
+            stop_entity = names.get(stop_id) or {}
+            akey = album_group_key(
+                db, stop_id, stop_entity.get("type") or "release",
+                stop_entity.get("canonical_name"), generation=gen, rg_cache=rg_cache,
+            )
+            if akey in seen_albums:
+                continue
         examined += 1
         if examined > limits.max_stops * 20:
             break
@@ -579,6 +595,8 @@ def build_path(db: sqlite3.Connection, start_id: int, kind: str, *, limits: Path
                 if unresolved >= UNRESOLVED_LABEL_ROWS:
                     continue
                 unresolved += 1
+        if kind == "label_path":
+            seen_albums.add(akey)
         reasons = []
         for r in info["reasons"][:limits.max_reasons]:
             via, anchor = names.get(r["via"]), names.get(r["anchor"])

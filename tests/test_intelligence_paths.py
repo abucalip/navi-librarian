@@ -462,7 +462,7 @@ class PathTests(unittest.TestCase):
         )
         self.db.commit()
         rebuilt = cached_path(self.db, a, "follow_the_musician")
-        self.assertEqual(rebuilt["presentation_version"], 9)
+        self.assertEqual(rebuilt["presentation_version"], 10)
         self.assertEqual(rebuilt["stops"][0]["presentation"]["title"], "Player")
 
     def test_cache_hit_refresh_and_staleness(self):
@@ -481,6 +481,16 @@ class PathTests(unittest.TestCase):
         self.assertEqual(cached_path(self.db, a, "follow_the_musician")["generation"], 2)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM insights WHERE kind = 'path:follow_the_musician'")
                          .fetchone()[0], 1)
+
+    def test_shared_albums_collapses_reissue_editions(self):
+        from intelligence.graph import path_stop_facts
+        orig = self.ent("release", "A Love Supreme", owned=False)
+        deluxe = self.ent("release", "A Love Supreme (Deluxe Edition)", owned=True)
+        with self.db:
+            self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (orig, "1965-02"))
+            self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (deluxe, "2002"))
+        albums = path_stop_facts.shared_albums(self.db, [deluxe, orig])
+        self.assertEqual(albums, [{"album": "A Love Supreme", "year": 1965, "owned": True}])
 
 
 if __name__ == "__main__":

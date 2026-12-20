@@ -494,6 +494,22 @@ class AlbumPathTests(unittest.TestCase):
         cached_album_path(self.db, a1, "album_crew", refresh=True, clock=lambda: next(ticks))
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM insights WHERE kind = 'path:album_crew'").fetchone()[0], 1)
 
+    def test_reissues_collapse_and_compilations_sort_after_studio_albums(self):
+        coltrane = self.ent("artist", "John Coltrane")
+        a1, (r1,), _ = self.album("A1", coltrane)
+        _, (rs,), _ = self.album("Giant Steps", coltrane)
+        _, (rr1,), _ = self.album("Giant Steps (Deluxe Edition)", coltrane)
+        _, (rr2,), _ = self.album("Giant Steps [Remastered]", coltrane)
+        _, (rc,), _ = self.album("The Best of John Coltrane", coltrane)
+        p = self.ent("artist", "P")
+        for rec in (r1, rs, rr1, rr2, rc):
+            self.edge(p, rec, "producer")
+        result = self.stops(a1, "album_crew")
+        names = [s["entity"]["canonical_name"] for s in result["stops"]]
+        self.assertEqual(len(names), 2, "reissues collapse to one canonical album")
+        self.assertEqual(names[0], "Giant Steps")
+        self.assertEqual(names[1], "The Best of John Coltrane")
+
 
 if __name__ == "__main__":
     unittest.main()

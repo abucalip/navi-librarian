@@ -37,7 +37,7 @@ def _read(librarian, call):
     try:
         db = open_readonly(librarian.DATA_DIR / STORE_FILE)
         try:
-            page = call(KnowledgeReader(db))
+            page = call(KnowledgeReader(db, cache_get=getattr(librarian, "_metadata_cache_get", None)))
         finally:
             db.close()
     except ValueError as exc:
