@@ -485,6 +485,88 @@ class ReaderGraphTests(GraphTestCase):
         shared = shared_albums(self.db, [arch_rel])
         self.assertEqual(shared[0]["year"], 1998)
 
+    def test_lazy_batch_scan_demotes_mono_box_set_and_balances_sidemen_across_page_one_albums(self):
+        miles = self.ent("artist", "Miles Davis", mbid="mbid-miles-rr", owned=1)
+        # Box set with 45 sidemen should be demoted below studio albums and never starve Page 1.
+        box = self.ent("release", "The Original Mono Recordings", mbid="mbid-mono-box", owned=1)
+        self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, '2013-11-11')", (box,))
+        self.link(box, miles, "release_artist")
+        box_rec = self.ent("recording", "Box Track", mbid="mbid-box-rec")
+        self.link(box_rec, box, "track_on")
+        for i in range(45):
+            p = self.ent("artist", f"Box Player {i:02d}", mbid=f"mbid-box-p-{i:02d}")
+            self.link(p, box_rec, "instrument", role="trumpet")
+
+        # 8 studio albums: album 0 is very dense (40 sidemen), album 7 (Bitches Brew) has 6 distinct sidemen.
+        studio_mbids = []
+        for idx in range(8):
+            title = "Bitches Brew" if idx == 7 else f"Studio {idx}"
+            mbid = "mbid-bitches-brew" if idx == 7 else f"mbid-studio-{idx}"
+            studio_mbids.append(mbid)
+            rel = self.ent("release", title, mbid=mbid, owned=1)
+            self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (rel, f"{1957 + idx}"))
+            self.link(rel, miles, "release_artist")
+            rec = self.ent("recording", f"Track {idx}", mbid=f"mbid-st-rec-{idx}")
+            self.link(rec, rel, "track_on")
+            sideman_n = 40 if idx == 0 else (6 if idx == 7 else 4)
+            for s in range(sideman_n):
+                p = self.ent("artist", f"Alb{idx} Sideman {s:02d}", mbid=f"mbid-a{idx}-s{s:02d}")
+                self.link(p, rec, "instrument", role="piano")
+
+        # 12 extra albums beyond Page 1 to verify Page 1 does not time out pre-scanning them.
+        for extra in range(12):
+            rel = self.ent("release", f"Later Album {extra:02d}", mbid=f"mbid-later-{extra:02d}")
+            self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (rel, f"{1980 + extra}"))
+            self.link(rel, miles, "release_artist")
+            rec = self.ent("recording", f"Later Track {extra:02d}", mbid=f"mbid-later-rec-{extra:02d}")
+            self.link(rec, rel, "track_on")
+            p = self.ent("artist", f"Later Sideman {extra:02d}", mbid=f"mbid-later-s{extra:02d}")
+            self.link(p, rec, "instrument", role="drums")
+
+        reader = KnowledgeReader(self.db)
+        page1 = reader.connections_page(
+            mbid="mbid-miles-rr", type="artist", collapse_tracks=True, include_graph=True,
+            limits=Limits(max_depth=2, max_rows=500, page_size=50),
+        )
+        self.assertIsNone(page1["truncated"])
+        self.assertIsNotNone(page1["next_cursor"])
+
+        d1_mbids = [h["entity"]["mbid"] for h in page1["hops"] if h["depth"] == 1]
+        self.assertNotIn("mbid-mono-box", d1_mbids, "box set must be demoted below studio albums")
+        self.assertIn("mbid-bitches-brew", d1_mbids)
+
+        d2_by_via: dict[str, list[str]] = {}
+        for h in page1["hops"]:
+            if h["depth"] == 2:
+                d2_by_via.setdefault(h["via_mbid"], []).append(h["entity"]["mbid"])
+        # Every album on Page 1 — including Bitches Brew — gets credited sidemen via round-robin.
+        self.assertGreaterEqual(len(d2_by_via.get("mbid-bitches-brew", ())), 4)
+        self.assertGreaterEqual(len(d2_by_via), 8, "via_mbid should balance across all 8 Page 1 albums")
+        # Bitches Brew has credit edges to its sidemen on Page 1.
+        bb_edges = [
+            e for e in page1["edges"]
+            if "mbid-bitches-brew" in (e["from"]["mbid"], e["to"]["mbid"]) and e["credit"]
+            and "mbid-miles-rr" not in (e["from"]["mbid"], e["to"]["mbid"])
+        ]
+        self.assertGreaterEqual(len(bb_edges), 4)
+
+        # Page 1 + Page 2 merge identically to walking with a smaller page_size (25).
+        page2 = reader.connections_page(
+            mbid="mbid-miles-rr", type="artist", collapse_tracks=True, include_graph=True,
+            limits=Limits(max_depth=2, max_rows=500, page_size=50), cursor=page1["next_cursor"],
+        )
+        small_hops, cur = [], None
+        while len(small_hops) < len(page1["hops"]) + len(page2["hops"]):
+            chunk = reader.connections_page(
+                mbid="mbid-miles-rr", type="artist", collapse_tracks=True, include_graph=True,
+                limits=Limits(max_depth=2, max_rows=500, page_size=25), cursor=cur,
+            )
+            small_hops.extend(chunk["hops"])
+            cur = chunk["next_cursor"]
+            if cur is None:
+                break
+        self.assertEqual(page1["hops"] + page2["hops"], small_hops[:len(page1["hops"]) + len(page2["hops"])])
+
 
 if __name__ == "__main__":
     unittest.main()

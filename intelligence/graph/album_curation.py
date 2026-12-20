@@ -52,6 +52,9 @@ _COMPILATION_TITLE_MARKERS = (
     "very best of",
     "essential collection",
     "the complete ",
+    "original mono recordings",
+    "complete recordings",
+    "box set",
 )
 
 
