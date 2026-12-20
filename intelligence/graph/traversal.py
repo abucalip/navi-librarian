@@ -16,7 +16,7 @@ import binascii
 import sqlite3
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Iterable
 
 from intelligence.store.generations import current_generation
@@ -62,6 +62,7 @@ class Evidence:
     source_url: str | None
     valid_from: str | None
     valid_to: str | None
+    contextual: bool = False  # Only album-focused walks distinguish social links from contributions.
 
 
 @dataclass(frozen=True)
@@ -92,7 +93,7 @@ class Page:
 def is_credit(evidence: Evidence) -> bool:
     """An inferred edge, or one whose other end is not firmly matched, is never a credit."""
     return (evidence.evidence_class != "inferred" and evidence.match_quality not in _UNCERTAIN_MATCHES
-            and evidence.relation.casefold().replace("_", " ") not in _CONTEXT)
+            and not evidence.contextual)
 
 
 def explore(
@@ -138,7 +139,7 @@ def explore(
         album = collapse_tracks and _entity_type(db, parent, entity_types) in _ALBUM_TYPES
         tracks = []
         has_album = False
-        for i, (other, ev) in enumerate(_edges_at(db, parent, direction, wanted, gen, credits_only)):
+        for i, (other, ev) in enumerate(_edges_at(db, parent, direction, wanted, gen, credits_only, musical=collapse_tracks)):
             if collapse_tracks:
                 if i and i % 64 == 0 and clock() > deadline:
                     return
@@ -230,7 +231,7 @@ def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) 
     return kind
 
 
-def _edges_at(db, entity_id, direction, wanted, generation, credits_only):
+def _edges_at(db, entity_id, direction, wanted, generation, credits_only, *, musical=True):
     queries = []
     if direction in ("out", "both"):
         queries.append(("out", "from_id", "to_id"))
@@ -247,6 +248,7 @@ def _edges_at(db, entity_id, direction, wanted, generation, credits_only):
             ev = Evidence(
                 row["id"], row["relation"], row["role"], label, row["evidence_class"],
                 row["match_quality"], row["source"], row["source_url"], row["valid_from"], row["valid_to"],
+                contextual=musical and row["relation"].casefold().replace("_", " ") in _CONTEXT,
             )
             if credits_only and not is_credit(ev):
                 continue
@@ -340,7 +342,7 @@ def pairs_for_page(
             break
         node = page.loaded[index]
         found: dict[int, list[PairEvidence]] = {}
-        _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found)
+        _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found, collapse_tracks)
         if collapse_tracks:
             if folded is None:
                 folded = _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types,
@@ -375,8 +377,8 @@ def _pair_order(p: PairEvidence):
     return (SCOPES.index(p.scope), p.track_id or 0, p.evidence.edge_id, p.evidence.direction)
 
 
-def _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found):
-    for other, ev in _edges_at(db, node, "both", wanted, gen, credits_only):
+def _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found, collapse_tracks):
+    for other, ev in _edges_at(db, node, "both", wanted, gen, credits_only, musical=collapse_tracks):
         if other not in rank or rank[other] >= index:
             continue
         near = _flip(ev.direction)  # ``ev`` is relative to the later endpoint ``node``
@@ -385,8 +387,7 @@ def _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, f
 
 
 def _with_direction(ev: Evidence, direction: str) -> Evidence:
-    return Evidence(ev.edge_id, ev.relation, ev.role, direction, ev.evidence_class, ev.match_quality,
-                    ev.source, ev.source_url, ev.valid_from, ev.valid_to)
+    return replace(ev, direction=direction)
 
 
 def _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types, expired):

@@ -213,6 +213,9 @@ class ReaderGraphTests(GraphTestCase):
         musician = [e for e in body["edges"] if e["to"]["mbid"] == "artist-musician"]
         self.assertEqual(len(musician), 3)
         self.assertTrue(all(e["credit"] and e["evidence"][0]["track_mbid"] for e in musician))
+        raw = self.body(limits=Limits(max_depth=1, max_rows=600, page_size=600), collapse_tracks=False,
+                        credits_only=True, include_graph=False)
+        self.assertIn("artist-relative", [h["entity"]["mbid"] for h in raw["hops"]])
         unfiltered = self.body(limits=limits)
         context = [e for e in unfiltered["edges"] if e["to"]["mbid"] == "artist-relative"]
         self.assertEqual(len(context), 2)
