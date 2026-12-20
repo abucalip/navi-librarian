@@ -182,12 +182,13 @@ def explore(
                         yield other, ev
 
     page_breaks: list[int] = []
+    has_more_batches = False
     if artist_walk:
-        ordered, truncated, folded_editions, credit_editions, page_breaks = _explore_artist(
+        ordered, truncated, folded_editions, credit_editions, page_breaks, has_more_batches = _explore_artist(
             db, start_id, gen=gen, limits=limits, direction=direction, wanted=wanted,
             credits_only=credits_only, entity_types=entity_types, neighbours=neighbours,
             clock=clock, deadline=deadline, album_popularity=album_popularity,
-            initial_albums=initial_albums,
+            initial_albums=initial_albums, after=after,
         )
     else:
         for depth in range(1, limits.max_depth + 1):
@@ -231,7 +232,7 @@ def explore(
         if next_break is not None:
             end = next_break
     page = ordered[start:end]
-    more = end < len(ordered)
+    more = end < len(ordered) or has_more_batches
     loaded = (start_id, *(h.entity_id for h in ordered[:end]))
     return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated,
                 loaded, 1 + start, folded_editions=folded_editions, credit_editions=credit_editions)
@@ -279,7 +280,8 @@ def _explore_artist(
     deadline: float,
     album_popularity: Mapping[str, tuple[int, int]] | None,
     initial_albums: int,
-) -> tuple[list[Hop], str | None, dict[int, tuple[int, ...]], dict[int, tuple[int, ...]], list[int]]:
+    after: tuple[int, int] | None = None,
+) -> tuple[list[Hop], str | None, dict[int, tuple[int, ...]], dict[int, tuple[int, ...]], list[int], bool]:
     """Curated artist walk: fold reissues, rank Essentials/studio first, and interleave sidemen."""
     truncated: str | None = None
     seen = {start_id}
@@ -331,7 +333,6 @@ def _explore_artist(
             all_releases = {m for m in members if entity_types.get(m) == "release"}
         if all_releases:
             folded_editions[rep_id] = tuple(sorted(all_releases))
-            credit_editions[rep_id] = canonical_credit_editions(db, rep_id, all_releases, meta, generation=gen)
         evs_by_id: dict[int, Evidence] = {}
         for mid in members:
             for ev in found_d1[mid]:
@@ -351,22 +352,6 @@ def _explore_artist(
     rep_names = {rid: meta.get(rid, ("", "", "", 0, ""))[2] for rid in rep_ids}
     type_ranks = album_type_rank(db, rep_ids, rep_names, generation=gen, rg_cache=rg_cache)
 
-    # Pre-scan depth-2 neighbours for each canonical album when max_depth >= 2.
-    album_d2: dict[int, dict[int, list[Evidence]]] = {}
-    sideman_counts: dict[int, int] = {}
-    if limits.max_depth >= 2:
-        for rid in rep_ids:
-            if clock() > deadline:
-                truncated = "time"
-                break
-            nbr_evs: dict[int, list[Evidence]] = {}
-            for nbr, ev in neighbours(rid, member_ids=credit_editions.get(rid, ())):
-                if nbr == start_id or nbr in d1_reserved:
-                    continue
-                nbr_evs.setdefault(nbr, []).append(ev)
-            album_d2[rid] = nbr_evs
-            sideman_counts[rid] = sum(1 for nid in nbr_evs if _entity_type(db, nid, entity_types) in _PEOPLE)
-
     pop = album_popularity or {}
 
     def _album_sort_key(rid: int) -> tuple:
@@ -381,8 +366,7 @@ def _explore_artist(
             counts = pop.get(canonical_album_title(cname))
         playcount, listeners = counts if counts is not None else (0, 0)
         essential = is_essential(playcount, listeners)
-        sc = sideman_counts.get(rid, 0)
-        return (trank >= 3, not essential, -playcount, trank, sc == 0, -int(bool(owned)), -sc, earliest, rid)
+        return (trank >= 3, not essential, -playcount, trank, -int(bool(owned)), earliest, rid)
 
     sorted_album_ids = sorted(rep_ids, key=_album_sort_key)
     non_album_hops = [Hop(eid, 1, start_id, tuple(sorted(found_d1[eid], key=lambda e: e.edge_id))) for eid in other_ids]
@@ -394,22 +378,36 @@ def _explore_artist(
             if len(ordered) >= limits.max_rows:
                 truncated = truncated or "rows"
                 break
+            if rid in folded_editions and rid not in credit_editions:
+                credit_editions[rid] = canonical_credit_editions(
+                    db, rid, folded_editions[rid], meta, generation=gen,
+                )
             ordered.append(album_hops[rid])
         for hop in non_album_hops:
             if len(ordered) >= limits.max_rows:
                 truncated = truncated or "rows"
                 break
             ordered.append(hop)
-        return ordered, truncated, folded_editions, credit_editions, []
+        return ordered, truncated, folded_editions, credit_editions, [], False
 
     # Interleaved album-batch ordering so Page 1 shows canonical albums AND their sidemen.
     # Batch size and per-batch sideman cap are independent of ``limits.page_size`` so paging
     # at any size yields the exact same walk order and merged edges as a single page.
+    # Depth-2 neighbours are scanned lazily per batch so large discographies never time out
+    # scanning hundreds of later albums before emitting Page 1.
     batch_size = max(1, initial_albums)
     per_batch_budget = max(batch_size, 50)
     emitted = set(d1_reserved) | {start_id}
     d2_frontier: list[int] = []
     page_breaks: list[int] = []
+    target_end: int | None = limits.page_size if after is None else None
+    has_more_batches = False
+
+    def _append_hop(hop: Hop) -> None:
+        nonlocal target_end
+        ordered.append(hop)
+        if target_end is None and after is not None and (hop.depth, hop.entity_id) == after:
+            target_end = len(ordered) + limits.page_size
 
     for at in range(0, len(sorted_album_ids), batch_size):
         room = limits.max_rows - len(ordered)
@@ -420,53 +418,106 @@ def _explore_artist(
             page_breaks.append(len(ordered))
         batch = sorted_album_ids[at:at + min(batch_size, room)]
         batch_hops = [album_hops[rid] for rid in batch]
-        ordered.extend(batch_hops)
-        # Gather unseen depth-2 neighbours across this batch.
-        cand: dict[int, tuple[int, list[Evidence], int]] = {}  # nid -> (parent_album, evs, album_count)
-        seen_in_album: dict[int, set[int]] = {}
+        for hop in batch_hops:
+            _append_hop(hop)
+
+        # Lazily resolve canonical credit editions and scan depth-2 neighbours for this batch only.
+        batch_d2: dict[int, dict[int, list[Evidence]]] = {}
         for rid in batch:
-            for nid, evs in album_d2.get(rid, {}).items():
-                if nid in emitted:
+            if clock() > deadline:
+                truncated = "time"
+                break
+            if rid in folded_editions and rid not in credit_editions:
+                credit_editions[rid] = canonical_credit_editions(
+                    db, rid, folded_editions[rid], meta, generation=gen,
+                )
+            nbr_evs: dict[int, list[Evidence]] = {}
+            for nbr, ev in neighbours(rid, member_ids=credit_editions.get(rid, ())):
+                if nbr == start_id or nbr in d1_reserved:
                     continue
-                if nid not in cand:
-                    cand[nid] = (rid, list(evs), 1)
-                    seen_in_album[nid] = {rid}
-                elif rid not in seen_in_album[nid]:
-                    seen_in_album[nid].add(rid)
-                    parent, prev_evs, count = cand[nid]
-                    cand[nid] = (parent, prev_evs, count + 1)
-        d2_ids = sorted(
-            cand,
-            key=lambda nid: (
-                _entity_type(db, nid, entity_types) not in _PEOPLE,
-                -cand[nid][2],
-                -len(cand[nid][1]),
-                nid,
-            ),
-        )
+                nbr_evs.setdefault(nbr, []).append(ev)
+            batch_d2[rid] = nbr_evs
+
+        # Count how many albums in this batch each unseen depth-2 candidate appears on.
+        album_counts: dict[int, int] = {}
+        for rid in batch:
+            for nid in batch_d2.get(rid, ()):
+                if nid not in emitted:
+                    album_counts[nid] = album_counts.get(nid, 0) + 1
+
+        # Round-robin across the batch's albums so every album gets its top credited sidemen
+        # and ``via_entity_id`` balances across albums instead of one dense album starving others.
+        per_album_queues: dict[int, list[int]] = {}
+        for rid in batch:
+            nbr_map = batch_d2.get(rid, {})
+            cands = [nid for nid in nbr_map if nid not in emitted]
+            cands.sort(
+                key=lambda nid: (
+                    _entity_type(db, nid, entity_types) not in _PEOPLE,
+                    -album_counts[nid],
+                    -len(nbr_map[nid]),
+                    nid,
+                )
+            )
+            per_album_queues[rid] = cands
+
         d2_room = min(
             max(0, per_batch_budget - len(batch_hops)),
             max(0, limits.max_rows - len(ordered)),
         )
-        if len(d2_ids) > d2_room:
-            d2_ids = d2_ids[:d2_room]
-            if limits.max_rows - len(ordered) <= d2_room:
-                truncated = truncated or "rows"
-        for nid in d2_ids:
-            parent, evs, _ = cand[nid]
+        picked: list[tuple[int, int, list[Evidence]]] = []
+        picked_ids: set[int] = set()
+        positions = {rid: 0 for rid in batch}
+        while len(picked) < d2_room:
+            progressed = False
+            for rid in batch:
+                if len(picked) >= d2_room:
+                    break
+                queue = per_album_queues[rid]
+                pos = positions[rid]
+                while pos < len(queue) and queue[pos] in picked_ids:
+                    pos += 1
+                if pos < len(queue):
+                    nid = queue[pos]
+                    positions[rid] = pos + 1
+                    picked_ids.add(nid)
+                    picked.append((nid, rid, batch_d2[rid][nid]))
+                    progressed = True
+                else:
+                    positions[rid] = pos
+            if not progressed:
+                break
+        if len(picked) < len(album_counts) and limits.max_rows - len(ordered) <= d2_room:
+            truncated = truncated or "rows"
+        for nid, parent, evs in picked:
             emitted.add(nid)
             d2_frontier.append(nid)
-            ordered.append(Hop(nid, 2, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
+            _append_hop(Hop(nid, 2, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
 
-    # Append direct non-album depth-1 hops if room remains.
-    for hop in non_album_hops:
+        has_remaining = (
+            at + batch_size < len(sorted_album_ids)
+            or bool(non_album_hops)
+            or (limits.max_depth >= 3 and bool(d2_frontier))
+        )
         if len(ordered) >= limits.max_rows:
-            truncated = truncated or "rows"
+            if has_remaining:
+                truncated = truncated or "rows"
             break
-        ordered.append(hop)
+        if target_end is not None and len(ordered) >= target_end:
+            if has_remaining:
+                has_more_batches = True
+            break
+
+    # Append direct non-album depth-1 hops if room remains and we did not stop early for a page.
+    if not has_more_batches:
+        for hop in non_album_hops:
+            if len(ordered) >= limits.max_rows:
+                truncated = truncated or "rows"
+                break
+            _append_hop(hop)
 
     # Depth 3 expansion if requested and budget remains.
-    if limits.max_depth >= 3 and d2_frontier and len(ordered) < limits.max_rows and truncated != "time":
+    if not has_more_batches and limits.max_depth >= 3 and d2_frontier and len(ordered) < limits.max_rows and truncated != "time":
         found_d3: dict[int, tuple[int, list[Evidence]]] = {}
         for parent in d2_frontier:
             if clock() > deadline:
@@ -491,7 +542,7 @@ def _explore_artist(
             level3, truncated = level3[:room], truncated or "rows"
         ordered.extend(level3)
 
-    return ordered, truncated, folded_editions, credit_editions, page_breaks
+    return ordered, truncated, folded_editions, credit_editions, page_breaks, has_more_batches
 
 
 def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) -> str:
