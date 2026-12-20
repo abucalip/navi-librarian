@@ -24,6 +24,15 @@ DIRECTIONS = ("out", "in", "both")
 # Match qualities that leave the other end of an edge uncertain.
 _UNCERTAIN_MATCHES = ("fuzzy_unconfirmed", "unresolved")
 _ALBUM_TYPES = frozenset(("release", "release_group"))
+_PEOPLE = frozenset(("artist", "person", "group"))
+# Explicit relationships can be well sourced without being contributions to a record.
+_CONTEXT = frozenset({
+    "married", "parent", "sibling", "family", "relationship", "romantic relationship",
+    "named after artist", "named after", "tribute", "dedication", "dedicated to",
+    "member of band", "subgroup", "is person", "collaboration", "personal relationship",
+    "recording contract", "personal publisher", "label founder", "artist rename",
+    "influenced by", "inspiration", "teacher", "student", "tribute to",
+})
 _TRACK_TYPES = frozenset(("recording", "work"))
 
 
@@ -80,7 +89,8 @@ class Page:
 
 def is_credit(evidence: Evidence) -> bool:
     """An inferred edge, or one whose other end is not firmly matched, is never a credit."""
-    return evidence.evidence_class != "inferred" and evidence.match_quality not in _UNCERTAIN_MATCHES
+    return (evidence.evidence_class != "inferred" and evidence.match_quality not in _UNCERTAIN_MATCHES
+            and evidence.relation.casefold().replace("_", " ") not in _CONTEXT)
 
 
 def explore(
@@ -118,42 +128,54 @@ def explore(
     truncated: str | None = None
     entity_types: dict[int, str] = {}
 
+    split = 0
+    deferred = []
+    artist_walk = collapse_tracks and _entity_type(db, start_id, entity_types) in _PEOPLE
+
+    def neighbours(parent):
+        album = collapse_tracks and _entity_type(db, parent, entity_types) in _ALBUM_TYPES
+        tracks = []
+        has_album = False
+        for i, (other, ev) in enumerate(_edges_at(db, parent, direction, wanted, gen, credits_only)):
+            if collapse_tracks:
+                if i and i % 64 == 0 and clock() > deadline:
+                    return
+                kind = _entity_type(db, other, entity_types)
+                if kind in _TRACK_TYPES:
+                    if artist_walk and parent == start_id:
+                        tracks.append((other, ev))
+                    continue
+                has_album |= kind in _ALBUM_TYPES
+            yield other, ev
+        # Prefer the artist's discography. For a session player with only track
+        # credits, use the records carrying those credits as the first step.
+        if tracks and not has_album:
+            for track, ev in tracks:
+                if clock() > deadline:
+                    return
+                for target, _, _ in _albums_of(db, track, wanted, gen, credits_only, entity_types):
+                    yield target, ev
+        if album:
+            for track, _, _ in _tracks_of(db, parent, wanted, gen, credits_only, entity_types):
+                for other, ev in _edges_at(db, track, direction, wanted, gen, credits_only):
+                    # Another edition containing the same track is not a contributor.
+                    if _entity_type(db, other, entity_types) not in _TRACK_TYPES | _ALBUM_TYPES:
+                        yield other, ev
+
     for depth in range(1, limits.max_depth + 1):
         found: dict[int, tuple[int, list[Evidence]]] = {}
         for parent in frontier:
             if clock() > deadline:
                 truncated = "time"
                 break
-            collapse_here = collapse_tracks and _entity_type(db, parent, entity_types) in _ALBUM_TYPES
-            track_queue: list[int] = []
-            for neighbour, ev in _edges_at(db, parent, direction, wanted, gen, credits_only):
-                if collapse_here and _entity_type(db, neighbour, entity_types) in _TRACK_TYPES:
-                    if neighbour not in seen:
-                        seen.add(neighbour)
-                        track_queue.append(neighbour)
-                    continue
-                # Evidence stays with the first parent to reach an entity, so a hop's
-                # edges all lie between the same two entities.
-                if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
-                    found[neighbour][1].append(ev)
-            while track_queue:
-                if clock() > deadline:
+            for i, (neighbour, ev) in enumerate(neighbours(parent)):
+                if collapse_tracks and i and i % 64 == 0 and clock() > deadline:
                     truncated = "time"
                     break
-                track_id = track_queue.pop(0)
-                track_kind = _entity_type(db, track_id, entity_types)
-                for neighbour, ev in _edges_at(db, track_id, direction, wanted, gen, credits_only):
-                    neighbour_kind = _entity_type(db, neighbour, entity_types)
-                    if neighbour_kind in _TRACK_TYPES:
-                        # Only descend from an album's recording into its work; never hop from a
-                        # work back into other recordings of the same composition (or across recordings).
-                        if track_kind == "recording" and neighbour_kind == "work" and neighbour not in seen:
-                            seen.add(neighbour)
-                            track_queue.append(neighbour)
-                        continue
-                    if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
-                        found[neighbour][1].append(ev)
-            if truncated == "time":
+                if neighbour not in seen and found.setdefault(neighbour, (parent, []))[0] == parent:
+                    found[neighbour][1].append(ev)
+            if collapse_tracks and clock() > deadline:
+                truncated = "time"
                 break
         # Shortest path wins: an entity found at this depth is never revisited deeper.
         level = []
@@ -161,6 +183,15 @@ def explore(
             parent, evs = found[entity_id]
             level.append(Hop(entity_id, depth, parent, tuple(sorted(evs, key=lambda e: e.edge_id))))
         room = limits.max_rows - len(ordered)
+        if artist_walk:
+            # Visit albums before incidental links, then their people before
+            # other neighbours. Keep the id tie-break and reserve expansion room.
+            preferred = _ALBUM_TYPES if depth == 1 else _PEOPLE
+            level.sort(key=lambda h: entity_types[h.entity_id] not in preferred)
+            if depth == 1 and limits.max_depth > 1 and len(level) > max(1, room // 2):
+                seen.update(found)
+                split = max(1, room // 2)
+                level, deferred = level[:split], level[split:]
         if len(level) > room:
             level, truncated = level[:room], truncated or "rows"
         ordered.extend(level)
@@ -169,9 +200,15 @@ def explore(
         if truncated or not frontier:
             break
 
+    if deferred:
+        # If the expansion did not use its allowance, return more direct links.
+        extra = deferred[:limits.max_rows - len(ordered)]
+        ordered[split:split] = extra
+        if not truncated:
+            truncated = "rows"
     start = 0
     if after is not None:
-        start = next((i for i, h in enumerate(ordered) if (h.depth, h.entity_id) > after), len(ordered))
+        start = next((i + 1 for i, h in enumerate(ordered) if (h.depth, h.entity_id) == after), len(ordered))
     page = ordered[start:start + limits.page_size]
     more = start + limits.page_size < len(ordered)
     loaded = (start_id, *(h.entity_id for h in ordered[:start + len(page)]))
@@ -288,6 +325,9 @@ def pairs_for_page(
     deadline = clock() + limits.max_seconds
     pairs: list[Pair] = []
     truncated: str | None = None
+    # Index the loaded albums once. Looking up every recording ever credited
+    # to each arriving musician can exhaust the page budget on large stores.
+    folded = None
     checked = 0
     for index in range(page.page_offset, len(page.loaded)):
         if clock() > deadline:
@@ -297,7 +337,14 @@ def pairs_for_page(
         found: dict[int, list[PairEvidence]] = {}
         _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found)
         if collapse_tracks:
-            _folded_pairs(db, node, index, rank, wanted, gen, credits_only, direction, types, found)
+            if folded is None:
+                folded = _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types,
+                                       lambda: clock() > deadline)
+                if folded is None:
+                    truncated = "time"
+                    break
+            for other, evidence in folded.get(node, ()):
+                found.setdefault(other, []).append(evidence)
         node_pairs = [Pair(page.loaded[min(rank[other], index)], page.loaded[max(rank[other], index)],
                            tuple(sorted(evs, key=_pair_order)))
                       for other, evs in sorted(found.items(), key=lambda kv: rank[kv[0]])]
@@ -337,31 +384,24 @@ def _with_direction(ev: Evidence, direction: str) -> Evidence:
                     ev.source, ev.source_url, ev.valid_from, ev.valid_to)
 
 
-def _folded_pairs(db, node, index, rank, wanted, gen, credits_only, direction, types, found):
-    """Credits stated on an album's tracks, as the walk folds them onto the album."""
-    kind = _entity_type(db, node, types)
-    if kind in _ALBUM_TYPES:
-        # The album is the later endpoint; a credit's label is read from the track, which stands for the album.
-        for track, scope, recording in _tracks_of(db, node, wanted, gen, credits_only, types):
+def _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types, expired):
+    """Index track evidence by the later endpoint, regardless of which end arrived first."""
+    folded = {}
+    for album in page.loaded:
+        if _entity_type(db, album, types) not in _ALBUM_TYPES:
+            continue
+        for track, scope, recording in _tracks_of(db, album, wanted, gen, credits_only, types):
+            if expired():
+                return None
             for other, ev in _edges_at(db, track, "both", wanted, gen, credits_only):
-                if _entity_type(db, other, types) in _TRACK_TYPES or other not in rank or rank[other] >= index:
+                if other not in rank or _entity_type(db, other, types) in _TRACK_TYPES | _ALBUM_TYPES:
                     continue
-                near = _flip(ev.direction)
-                if _direction_ok(direction, near):
-                    found.setdefault(other, []).append(PairEvidence(_with_direction(ev, near), scope, recording))
-        return
-    if kind in _TRACK_TYPES:
-        return
-    # The node is the later endpoint and not an album: earlier albums whose tracks it is credited on.
-    for track, ev in _edges_at(db, node, "both", wanted, gen, credits_only):
-        if _entity_type(db, track, types) not in _TRACK_TYPES:
-            continue
-        near = _flip(ev.direction)  # the album, reached first, is the near endpoint
-        if not _direction_ok(direction, near):
-            continue
-        for album, scope, recording in _albums_of(db, track, wanted, gen, credits_only, types):
-            if album in rank and rank[album] < index:
-                found.setdefault(album, []).append(PairEvidence(_with_direction(ev, near), scope, recording))
+                earlier, later = (album, other) if rank[album] < rank[other] else (other, album)
+                near = ev.direction if earlier == album else _flip(ev.direction)
+                if rank[later] >= page.page_offset and _direction_ok(direction, near):
+                    evidence = PairEvidence(_with_direction(ev, near), scope, recording)
+                    folded.setdefault(later, []).append((earlier, evidence))
+    return folded
 
 
 def _tracks_of(db, album, wanted, gen, credits_only, types):

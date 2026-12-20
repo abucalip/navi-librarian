@@ -196,6 +196,59 @@ class ReaderGraphTests(GraphTestCase):
                     limits=Limits(max_depth=2, max_rows=200, page_size=2))
         return self.reader().connections_page(**{**args, **kw})
 
+    def test_dense_artist_first_page_contains_musicians_and_shared_credits(self):
+        self.sideman_store()
+        for i in range(510):
+            self.link(self.leader, self.ent("recording", f"Session {i}"), "instrument")
+        for recording in self.recordings:
+            self.link(self.leader, recording, "instrument")
+        person = self.ent("artist", "Relative")
+        self.link(self.leader, person, "married")
+        self.link(self.albums[0], person, "named after artist")
+        limits = Limits(max_depth=2, max_rows=500, page_size=50)
+        body = self.body(limits=limits, credits_only=True)
+        self.assertIsNone(body["truncated"])
+        self.assertEqual([h["depth"] for h in body["hops"]], [1, 1, 1, 2])
+        self.assertEqual(body["hops"][-1]["via_mbid"], "release_group-a")
+        musician = [e for e in body["edges"] if e["to"]["mbid"] == "artist-musician"]
+        self.assertEqual(len(musician), 3)
+        self.assertTrue(all(e["credit"] and e["evidence"][0]["track_mbid"] for e in musician))
+        unfiltered = self.body(limits=limits)
+        context = [e for e in unfiltered["edges"] if e["to"]["mbid"] == "artist-relative"]
+        self.assertEqual(len(context), 2)
+        self.assertFalse(any(e["credit"] or e["evidence"][0]["credit"] for e in context))
+
+    def test_track_only_player_reaches_album_then_bandmate(self):
+        self.leader = self.ent("artist", "Leader")
+        track = self.ent("recording", "Take")
+        album = self.ent("release", "Album")
+        self.link(self.leader, track, "instrument")
+        self.link(track, album, "track_on")
+        self.link(self.ent("artist", "Bandmate"), track, "vocal")
+        result = self.body(credits_only=True)
+        self.assertEqual([h["entity"]["mbid"] for h in result["hops"]], ["release-album", "artist-bandmate"])
+        self.assertEqual(result["edges"][0]["evidence"][0]["scope"], "recording")
+
+    def test_dense_direct_links_leave_space_for_album_people_across_pages(self):
+        self.leader = self.ent("artist", "Leader")
+        for i in range(8):
+            self.link(self.leader, self.ent("label", str(i)), "released_on")
+        album = self.ent("release", "First")
+        self.link(album, self.leader, "release_artist")
+        self.link(self.ent("artist", "Player"), album, "instrument")
+        limits = Limits(max_depth=2, max_rows=6, page_size=1)
+        names, cursor = [], None
+        while True:
+            page = self.body(limits=limits, cursor=cursor)
+            names.extend(h["entity"]["canonical_name"] for h in page["hops"])
+            cursor = page["next_cursor"]
+            if not cursor:
+                break
+        self.assertEqual(page["truncated"], "rows")
+        self.assertEqual(names[0], "First")
+        self.assertIn("Player", names)
+        self.assertEqual(len(names), len(set(names)))
+
     def test_the_legacy_body_is_unchanged_without_the_flag(self):
         self.sideman_store()
         legacy = self.body(include_graph=False)
