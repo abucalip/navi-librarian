@@ -316,7 +316,7 @@ def _flip(label: str) -> str:
 
 
 def _direction_ok(direction: str, near_label: str) -> bool:
-    return direction == "both" or direction == near_label
+    return direction in ("both", near_label)
 
 
 def _pair_order(p: PairEvidence):

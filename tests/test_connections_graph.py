@@ -80,7 +80,7 @@ class PairsTests(GraphTestCase):
 
     def test_pages_added_together_equal_one_single_page(self):
         self.sideman_store()
-        single, single_pairs = self.walk(limit=50)
+        _, single_pairs = self.walk(limit=50)
         for size in (1, 2, 3):
             with self.subTest(page_size=size):
                 merged, cursor = [], None
