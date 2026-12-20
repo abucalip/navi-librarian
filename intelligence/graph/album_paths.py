@@ -31,7 +31,7 @@ from typing import Any, Callable, Iterable
 from ..store import generations
 from ..store import repositories as repo
 from . import paths as artist_paths
-from .album_curation import album_group_key, album_type_rank
+from .album_curation import album_group_key, album_type_rank, original_album_dates
 from .paths import PathLimits, _REAL, _Names, _cg, _credited_names, _evidence
 
 ALBUM_PATH_KINDS = ("album_crew", "album_guests", "album_works", "album_room", "album_moment")
@@ -106,15 +106,16 @@ def _credit_targets(db: sqlite3.Connection, person: int, gen: int, start_id: int
 
 
 class _Dates:
-    """Earliest stored release date of an album, for ordering only (a missing date sorts last)."""
+    """Earliest original release date of an album (across its release group), for ordering and period checks."""
 
     def __init__(self, db: sqlite3.Connection):
-        self._db, self._memo = db, {}
+        self._db, self._memo, self._rg_cache = db, {}, {}
+        self._gen = generations.current_generation(db)
 
     def get(self, release_id: int) -> str:
         if release_id not in self._memo:
-            r = self._db.execute("SELECT date FROM release_facts WHERE entity_id = ?", (release_id,)).fetchone()
-            self._memo[release_id] = (r["date"] if r and r["date"] else "9999")
+            dated = original_album_dates(self._db, (release_id,), generation=self._gen, rg_cache=self._rg_cache)
+            self._memo[release_id] = dated.get(release_id) or "9999"
         return self._memo[release_id]
 
 

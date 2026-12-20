@@ -21,7 +21,7 @@ from typing import Any, Callable, Iterable
 
 from .public import public
 from ..graph import Limits, explore, is_credit, pairs_for_page
-from ..graph.album_curation import cached_artist_essentials
+from ..graph.album_curation import album_recorded_dates, cached_artist_essentials, original_album_dates
 from ..graph.traversal import Evidence, Hop, Page, Pair
 from ..store import generations
 from ..store import repositories as repo
@@ -122,8 +122,14 @@ class KnowledgeReader:
             if via not in mbids:
                 mbids[via] = (repo.get_entity(self._db, via) or {}).get("mbid")
             hops.append({**hop, "via_mbid": mbids[via]})
+        start_payload = {k: start.get(k) for k in ("id", "type", "mbid", "canonical_name", "owned")}
+        if start.get("type") in ("artist", "person", "group"):
+            from .pages import _life_span
+            life_span = _life_span(self._db, start["id"])
+            if life_span is not None:
+                start_payload["life_span"] = life_span
         body = {
-            "start": {k: start.get(k) for k in ("id", "type", "mbid", "canonical_name", "owned")},
+            "start": start_payload,
             "hops": hops,
             "next_cursor": walk["next_cursor"],
             "truncated": walk["truncated"],
@@ -153,7 +159,8 @@ class KnowledgeReader:
         edges = [self._edge(p, known) for p in pairs.pairs]
         arriving = ([start] if first_page else []) + [h["entity"] for h in hops]
         dates, unfinished = self._album_dates(
-            [e for e in arriving if e["type"] in ALBUM_TYPES], limits, folded_editions=page.folded_editions,
+            [e for e in arriving if e["type"] in ALBUM_TYPES], limits,
+            folded_editions=page.folded_editions, credit_editions=page.credit_editions,
         )
         edge_reasons = [pairs.truncated] if pairs.truncated else []
         date_reasons = ["time"] if unfinished else []
@@ -199,41 +206,34 @@ class KnowledgeReader:
         return {"from": end(pair.near_id), "to": end(pair.far_id), "credit": pair.credit, "evidence": evidence}
 
     def _album_dates(self, albums: list[dict[str, Any]], limits: Limits,
-                     folded_editions: dict[int, tuple[int, ...]] | None = None) -> tuple[list[dict[str, Any]], int]:
-        """Earliest stated MusicBrainz date per album (timeline logic), in batches; the count left unread at the time limit."""
-        from .timeline import album_dates
+                     folded_editions: dict[int, tuple[int, ...]] | None = None,
+                     credit_editions: dict[int, tuple[int, ...]] | None = None) -> tuple[list[dict[str, Any]], int]:
+        """Earliest original MusicBrainz date (and stated recording date when available) per album, in batches."""
         deadline, out = self._clock() + limits.max_seconds, []
         folded = folded_editions or {}
+        credits_map = credit_editions or {}
+        gen = generations.current_generation(self._db)
+        rg_cache: dict[int, int | None] = {}
         for at in range(0, len(albums), 100):
             if self._clock() > deadline:
                 return out, len(albums) - at
             chunk = albums[at:at + 100]
-            dated = album_dates(self._db, chunk)
-            extra_ids = [mid for album in chunk for mid in folded.get(album["id"], ()) if mid != album["id"]]
-            extra_dates = self._earliest_release_dates(extra_ids) if extra_ids else {}
+            chunk_ids = [a["id"] for a in chunk]
+            dated = original_album_dates(
+                self._db, chunk_ids, generation=gen, rg_cache=rg_cache, folded_editions=folded,
+            )
+            roots = {a["id"]: credits_map.get(a["id"]) or (a["id"],) for a in chunk}
+            recorded = album_recorded_dates(self._db, roots, generation=gen)
             for album in chunk:
-                candidates = [dated[album["id"]]]
-                for mid in folded.get(album["id"], ()):
-                    if mid in extra_dates:
-                        candidates.append(extra_dates[mid])
-                present = [d for d in candidates if d]
-                date = min(present) if present else None
-                out.append({"type": album["type"], "mbid": album["mbid"], "date": date, "precision": _precision(date)})
+                date = dated.get(album["id"])
+                entry: dict[str, Any] = {
+                    "type": album["type"], "mbid": album["mbid"], "date": date, "precision": _precision(date),
+                }
+                rec_date = recorded.get(album["id"])
+                if rec_date:
+                    entry["recorded_date"] = rec_date
+                out.append(entry)
         return out, 0
-
-    def _earliest_release_dates(self, release_ids: list[int]) -> dict[int, str]:
-        out: dict[int, str] = {}
-        ordered = sorted(set(release_ids))
-        for at in range(0, len(ordered), 500):
-            chunk = ordered[at:at + 500]
-            marks = ",".join("?" * len(chunk))
-            for row in self._db.execute(
-                f"SELECT entity_id, MIN(date) FROM release_facts "
-                f"WHERE date IS NOT NULL AND date != '' AND entity_id IN ({marks}) GROUP BY entity_id",
-                chunk,
-            ):
-                out[row[0]] = row[1]
-        return out
 
     def _coverage_of(self, hops: list[dict[str, Any]]) -> dict[str, Any]:
         status = slice_status(self._db, self._clock())

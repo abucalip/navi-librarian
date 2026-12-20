@@ -187,6 +187,11 @@
     },
     "start": {
       "canonical_name": "Example Artist",
+      "life_span": {
+        "begin": "1970",
+        "end": null,
+        "ended": false
+      },
       "mbid": "00000001-0000-4000-8000-000000000000",
       "owned": false,
       "type": "artist"

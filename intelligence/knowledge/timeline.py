@@ -75,27 +75,12 @@ def _album_date(db, album: dict[str, Any]) -> str | None:
 
 
 def album_dates(db, albums: list[dict[str, Any]]) -> dict[int, str | None]:
-    """:func:`_album_date` for many albums in a few reads: ``{album id: earliest stated date or None}``."""
-    ids_of: dict[int, list[int]] = {a["id"]: [a["id"]] for a in albums}
-    groups = [a["id"] for a in albums if a["type"] == "release_group"]
-    for chunk in _chunks(groups):
-        marks = ",".join("?" * len(chunk))
-        for row in db.execute(f"SELECT from_id, to_id FROM edges WHERE relation = ? AND to_id IN ({marks}) ORDER BY id",
-                              [REL_MEMBER_OF, *chunk]):
-            ids_of[row["to_id"]].append(row["from_id"])
-    every = sorted({i for ids in ids_of.values() for i in ids})
-    earliest: dict[int, str] = {}
-    for chunk in _chunks(every):
-        marks = ",".join("?" * len(chunk))
-        for row in db.execute(f"SELECT entity_id, MIN(date) FROM release_facts WHERE date IS NOT NULL AND date != '' "
-                              f"AND entity_id IN ({marks}) GROUP BY entity_id", chunk):
-            earliest[row[0]] = row[1]
-    return {album_id: min((earliest[i] for i in ids if i in earliest), default=None) for album_id, ids in ids_of.items()}
-
-
-def _chunks(ids: list[int], size: int = 500):
-    for start in range(0, len(ids), size):
-        yield ids[start:start + size]
+    """:func:`_album_date` for many albums in a few reads: ``{album id: earliest stated original date or None}``."""
+    from ..graph.album_curation import original_album_dates
+    from ..store.generations import current_generation
+    if not albums:
+        return {}
+    return original_album_dates(db, [a["id"] for a in albums], generation=current_generation(db))
 
 
 def _evidence(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
