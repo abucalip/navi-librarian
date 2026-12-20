@@ -1,0 +1,297 @@
+"""Edges among loaded nodes for GET /api/knowledge/connections?include_graph=true (Connections plan, Phase 1).
+
+Store-only checks of ``pairs_for_page`` and ``KnowledgeReader.connections_page``: a pair belongs to the page where
+its later endpoint arrives, pages added together equal one single page, retries are identical, and nothing is
+promoted to a credit. The routes and fixtures are checked in test_api_knowledge_routes.py and
+test_intelligence_contract_fixtures.py.
+"""
+import tempfile
+import unittest
+from pathlib import Path
+
+from intelligence.graph import Limits, explore, pairs_for_page
+from intelligence.knowledge import KnowledgeReader
+from intelligence.store import open_store
+from intelligence.store import repositories as repo
+
+DUMP = dict(evidence_class="source_explicit", match_quality="exact_mbid", source="musicbrainz_dump")
+
+
+class GraphTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.db = open_store(Path(self.tmp.name) / "intelligence.sqlite3")
+        self.addCleanup(self.db.close)
+
+    def ent(self, kind, name, mbid=None, **kw):
+        return repo.upsert_entity(self.db, kind, name, mbid=mbid or f"{kind}-{name}".lower(), **kw)[0]
+
+    def link(self, a, b, relation, **kw):
+        return repo.add_edge(self.db, a, b, relation, **{**DUMP, **kw})[0]
+
+    def sideman_store(self):
+        """A leader on three albums; one musician credited on a recording of each, on top of the leader's credits."""
+        self.leader = self.ent("artist", "Leader")
+        self.albums = [self.ent("release_group", n) for n in ("A", "B", "C")]
+        names = dict(zip(self.albums, "ABC"))
+        self.musician = self.ent("artist", "Musician")
+        self.recordings = []
+        for album in self.albums:
+            self.link(self.leader, album, "producer")
+            rec = self.ent("recording", f"Take {names[album]}")
+            self.recordings.append(rec)
+            self.link(rec, album, "part_of_release")
+            self.link(self.musician, rec, "instrument", role="piano")
+
+    def walk(self, limit=2, cursor=None, **kw):
+        flags = {"collapse_tracks": True, **kw}
+        limits = Limits(max_depth=2, max_rows=200, page_size=limit)
+        page = explore(self.db, self.leader, limits=limits, cursor=cursor, **flags)
+        return page, pairs_for_page(self.db, page, limits=limits, **flags)
+
+    def reader(self):
+        return KnowledgeReader(self.db, clock=lambda: 0.0)
+
+    def key(self, pair):
+        return pair.near_id, pair.far_id
+
+
+class PairsTests(GraphTestCase):
+    def test_a_musician_on_three_albums_across_two_pages_gives_three_pairs(self):
+        self.sideman_store()
+        first, first_pairs = self.walk()
+        second, second_pairs = self.walk(cursor=first.next_cursor)
+        self.assertEqual([h.entity_id for h in first.hops], self.albums[:2])
+        self.assertEqual([h.entity_id for h in second.hops], [self.albums[2], self.musician])
+        # Page one: only the leader's links; the musician has not arrived yet, so nothing waits on a future endpoint.
+        self.assertEqual({self.key(p) for p in first_pairs.pairs}, {(self.leader, a) for a in self.albums[:2]})
+        # Page two: the leader's third album, then every musician pair, two of them to albums of the earlier page.
+        self.assertEqual({self.key(p) for p in second_pairs.pairs},
+                         {(self.leader, self.albums[2])} | {(a, self.musician) for a in self.albums})
+        tracks = sorted(e.track_id for p in second_pairs.pairs if p.far_id == self.musician
+                        for e in p.evidence)
+        self.assertEqual(tracks, sorted(self.recordings))
+        for p in second_pairs.pairs:
+            if p.far_id == self.musician:
+                (only,) = p.evidence
+                self.assertEqual((only.scope, only.evidence.role, only.evidence.direction), ("recording", "piano", "in"))
+                self.assertTrue(p.credit)
+
+    def test_pages_added_together_equal_one_single_page(self):
+        self.sideman_store()
+        single, single_pairs = self.walk(limit=50)
+        for size in (1, 2, 3):
+            with self.subTest(page_size=size):
+                merged, cursor = [], None
+                while True:
+                    page, pairs = self.walk(limit=size, cursor=cursor)
+                    merged.extend(pairs.pairs)
+                    cursor = page.next_cursor
+                    if cursor is None:
+                        break
+                self.assertEqual(merged, list(single_pairs.pairs))
+                self.assertEqual(len({self.key(p) for p in merged}), len(merged), "a pair is never returned twice")
+
+    def test_retrying_a_cursor_returns_the_same_pairs(self):
+        self.sideman_store()
+        first, _ = self.walk()
+        self.assertEqual(self.walk(cursor=first.next_cursor)[1], self.walk(cursor=first.next_cursor)[1])
+        self.assertEqual(self.walk()[1], self.walk()[1])
+
+    def test_multiple_roles_and_sources_stay_distinct(self):
+        self.sideman_store()
+        self.link(self.musician, self.recordings[0], "vocal", role="backing vocals")
+        self.link(self.musician, self.recordings[0], "instrument", role="piano", source="library_tag")
+        self.link(self.musician, self.albums[0], "producer")  # stated on the album itself
+        _, pairs = self.walk(limit=50)
+        (pair,) = [p for p in pairs.pairs if self.key(p) == (self.albums[0], self.musician)]
+        seen = {(e.scope, e.evidence.relation, e.evidence.role, e.evidence.source) for e in pair.evidence}
+        self.assertEqual(seen, {("recording", "instrument", "piano", "musicbrainz_dump"),
+                                ("recording", "vocal", "backing vocals", "musicbrainz_dump"),
+                                ("recording", "instrument", "piano", "library_tag"),
+                                ("direct", "producer", None, "musicbrainz_dump")})
+
+    def test_a_credit_on_a_work_carries_the_recording_it_was_reached_through(self):
+        self.sideman_store()
+        work = self.ent("work", "Song")
+        writer = self.ent("artist", "Writer")
+        self.link(self.recordings[0], work, "performance")
+        self.link(writer, work, "composer")
+        _, pairs = self.walk(limit=50)
+        (pair,) = [p for p in pairs.pairs if self.key(p) == (self.albums[0], writer)]
+        (only,) = pair.evidence
+        self.assertEqual((only.scope, only.track_id, only.evidence.relation), ("work", self.recordings[0], "composer"))
+
+    def test_non_credit_links_are_kept_apart_and_filtered_by_credits_only(self):
+        self.sideman_store()
+        self.link(self.musician, self.albums[1], "similar", evidence_class="inferred", match_quality="exact_mbid")
+        self.link(self.musician, self.albums[2], "mentioned", match_quality="fuzzy_unconfirmed")
+        _, every = self.walk(limit=50)
+        inferred = [p for p in every.pairs if self.key(p) == (self.albums[1], self.musician)][0]
+        self.assertTrue(inferred.credit, "the recording credit is still a credit")
+        self.assertEqual(sorted(e.evidence.evidence_class for e in inferred.evidence), ["inferred", "source_explicit"])
+        weak = [p for p in every.pairs if self.key(p) == (self.albums[2], self.musician)][0]
+        self.assertEqual(sorted(e.evidence.match_quality for e in weak.evidence), ["exact_mbid", "fuzzy_unconfirmed"])
+        _, credits = self.walk(limit=50, credits_only=True)
+        for p in credits.pairs:
+            self.assertTrue(all(e.evidence.evidence_class != "inferred" for e in p.evidence))
+            self.assertTrue(all(e.evidence.match_quality != "fuzzy_unconfirmed" for e in p.evidence))
+
+    def test_an_inferred_only_link_is_never_a_credit(self):
+        a, b = self.ent("artist", "P"), self.ent("artist", "Q")
+        self.link(a, b, "similar", evidence_class="inferred")
+        page = explore(self.db, a)
+        (pair,) = pairs_for_page(self.db, page).pairs
+        self.assertFalse(pair.credit)
+        self.assertEqual(pairs_for_page(self.db, explore(self.db, a, credits_only=True), credits_only=True).pairs, ())
+
+    def test_relation_and_direction_filters_follow_the_walk(self):
+        self.sideman_store()
+        _, only = self.walk(limit=50, relations=["producer"], collapse_tracks=False)
+        self.assertEqual({self.key(p) for p in only.pairs}, {(self.leader, a) for a in self.albums})
+        # "in" keeps edges that arrive at the endpoint the walk reached first: the leader produced the albums, so none.
+        _, arriving = self.walk(limit=50, direction="in", collapse_tracks=False)
+        self.assertFalse([p for p in arriving.pairs if p.near_id == self.leader])
+        _, leaving = self.walk(limit=50, direction="out", collapse_tracks=False)
+        self.assertEqual({self.key(p) for p in leaving.pairs if p.near_id == self.leader},
+                         {(self.leader, a) for a in self.albums})
+
+    def test_without_collapsing_tracks_a_recording_is_its_own_node(self):
+        self.sideman_store()
+        page = explore(self.db, self.albums[0], limits=Limits(max_depth=1))
+        pairs = pairs_for_page(self.db, page, limits=Limits(max_depth=1))
+        self.assertEqual({self.key(p) for p in pairs.pairs},
+                         {(self.albums[0], self.leader), (self.albums[0], self.recordings[0])})
+
+    def test_the_pair_cap_reports_partial_and_stops_deterministically(self):
+        self.sideman_store()
+        page, _ = self.walk(limit=50)
+        capped = pairs_for_page(self.db, page, limits=Limits(max_depth=2), collapse_tracks=True, max_pairs=4)
+        full = pairs_for_page(self.db, page, limits=Limits(max_depth=2), collapse_tracks=True)
+        self.assertEqual(capped.truncated, "edge_cap")
+        self.assertEqual(capped.pairs, full.pairs[:4])
+        self.assertLess(capped.checked, capped.total)
+        self.assertIsNone(full.truncated)
+
+    def test_the_time_cap_reports_partial(self):
+        self.sideman_store()
+        page, _ = self.walk(limit=50)
+        ticks = iter(range(100))
+        result = pairs_for_page(self.db, page, limits=Limits(max_seconds=1.5), collapse_tracks=True,
+                                clock=lambda: next(ticks))
+        self.assertEqual(result.truncated, "time")
+        self.assertLess(result.checked, result.total)
+
+    def test_reading_pairs_writes_nothing(self):
+        self.sideman_store()
+        before = list(self.db.iterdump())
+        self.walk(limit=50)
+        self.assertEqual(before, list(self.db.iterdump()))
+
+
+class ReaderGraphTests(GraphTestCase):
+    def body(self, **kw):
+        args = dict(mbid="artist-leader", type="artist", collapse_tracks=True, include_graph=True,
+                    limits=Limits(max_depth=2, max_rows=200, page_size=2))
+        return self.reader().connections_page(**{**args, **kw})
+
+    def test_the_legacy_body_is_unchanged_without_the_flag(self):
+        self.sideman_store()
+        legacy = self.body(include_graph=False)
+        self.assertEqual(set(legacy), {"start", "hops", "next_cursor", "truncated", "sources"})
+        graph = self.body()
+        self.assertEqual({k: v for k, v in graph.items() if k in legacy}, legacy)
+        self.assertEqual(set(graph) - set(legacy), {"edges", "album_dates", "graph_coverage"})
+
+    def test_pages_merge_to_the_single_page_body(self):
+        self.sideman_store()
+        single = self.body(limits=Limits(max_depth=2, max_rows=200, page_size=50))
+        one = self.body()
+        two = self.body(cursor=one["next_cursor"])
+        self.assertEqual(one["edges"] + two["edges"], single["edges"])
+        self.assertEqual(one["album_dates"] + two["album_dates"], single["album_dates"])
+        self.assertEqual(two, self.body(cursor=one["next_cursor"]), "a retried page is identical")
+
+    def test_one_musician_three_pairs_all_distinct_evidence(self):
+        self.sideman_store()
+        two = self.body(cursor=self.body()["next_cursor"])
+        musician = [e for e in two["edges"] if e["to"]["mbid"] == "artist-musician"]
+        self.assertEqual([e["from"] for e in musician],
+                         [{"type": "release_group", "mbid": f"release_group-{n}"} for n in "abc"])
+        tracks = [e["evidence"][0]["track"] for e in musician]
+        self.assertEqual(tracks, ["Take A", "Take B", "Take C"])
+        self.assertEqual(len({e["evidence"][0]["track_mbid"] for e in musician}), 3)
+        for edge in musician:
+            (ev,) = edge["evidence"]
+            self.assertEqual((ev["scope"], ev["role"], ev["direction"], ev["credit"]), ("recording", "piano", "in", True))
+            self.assertEqual(ev["source"], "musicbrainz_dump")
+        self.assertNotIn("'id'", str(two))
+
+    def test_duplicate_editions_share_one_album_date_and_unknown_dates_are_null(self):
+        self.sideman_store()
+        for name, date in (("A1", "1999-03-02"), ("A2", "1998-11"), ("A3", "")):
+            edition = self.ent("release", name)
+            self.link(edition, self.albums[0], "member_of")
+            with self.db:
+                self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (edition, date))
+        with self.db:
+            self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, '1960')", (self.albums[1],))
+        body = self.body(limits=Limits(max_depth=1, max_rows=200, page_size=50))
+        dates = {d["mbid"]: (d["date"], d["precision"]) for d in body["album_dates"]}
+        self.assertEqual(dates["release_group-a"], ("1998-11", "month"), "earliest known across editions")
+        self.assertEqual(dates["release_group-b"], ("1960", "year"))
+        self.assertEqual(dates["release_group-c"], (None, None))
+        self.assertEqual(len(body["album_dates"]), 3, "one entry per displayed album, never per edition")
+        self.assertEqual(body["graph_coverage"]["dates"], {
+            "complete": True, "reasons": [], "albums": 3, "dated": 2, "unknown": 1, "unfinished": 0})
+        self.assertEqual(body["graph_coverage"]["edges"], {"complete": True, "reasons": [], "checked": 3, "loaded": 3})
+
+    def test_dates_match_the_timeline_logic_and_come_with_the_page_they_arrive_on(self):
+        from intelligence.knowledge.timeline import _album_date
+        self.sideman_store()
+        with self.db:
+            for album, date in zip(self.albums, ("1959-08-17", "1964", "")):
+                self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (album, date))
+        one = self.body()
+        two = self.body(cursor=one["next_cursor"])
+        self.assertEqual([d["mbid"] for d in one["album_dates"]], ["release_group-a", "release_group-b"])
+        self.assertEqual([d["mbid"] for d in two["album_dates"]], ["release_group-c"])
+        for album in self.albums:
+            entity = repo.get_entity(self.db, album)
+            body = one if album in self.albums[:2] else two
+            row = next(d for d in body["album_dates"] if d["mbid"] == entity["mbid"])
+            self.assertEqual(row["date"], _album_date(self.db, entity))
+
+    def test_an_album_start_is_dated_on_the_first_page_only(self):
+        self.sideman_store()
+        first = self.reader().connections_page(mbid="release_group-a", type="release_group", include_graph=True,
+                                               limits=Limits(max_depth=1, page_size=1), collapse_tracks=True)
+        self.assertEqual([d["mbid"] for d in first["album_dates"]], ["release_group-a"])
+        self.assertIsNotNone(first["next_cursor"])
+        later = self.reader().connections_page(mbid="release_group-a", type="release_group", include_graph=True,
+                                               limits=Limits(max_depth=1, page_size=1), collapse_tracks=True,
+                                               cursor=first["next_cursor"])
+        self.assertEqual(later["album_dates"], [])
+
+    def test_unfinished_date_lookups_are_counted_apart_from_unknown_dates(self):
+        ticks = iter(range(1000))
+        reader = KnowledgeReader(self.db, clock=lambda: next(ticks) * 10.0)
+        albums = [{"id": self.ent("release_group", f"G{i}"), "type": "release_group", "mbid": f"g{i}"} for i in range(150)]
+        dates, unfinished = reader._album_dates(albums, Limits(max_seconds=15.0))
+        self.assertEqual((len(dates), unfinished), (100, 50))
+        self.assertTrue(all(d["date"] is None for d in dates))
+
+    def test_a_time_limited_page_says_which_lookup_stopped(self):
+        self.sideman_store()
+        ticks = iter(range(1000))
+        reader = KnowledgeReader(self.db, clock=lambda: next(ticks) * 10.0)
+        body = reader.connections_page(mbid="artist-leader", type="artist", include_graph=True, collapse_tracks=True,
+                                       limits=Limits(max_depth=2, max_rows=200, page_size=50, max_seconds=15.0))
+        edges = body["graph_coverage"]["edges"]
+        self.assertEqual((edges["complete"], edges["reasons"]), (False, ["time"]))
+        self.assertLess(edges["checked"], edges["loaded"])
+
+
+if __name__ == "__main__":
+    unittest.main()

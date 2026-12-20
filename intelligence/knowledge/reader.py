@@ -20,14 +20,21 @@ import time
 from typing import Any, Callable, Iterable
 
 from .public import public
-from ..graph import Limits, explore
-from ..graph.traversal import Evidence, Hop
+from ..graph import Limits, explore, is_credit, pairs_for_page
+from ..graph.traversal import Evidence, Hop, Page, Pair
 from ..store import generations
 from ..store import repositories as repo
 
 SLICE_SOURCE = "musicbrainz_dump"
 SLICE_META_PREFIX = "musicbrainz_slice."
 PROFILE_RELATIONSHIPS = 50
+ALBUM_TYPES = ("release", "release_group")
+_PRECISION = {4: "year", 7: "month", 10: "day"}
+
+
+def _precision(date: str | None) -> str | None:
+    """How much of the date MusicBrainz states: year, month or day (null when there is none)."""
+    return _PRECISION.get(len(date)) if date else None
 
 
 def slice_status(db: sqlite3.Connection, now: float | None = None) -> dict[str, Any]:
@@ -72,9 +79,14 @@ class KnowledgeReader:
                     direction: str = "both", limits: Limits = Limits(), cursor: str | None = None,
                     collapse_tracks: bool = False) -> dict[str, Any]:
         """Bounded walk from an entity (see :func:`intelligence.graph.explore`), with names and provenance."""
+        return self._walk(entity_id, credits_only=credits_only, relations=relations, direction=direction,
+                          limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)[1]
+
+    def _walk(self, entity_id: int, *, credits_only: bool, relations: Iterable[str] | None, direction: str,
+              limits: Limits, cursor: str | None, collapse_tracks: bool) -> tuple[Page, dict[str, Any]]:
         page = explore(self._db, entity_id, relations=relations, direction=direction,
                        credits_only=credits_only, limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
-        return {
+        return page, {
             "hops": [self._hop(h) for h in page.hops],
             "next_cursor": page.next_cursor,
             "truncated": page.truncated,
@@ -83,15 +95,17 @@ class KnowledgeReader:
     def connections_page(self, *, id: int | None = None, mbid: str | None = None, navidrome_id: str | None = None,
                          type: str | None = None, credits_only: bool = False, relations: Iterable[str] | None = None,
                          direction: str = "both", limits: Limits = Limits(), cursor: str | None = None,
-                         collapse_tracks: bool = False) -> dict[str, Any] | None:
+                         collapse_tracks: bool = False, include_graph: bool = False) -> dict[str, Any] | None:
         """Public bounded walk from one entity; each hop names the entity one step closer by ``via_mbid``.
 
-        None when the start is unknown. A bad cursor or direction raises ``ValueError``.
+        None when the start is unknown. A bad cursor or direction raises ``ValueError``. With
+        ``include_graph`` the body also carries ``edges``, ``album_dates`` and ``graph_coverage`` for the
+        nodes of this page (see :meth:`_graph`); without it the body is exactly the legacy one.
         """
         start = self.entity(type, id=id, mbid=mbid, navidrome_id=navidrome_id)
         if start is None:
             return None
-        walk = self.connections(start["id"], credits_only=credits_only, relations=relations, direction=direction,
+        page, walk = self._walk(start["id"], credits_only=credits_only, relations=relations, direction=direction,
                                 limits=limits, cursor=cursor, collapse_tracks=collapse_tracks)
         mbids = {start["id"]: start.get("mbid")}
         hops = []
@@ -100,13 +114,93 @@ class KnowledgeReader:
             if via not in mbids:
                 mbids[via] = (repo.get_entity(self._db, via) or {}).get("mbid")
             hops.append({**hop, "via_mbid": mbids[via]})
-        return public({
+        body = {
             "start": {k: start.get(k) for k in ("id", "type", "mbid", "canonical_name", "owned")},
             "hops": hops,
             "next_cursor": walk["next_cursor"],
             "truncated": walk["truncated"],
             "sources": {SLICE_SOURCE: self._coverage_of(hops)},
-        })
+        }
+        if include_graph:
+            body.update(self._graph(start, page, hops, cursor is None, credits_only=credits_only,
+                                    relations=relations, direction=direction, limits=limits,
+                                    collapse_tracks=collapse_tracks))
+        return public(body)
+
+    def _graph(self, start: dict[str, Any], page: Page, hops: list[dict[str, Any]], first_page: bool, *,
+               credits_only: bool, relations: Iterable[str] | None, direction: str, limits: Limits,
+               collapse_tracks: bool) -> dict[str, Any]:
+        """``edges``, ``album_dates`` and ``graph_coverage`` for the nodes that arrive on this page.
+
+        A pair is returned with the page where its later endpoint arrives (links to earlier pages
+        included), so pages added together equal one single page and a retried page is identical.
+        Album dates are returned for the albums that arrive here; the start counts on the first page.
+        Reads the store only: no provider call and no per-album request.
+        """
+        pairs = pairs_for_page(self._db, page, relations=relations, direction=direction, credits_only=credits_only,
+                               collapse_tracks=collapse_tracks, limits=limits, clock=self._clock)
+        needed = {i for p in pairs.pairs for i in (p.near_id, p.far_id)}
+        needed.update(e.track_id for p in pairs.pairs for e in p.evidence if e.track_id is not None)
+        known = self._entities_by_id(needed)
+        edges = [self._edge(p, known) for p in pairs.pairs]
+        arriving = ([start] if first_page else []) + [h["entity"] for h in hops]
+        dates, unfinished = self._album_dates([e for e in arriving if e["type"] in ALBUM_TYPES], limits)
+        edge_reasons = [pairs.truncated] if pairs.truncated else []
+        date_reasons = ["time"] if unfinished else []
+        return {
+            "edges": edges,
+            "album_dates": dates,
+            "graph_coverage": {
+                "edges": {"complete": not edge_reasons, "reasons": edge_reasons,
+                          "checked": pairs.checked, "loaded": pairs.total},
+                "dates": {"complete": not date_reasons, "reasons": date_reasons, "albums": len(dates) + unfinished,
+                          "dated": sum(1 for d in dates if d["date"]), "unknown": sum(1 for d in dates if not d["date"]),
+                          "unfinished": unfinished},
+            },
+        }
+
+    def _entities_by_id(self, ids: set[int]) -> dict[int, dict[str, Any]]:
+        found: dict[int, dict[str, Any]] = {}
+        ordered = sorted(ids)
+        for at in range(0, len(ordered), 500):
+            chunk = ordered[at:at + 500]
+            marks = ",".join("?" * len(chunk))
+            for row in self._db.execute(
+                    f"SELECT id, type, mbid, canonical_name FROM entities WHERE id IN ({marks})", chunk):
+                found[row["id"]] = dict(row)
+        return found
+
+    @staticmethod
+    def _edge(pair: Pair, known: dict[int, dict[str, Any]]) -> dict[str, Any]:
+        end = lambda i: {"type": known[i]["type"], "mbid": known[i]["mbid"]}  # noqa: E731
+        album_pair = any(known[i]["type"] in ALBUM_TYPES for i in (pair.near_id, pair.far_id))
+        evidence: list[dict[str, Any]] = []
+        for pe in pair.evidence:
+            e = pe.evidence
+            track = known.get(pe.track_id) if pe.track_id is not None else None
+            row = {"relation": e.relation, "role": e.role,
+                   "scope": "album" if pe.scope == "direct" and album_pair else pe.scope,
+                   "track": track["canonical_name"] if track else None, "track_mbid": track["mbid"] if track else None,
+                   "direction": e.direction, "source": e.source, "source_url": e.source_url,
+                   "evidence_class": e.evidence_class, "match_quality": e.match_quality, "credit": is_credit(e),
+                   "valid_from": e.valid_from, "valid_to": e.valid_to}
+            if row not in evidence:
+                evidence.append(row)
+        return {"from": end(pair.near_id), "to": end(pair.far_id), "credit": pair.credit, "evidence": evidence}
+
+    def _album_dates(self, albums: list[dict[str, Any]], limits: Limits) -> tuple[list[dict[str, Any]], int]:
+        """Earliest stated MusicBrainz date per album (timeline logic), in batches; the count left unread at the time limit."""
+        from .timeline import album_dates
+        deadline, out = self._clock() + limits.max_seconds, []
+        for at in range(0, len(albums), 100):
+            if self._clock() > deadline:
+                return out, len(albums) - at
+            chunk = albums[at:at + 100]
+            dated = album_dates(self._db, chunk)
+            for album in chunk:
+                date = dated[album["id"]]
+                out.append({"type": album["type"], "mbid": album["mbid"], "date": date, "precision": _precision(date)})
+        return out, 0
 
     def _coverage_of(self, hops: list[dict[str, Any]]) -> dict[str, Any]:
         status = slice_status(self._db, self._clock())

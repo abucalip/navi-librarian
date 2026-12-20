@@ -72,6 +72,10 @@ class Page:
     next_cursor: str | None
     # Why the walk stopped early: "rows", "time", or None when it ran out of graph or depth.
     truncated: str | None
+    # Walk order of the nodes loaded so far: the start, then every hop up to the end of this page.
+    # ``loaded[page_offset:]`` are this page's hops. Used to find edges among loaded nodes.
+    loaded: tuple[int, ...] = ()
+    page_offset: int = 0
 
 
 def is_credit(evidence: Evidence) -> bool:
@@ -170,7 +174,9 @@ def explore(
         start = next((i for i, h in enumerate(ordered) if (h.depth, h.entity_id) > after), len(ordered))
     page = ordered[start:start + limits.page_size]
     more = start + limits.page_size < len(ordered)
-    return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated)
+    loaded = (start_id, *(h.entity_id for h in ordered[:start + len(page)]))
+    return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated,
+                loaded, 1 + start)
 
 
 def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) -> str:
@@ -217,3 +223,184 @@ def _decode_cursor(cursor: str | None) -> tuple[int, int] | None:
         return int(depth), int(entity_id)
     except (binascii.Error, ValueError, UnicodeDecodeError) as exc:
         raise ValueError("invalid cursor") from exc
+
+
+# ---------------------------------------------------------------- edges among loaded nodes
+MAX_GRAPH_EDGES = 1000  # pairs returned for one page; more is reported as partial, never silently cut
+SCOPES = ("direct", "recording", "work")
+
+
+@dataclass(frozen=True)
+class PairEvidence:
+    evidence: Evidence  # ``direction`` is relative to the pair's ``near_id`` endpoint
+    scope: str  # "direct" (between the two endpoints), "recording" or "work" (stated on an album's track)
+    track_id: int | None  # the album's recording the credit was stated on, when scope is not "direct"
+
+
+@dataclass(frozen=True)
+class Pair:
+    near_id: int  # the endpoint reached first by the walk (the start is first)
+    far_id: int
+    evidence: tuple[PairEvidence, ...]
+
+    @property
+    def credit(self) -> bool:
+        return any(is_credit(p.evidence) for p in self.evidence)
+
+
+@dataclass(frozen=True)
+class PairPage:
+    pairs: tuple[Pair, ...]
+    # None when every hop of the page was checked; "edge_cap" or "time" when the page stopped early.
+    truncated: str | None
+    checked: int  # hops of the page whose pairs were read
+    total: int  # hops on the page
+
+
+def pairs_for_page(
+    db: sqlite3.Connection,
+    page: Page,
+    *,
+    relations: Iterable[str] | None = None,
+    direction: str = "both",
+    credits_only: bool = False,
+    collapse_tracks: bool = False,
+    generation: int | None = None,
+    limits: Limits = Limits(),
+    max_pairs: int = MAX_GRAPH_EDGES,
+    clock: Callable[[], float] = time.monotonic,
+) -> PairPage:
+    """Every supported link between each hop of ``page`` and the nodes loaded before it (start included).
+
+    A pair belongs to the page where its later endpoint arrives in walk order, so pages added together
+    equal one single page and a retried page returns the same pairs. Links to nodes the walk has not
+    reached yet are never required. The filters are those of :func:`explore`; ``direction`` is read
+    relative to the endpoint the walk reached first. With ``collapse_tracks`` an album also pairs with
+    whoever is credited on its recordings or their works, keeping the track on the evidence.
+    Reads the store only.
+    """
+    if direction not in DIRECTIONS:
+        raise ValueError(f"direction must be one of {DIRECTIONS}")
+    gen = generation if generation is not None else current_generation(db)
+    wanted = frozenset(relations) if relations is not None else None
+    rank = {entity_id: i for i, entity_id in enumerate(page.loaded)}
+    types: dict[int, str] = {}
+    deadline = clock() + limits.max_seconds
+    pairs: list[Pair] = []
+    truncated: str | None = None
+    checked = 0
+    for index in range(page.page_offset, len(page.loaded)):
+        if clock() > deadline:
+            truncated = "time"
+            break
+        node = page.loaded[index]
+        found: dict[int, list[PairEvidence]] = {}
+        _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found)
+        if collapse_tracks:
+            _folded_pairs(db, node, index, rank, wanted, gen, credits_only, direction, types, found)
+        node_pairs = [Pair(page.loaded[min(rank[other], index)], page.loaded[max(rank[other], index)],
+                           tuple(sorted(evs, key=_pair_order)))
+                      for other, evs in sorted(found.items(), key=lambda kv: rank[kv[0]])]
+        room = max_pairs - len(pairs)
+        if len(node_pairs) > room:
+            pairs.extend(node_pairs[:room])
+            truncated = "edge_cap"
+            break
+        pairs.extend(node_pairs)
+        checked += 1
+    return PairPage(tuple(pairs), truncated, checked, len(page.loaded) - page.page_offset)
+
+
+def _flip(label: str) -> str:
+    return "in" if label == "out" else "out"
+
+
+def _direction_ok(direction: str, near_label: str) -> bool:
+    return direction == "both" or direction == near_label
+
+
+def _pair_order(p: PairEvidence):
+    return (SCOPES.index(p.scope), p.track_id or 0, p.evidence.edge_id, p.evidence.direction)
+
+
+def _direct_pairs(db, node, index, rank, wanted, gen, credits_only, direction, found):
+    for other, ev in _edges_at(db, node, "both", wanted, gen, credits_only):
+        if other not in rank or rank[other] >= index:
+            continue
+        near = _flip(ev.direction)  # ``ev`` is relative to the later endpoint ``node``
+        if _direction_ok(direction, near):
+            found.setdefault(other, []).append(PairEvidence(_with_direction(ev, near), "direct", None))
+
+
+def _with_direction(ev: Evidence, direction: str) -> Evidence:
+    return Evidence(ev.edge_id, ev.relation, ev.role, direction, ev.evidence_class, ev.match_quality,
+                    ev.source, ev.source_url, ev.valid_from, ev.valid_to)
+
+
+def _folded_pairs(db, node, index, rank, wanted, gen, credits_only, direction, types, found):
+    """Credits stated on an album's tracks, as the walk folds them onto the album."""
+    kind = _entity_type(db, node, types)
+    if kind in _ALBUM_TYPES:
+        # The album is the later endpoint; a credit's label is read from the track, which stands for the album.
+        for track, scope, recording in _tracks_of(db, node, wanted, gen, credits_only, types):
+            for other, ev in _edges_at(db, track, "both", wanted, gen, credits_only):
+                if _entity_type(db, other, types) in _TRACK_TYPES or other not in rank or rank[other] >= index:
+                    continue
+                near = _flip(ev.direction)
+                if _direction_ok(direction, near):
+                    found.setdefault(other, []).append(PairEvidence(_with_direction(ev, near), scope, recording))
+        return
+    if kind in _TRACK_TYPES:
+        return
+    # The node is the later endpoint and not an album: earlier albums whose tracks it is credited on.
+    for track, ev in _edges_at(db, node, "both", wanted, gen, credits_only):
+        if _entity_type(db, track, types) not in _TRACK_TYPES:
+            continue
+        near = _flip(ev.direction)  # the album, reached first, is the near endpoint
+        if not _direction_ok(direction, near):
+            continue
+        for album, scope, recording in _albums_of(db, track, wanted, gen, credits_only, types):
+            if album in rank and rank[album] < index:
+                found.setdefault(album, []).append(PairEvidence(_with_direction(ev, near), scope, recording))
+
+
+def _tracks_of(db, album, wanted, gen, credits_only, types):
+    """(track id, scope, recording id) for the album's recordings and the works they perform.
+
+    Membership links ignore ``direction`` (a recording belongs to its album whichever way it is stored).
+    A work is reached only from a recording of this album, never from another recording of the work.
+    """
+    out, queue, seen = [], [], {album}
+    for neighbour, _ in _edges_at(db, album, "both", wanted, gen, credits_only):
+        if _entity_type(db, neighbour, types) in _TRACK_TYPES and neighbour not in seen:
+            seen.add(neighbour)
+            queue.append((neighbour, neighbour))
+    while queue:
+        track, recording = queue.pop(0)
+        kind = _entity_type(db, track, types)
+        out.append((track, "recording" if kind == "recording" else "work", recording))
+        if kind == "recording":
+            for neighbour, _ in _edges_at(db, track, "both", wanted, gen, credits_only):
+                if _entity_type(db, neighbour, types) == "work" and neighbour not in seen:
+                    seen.add(neighbour)
+                    queue.append((neighbour, track))
+    return out
+
+
+def _albums_of(db, track, wanted, gen, credits_only, types):
+    """(album id, scope, recording id) for the albums a credited recording, or work's recording, appears on.
+
+    Mirrors :func:`_tracks_of`: a work reaches an album once, through the first recording that links it.
+    """
+    if _entity_type(db, track, types) == "recording":
+        recordings, scope = [track], "recording"
+    else:
+        recordings = [n for n, _ in _edges_at(db, track, "both", wanted, gen, credits_only)
+                      if _entity_type(db, n, types) == "recording"]
+        scope = "work"
+    done: set[int] = set()
+    for recording in recordings:
+        for album, _ in _edges_at(db, recording, "both", wanted, gen, credits_only):
+            if _entity_type(db, album, types) in _ALBUM_TYPES and (scope == "recording" or album not in done):
+                done.add(album)
+                yield album, scope, recording

@@ -201,6 +201,49 @@ class KnowledgeRoutes(unittest.TestCase):
         }).json()
         self.assertEqual(sorted(h["entity"]["mbid"] for h in collapsed["hops"]), ["a-gid", "b-gid"])
 
+    def test_connections_include_graph_is_opt_in_and_leaves_the_legacy_body_byte_identical(self):
+        self._link()
+        params = {"mbid": "a-gid", "type": "artist"}
+        legacy = self.client.get("/api/knowledge/connections", params=params)
+        explicit_off = self.client.get("/api/knowledge/connections", params={**params, "include_graph": "false"})
+        self.assertEqual(legacy.content, explicit_off.content)
+        self.assertNotIn("edges", legacy.json())
+        graph = self.client.get("/api/knowledge/connections", params={**params, "include_graph": "true"}).json()
+        self.assertEqual([h["entity"]["mbid"] for h in graph["hops"]], ["r-gid"])
+        (edge,) = graph["edges"]
+        self.assertEqual((edge["from"], edge["to"]), ({"type": "artist", "mbid": "a-gid"}, {"type": "recording", "mbid": "r-gid"}))
+        self.assertEqual(sorted(e["role"] for e in edge["evidence"]), ["exec", "guitar"])
+        self.assertEqual(graph["album_dates"], [])
+        self.assertTrue(graph["graph_coverage"]["edges"]["complete"])
+
+    def test_connections_include_graph_pages_and_retries_with_a_cursor(self):
+        self._link()
+        db = open_store(Path(self.tmp.name) / STORE_FILE)
+        repo.add_edge(db, self.artist, self.group, "producer", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        repo.add_edge(db, self.recording, self.group, "part_of_release", source="musicbrainz_dump",
+                      evidence_class="source_explicit", match_quality="exact_mbid")
+        db.close()
+        get = lambda **kw: self.client.get("/api/knowledge/connections", params={  # noqa: E731
+            "mbid": "a-gid", "type": "artist", "include_graph": "true", "depth": 2, **kw}).json()
+        single = get(limit=50)
+        one = get(limit=1)
+        two = get(limit=1, cursor=one["next_cursor"])
+        self.assertEqual(get(limit=1, cursor=one["next_cursor"]), two)
+        self.assertEqual(one["edges"] + two["edges"], single["edges"])
+        self.assertEqual(one["album_dates"] + two["album_dates"], single["album_dates"])
+        self.assertIn("recording", {e["to"]["type"] for e in single["edges"]})
+
+    def test_connections_include_graph_honours_filters_and_validation(self):
+        self._link()
+        get = self.client.get
+        base = {"mbid": "a-gid", "type": "artist", "include_graph": "true"}
+        only = get("/api/knowledge/connections", params={**base, "relation": "composer"}).json()
+        self.assertEqual((only["edges"], only["hops"]), ([], []))
+        self.assertEqual(get("/api/knowledge/connections", params={**base, "cursor": "!!"}).status_code, 400)
+        self.assertEqual(get("/api/knowledge/connections", params={**base, "include_graph": "maybe"}).status_code, 422)
+        self.assertEqual(get("/api/knowledge/connections", params={**base, "mbid": "nope"}).status_code, 404)
+
     def test_store_failure_is_502(self):
         with mock.patch.object(routes, "open_readonly", side_effect=OSError("boom")):
             self.assertEqual(self.client.get("/api/knowledge/label", params={"mbid": "l-gid"}).status_code, 502)
