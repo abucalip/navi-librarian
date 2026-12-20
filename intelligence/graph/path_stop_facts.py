@@ -8,7 +8,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
-from .album_curation import album_group_key
+from .album_curation import album_group_key, original_album_dates
 from ..store.generations import current_generation
 
 MAX_SHARED_ALBUMS = 12
@@ -32,13 +32,15 @@ def shared_albums(db: sqlite3.Connection, release_ids: list[int]) -> list[dict[s
     ).fetchall()
     gen = current_generation(db)
     rg_cache: dict[int, int | None] = {}
+    orig_dates = original_album_dates(db, [row["id"] for row in rows], generation=gen, rg_cache=rg_cache)
     best: dict[tuple[str, int | str], dict[str, Any]] = {}
     for row in rows:
         name = row["name"] or ""
         if not name:
             continue
         key = album_group_key(db, row["id"], "release", name, generation=gen, rg_cache=rg_cache)
-        item = {"album": name, "year": _year(row["date"]), "owned": bool(row["owned"])}
+        date_val = orig_dates.get(row["id"]) or row["date"]
+        item = {"album": name, "year": _year(date_val), "owned": bool(row["owned"])}
         kept = best.get(key)
         if kept is None:
             best[key] = item

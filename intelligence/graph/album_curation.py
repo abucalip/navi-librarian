@@ -307,3 +307,240 @@ def _merge_counts(target: dict[str, tuple[int, int]], key: str, pair: tuple[int,
     existing = target.get(key)
     if existing is None or pair > existing:
         target[key] = pair
+
+
+_RECORDING_DATE_RELATIONS = (
+    "recorded at",
+    "instrument",
+    "vocal",
+    "performer",
+    "main performer",
+    "producer",
+    "engineer",
+    "recording",
+)
+
+
+def _year_prefix(date: str | None) -> str | None:
+    head = (date or "").strip()[:4]
+    return head if len(head) == 4 and head.isdigit() else None
+
+
+def _releases_with_tracks(
+    db: sqlite3.Connection,
+    release_ids: Iterable[int],
+    generation: int,
+) -> set[int]:
+    """Return the subset of ``release_ids`` that have at least one recording/work edge."""
+    ids = sorted(set(release_ids))
+    if not ids:
+        return set()
+    has_tracks: set[int] = set()
+    for chunk in _chunks(ids):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(
+            f"SELECT DISTINCT e.to_id AS rid FROM edges e "
+            f"JOIN entities t ON t.id = e.from_id "
+            f"WHERE e.generation = ? AND e.to_id IN ({marks}) AND t.type IN ('recording', 'work')",
+            [generation, *chunk],
+        ):
+            has_tracks.add(row["rid"])
+        for row in db.execute(
+            f"SELECT DISTINCT e.from_id AS rid FROM edges e "
+            f"JOIN entities t ON t.id = e.to_id "
+            f"WHERE e.generation = ? AND e.from_id IN ({marks}) AND t.type IN ('recording', 'work')",
+            [generation, *chunk],
+        ):
+            has_tracks.add(row["rid"])
+    return has_tracks
+
+
+def canonical_credit_editions(
+    db: sqlite3.Connection,
+    rep_id: int,
+    all_releases: Iterable[int],
+    meta: Mapping[int, tuple[str, str, str, int, str]],
+    *,
+    generation: int,
+) -> tuple[int, ...]:
+    """Choose only the earliest canonical release(s) as the credit source for a folded album.
+
+    Prevents later bonus-track, deluxe, or public-domain multi-album reissues from leaking
+    unrelated tracks and sidemen onto the canonical album while still falling back to a later
+    edition if the earliest pressing has no track links in the store.
+    """
+    candidates = sorted(set(all_releases))
+    if not candidates:
+        return ()
+    if len(candidates) == 1:
+        return (candidates[0],)
+
+    with_tracks = _releases_with_tracks(db, candidates, generation)
+    by_year: dict[str, list[int]] = {}
+    undated: list[int] = []
+    for rid in candidates:
+        year = _year_prefix(meta.get(rid, ("", "", "", 0, ""))[4])
+        if year is not None:
+            by_year.setdefault(year, []).append(rid)
+        else:
+            undated.append(rid)
+
+    for year in sorted(by_year):
+        in_year = by_year[year]
+        tracked = [rid for rid in in_year if rid in with_tracks]
+        if tracked:
+            return tuple(tracked)
+
+    tracked_undated = [rid for rid in undated if rid in with_tracks]
+    if tracked_undated:
+        return (tracked_undated[0],)
+    if rep_id in candidates:
+        return (rep_id,)
+    return (candidates[0],)
+
+
+def original_album_dates(
+    db: sqlite3.Connection,
+    entity_ids: Iterable[int],
+    *,
+    generation: int,
+    rg_cache: dict[int, int | None] | None = None,
+    folded_editions: Mapping[int, Iterable[int]] | None = None,
+) -> dict[int, str | None]:
+    """Earliest original release date per album across its release group and folded editions.
+
+    Prefers ``min(release_group_facts.first_release_date, earliest sibling/folded release_facts.date)``
+    so reissues always resolve to the original release date in Connections and Paths.
+    """
+    ids = sorted(set(entity_ids))
+    if not ids:
+        return {}
+    cache = rg_cache if rg_cache is not None else {}
+    types: dict[int, str] = {}
+    for chunk in _chunks(ids):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(f"SELECT id, type FROM entities WHERE id IN ({marks})", chunk):
+            types[row["id"]] = row["type"]
+
+    releases = [eid for eid in ids if types.get(eid) == "release"]
+    if releases:
+        resolve_release_groups(db, releases, generation, cache)
+
+    rg_of: dict[int, int] = {}
+    for eid in ids:
+        if types.get(eid) == "release_group":
+            rg_of[eid] = eid
+        elif types.get(eid) == "release" and cache.get(eid) is not None:
+            rg_of[eid] = cache[eid]  # type: ignore[assignment]
+
+    rg_ids = sorted(set(rg_of.values()))
+    rg_members = release_group_members(db, rg_ids, generation) if rg_ids else {}
+
+    rg_first_dates: dict[int, str] = {}
+    for chunk in _chunks(rg_ids):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(
+            f"SELECT entity_id, first_release_date FROM release_group_facts "
+            f"WHERE first_release_date IS NOT NULL AND first_release_date != '' AND entity_id IN ({marks})",
+            chunk,
+        ):
+            rg_first_dates[row["entity_id"]] = row["first_release_date"]
+
+    candidate_releases: dict[int, set[int]] = {}
+    all_rel_ids: set[int] = set()
+    folded = folded_editions or {}
+    for eid in ids:
+        rels: set[int] = {eid}
+        gid = rg_of.get(eid)
+        if gid is not None:
+            rels.update(rg_members.get(gid, ()))
+        for mid in folded.get(eid, ()):
+            rels.add(mid)
+        candidate_releases[eid] = rels
+        all_rel_ids.update(rels)
+
+    rel_dates: dict[int, str] = {}
+    for chunk in _chunks(sorted(all_rel_ids)):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(
+            f"SELECT entity_id, MIN(date) FROM release_facts "
+            f"WHERE date IS NOT NULL AND date != '' AND entity_id IN ({marks}) GROUP BY entity_id",
+            chunk,
+        ):
+            rel_dates[row[0]] = row[1]
+
+    out: dict[int, str | None] = {}
+    for eid in ids:
+        dates: list[str] = []
+        gid = rg_of.get(eid)
+        if gid is not None and gid in rg_first_dates:
+            dates.append(rg_first_dates[gid])
+        for rid in candidate_releases[eid]:
+            if rid in rel_dates:
+                dates.append(rel_dates[rid])
+        out[eid] = min(dates) if dates else None
+    return out
+
+
+def album_recorded_dates(
+    db: sqlite3.Connection,
+    album_roots: Mapping[int, Iterable[int]],
+    *,
+    generation: int,
+) -> dict[int, str | None]:
+    """Earliest stated MusicBrainz recording date (``edges.valid_from``) per album.
+
+    Reads credit-grade recording/performance edges for each album's canonical track roots.
+    Returns ``None`` when no track carries a stated ``valid_from`` date.
+    """
+    if not album_roots:
+        return {}
+    all_roots = sorted({rid for roots in album_roots.values() for rid in roots})
+    if not all_roots:
+        return {aid: None for aid in album_roots}
+
+    root_recs: dict[int, set[int]] = {rid: set() for rid in all_roots}
+    all_recs: set[int] = set()
+    for chunk in _chunks(all_roots):
+        marks = ",".join("?" * len(chunk))
+        for row in db.execute(
+            f"SELECT e.from_id AS rec_id, e.to_id AS root_id FROM edges e "
+            f"JOIN entities t ON t.id = e.from_id "
+            f"WHERE e.generation = ? AND e.to_id IN ({marks}) AND t.type = 'recording'",
+            [generation, *chunk],
+        ):
+            root_recs[row["root_id"]].add(row["rec_id"])
+            all_recs.add(row["rec_id"])
+        for row in db.execute(
+            f"SELECT e.to_id AS rec_id, e.from_id AS root_id FROM edges e "
+            f"JOIN entities t ON t.id = e.to_id "
+            f"WHERE e.generation = ? AND e.from_id IN ({marks}) AND t.type = 'recording'",
+            [generation, *chunk],
+        ):
+            root_recs[row["root_id"]].add(row["rec_id"])
+            all_recs.add(row["rec_id"])
+
+    rec_dates: dict[int, str] = {}
+    rel_marks = ",".join("?" * len(_RECORDING_DATE_RELATIONS))
+    for chunk in _chunks(sorted(all_recs)):
+        marks = ",".join("?" * len(chunk))
+        for col in ("from_id", "to_id"):
+            for row in db.execute(
+                f"SELECT {col} AS rec_id, MIN(valid_from) AS dt FROM edges "
+                f"WHERE generation = ? AND {col} IN ({marks}) "
+                f"AND relation IN ({rel_marks}) "
+                f"AND evidence_class != 'inferred' "
+                f"AND match_quality NOT IN ('fuzzy_unconfirmed', 'unresolved') "
+                f"AND valid_from IS NOT NULL AND valid_from != '' "
+                f"GROUP BY {col}",
+                [generation, *chunk, *_RECORDING_DATE_RELATIONS],
+            ):
+                prev = rec_dates.get(row["rec_id"])
+                if prev is None or row["dt"] < prev:
+                    rec_dates[row["rec_id"]] = row["dt"]
+
+    out: dict[int, str | None] = {}
+    for aid, roots in album_roots.items():
+        dates = [rec_dates[rec] for rid in roots for rec in root_recs.get(rid, ()) if rec in rec_dates]
+        out[aid] = min(dates) if dates else None
+    return out

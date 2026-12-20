@@ -502,6 +502,10 @@ _V15 = (
        )""",
 )
 
+_V16 = (
+    "ALTER TABLE release_group_facts ADD COLUMN first_release_date TEXT",
+)
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "initial schema", _V1),
     Migration(2, "artist life span and release facts", _V2),
@@ -518,6 +522,7 @@ MIGRATIONS: tuple[Migration, ...] = (
     Migration(13, "Owned edition, recording and work identities", _V13),
     Migration(14, "Cached Wikisource poems for owned works", _V14),
     Migration(15, "Instrumental performance flag on recording_work", _V15),
+    Migration(16, "Original first release date on release_group_facts", _V16),
 )
 LATEST_VERSION = MIGRATIONS[-1].version
 

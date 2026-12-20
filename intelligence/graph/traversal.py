@@ -24,6 +24,7 @@ from intelligence.graph.album_curation import (
     album_group_key,
     album_type_rank,
     canonical_album_title,
+    canonical_credit_editions,
     is_essential,
     release_group_members,
     resolve_release_groups,
@@ -99,6 +100,8 @@ class Page:
     page_offset: int = 0
     # Canonical album entity_id -> tuple of folded edition release entity_ids (including member_of releases).
     folded_editions: dict[int, tuple[int, ...]] = field(default_factory=dict)
+    # Canonical album entity_id -> earliest canonical release entity_ids used for track credit attribution.
+    credit_editions: dict[int, tuple[int, ...]] = field(default_factory=dict)
 
 
 def is_credit(evidence: Evidence) -> bool:
@@ -145,6 +148,7 @@ def explore(
     entity_types: dict[int, str] = {}
 
     folded_editions: dict[int, tuple[int, ...]] = {}
+    credit_editions: dict[int, tuple[int, ...]] = {}
     artist_walk = collapse_tracks and _entity_type(db, start_id, entity_types) in _PEOPLE
 
     def neighbours(parent, member_ids=()):
@@ -179,7 +183,7 @@ def explore(
 
     page_breaks: list[int] = []
     if artist_walk:
-        ordered, truncated, folded_editions, page_breaks = _explore_artist(
+        ordered, truncated, folded_editions, credit_editions, page_breaks = _explore_artist(
             db, start_id, gen=gen, limits=limits, direction=direction, wanted=wanted,
             credits_only=credits_only, entity_types=entity_types, neighbours=neighbours,
             clock=clock, deadline=deadline, album_popularity=album_popularity,
@@ -230,7 +234,7 @@ def explore(
     more = end < len(ordered)
     loaded = (start_id, *(h.entity_id for h in ordered[:end]))
     return Page(tuple(page), _encode_cursor(page[-1]) if more and page else None, truncated,
-                loaded, 1 + start, folded_editions=folded_editions)
+                loaded, 1 + start, folded_editions=folded_editions, credit_editions=credit_editions)
 
 
 def _album_meta(
@@ -275,7 +279,7 @@ def _explore_artist(
     deadline: float,
     album_popularity: Mapping[str, tuple[int, int]] | None,
     initial_albums: int,
-) -> tuple[list[Hop], str | None, dict[int, tuple[int, ...]], list[int]]:
+) -> tuple[list[Hop], str | None, dict[int, tuple[int, ...]], dict[int, tuple[int, ...]], list[int]]:
     """Curated artist walk: fold reissues, rank Essentials/studio first, and interleave sidemen."""
     truncated: str | None = None
     seen = {start_id}
@@ -312,6 +316,7 @@ def _explore_artist(
         meta.update(_album_meta(db, all_member_ids))
 
     folded_editions: dict[int, tuple[int, ...]] = {}
+    credit_editions: dict[int, tuple[int, ...]] = {}
     album_hops: dict[int, Hop] = {}
     for key, members in groups.items():
         if key[0] == "rg" and isinstance(key[1], int) and key[1] in meta:
@@ -326,6 +331,7 @@ def _explore_artist(
             all_releases = {m for m in members if entity_types.get(m) == "release"}
         if all_releases:
             folded_editions[rep_id] = tuple(sorted(all_releases))
+            credit_editions[rep_id] = canonical_credit_editions(db, rep_id, all_releases, meta, generation=gen)
         evs_by_id: dict[int, Evidence] = {}
         for mid in members:
             for ev in found_d1[mid]:
@@ -354,7 +360,7 @@ def _explore_artist(
                 truncated = "time"
                 break
             nbr_evs: dict[int, list[Evidence]] = {}
-            for nbr, ev in neighbours(rid, member_ids=folded_editions.get(rid, ())):
+            for nbr, ev in neighbours(rid, member_ids=credit_editions.get(rid, ())):
                 if nbr == start_id or nbr in d1_reserved:
                     continue
                 nbr_evs.setdefault(nbr, []).append(ev)
@@ -394,7 +400,7 @@ def _explore_artist(
                 truncated = truncated or "rows"
                 break
             ordered.append(hop)
-        return ordered, truncated, folded_editions, []
+        return ordered, truncated, folded_editions, credit_editions, []
 
     # Interleaved album-batch ordering so Page 1 shows canonical albums AND their sidemen.
     # Batch size and per-batch sideman cap are independent of ``limits.page_size`` so paging
@@ -485,7 +491,7 @@ def _explore_artist(
             level3, truncated = level3[:room], truncated or "rows"
         ordered.extend(level3)
 
-    return ordered, truncated, folded_editions, page_breaks
+    return ordered, truncated, folded_editions, credit_editions, page_breaks
 
 
 def _entity_type(db: sqlite3.Connection, entity_id: int, cache: dict[int, str]) -> str:
@@ -662,7 +668,7 @@ def _folded_pairs(db, page, rank, wanted, gen, credits_only, direction, types, e
     for album in page.loaded:
         if _entity_type(db, album, types) not in _ALBUM_TYPES:
             continue
-        member_ids = page.folded_editions.get(album, ())
+        member_ids = page.credit_editions.get(album, page.folded_editions.get(album, ()))
         for track, scope, recording in _tracks_of(db, album, wanted, gen, credits_only, types, member_ids=member_ids):
             if expired():
                 return None
@@ -683,7 +689,9 @@ def _tracks_of(db, album, wanted, gen, credits_only, types, member_ids=()):
     Membership links ignore ``direction`` (a recording belongs to its album whichever way it is stored).
     A work is reached only from a recording of this album, never from another recording of the work.
     """
-    roots = [album, *(mid for mid in member_ids if mid != album)]
+    roots = list(member_ids) if member_ids else [album]
+    if _entity_type(db, album, types) == "release_group" and album not in roots:
+        roots.insert(0, album)
     queue, seen = deque(), set(roots)
     for root in roots:
         for neighbour, _ in _edges_at(db, root, "both", wanted, gen, credits_only):

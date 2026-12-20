@@ -423,6 +423,68 @@ class ReaderGraphTests(GraphTestCase):
             for e in page1["edges"]
         ))
 
+    def test_reissue_bonus_tracks_do_not_leak_credits_and_lifespan_and_recording_dates_surface(self):
+        from intelligence.graph.path_stop_facts import shared_albums
+
+        miles = self.ent("artist", "Miles Davis", mbid="mbid-miles", owned=1)
+        self.db.execute(
+            "INSERT INTO artist_life_span (entity_id, begin_date, end_date, ended) VALUES (?, ?, ?, 1)",
+            (miles, "1926-05-26", "1991-09-28"),
+        )
+        bill = self.ent("artist", "Bill Evans", mbid="mbid-bill")
+        gil = self.ent("artist", "Gil Evans", mbid="mbid-gil")
+
+        # 1959 original pressing vs 2009 bonus-track reissue folded into Kind of Blue.
+        kob_orig = self.ent("release", "Kind of Blue", mbid="mbid-kob-1959")
+        kob_pd = self.ent("release", "Kind of Blue", mbid="mbid-kob-2009", owned=1)
+        self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (kob_orig, "1959-08-17"))
+        self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (kob_pd, "2009"))
+        self.link(kob_orig, miles, "release_artist")
+        self.link(kob_pd, miles, "release_artist")
+
+        rec_sowhat = self.ent("recording", "So What", mbid="mbid-rec-sowhat")
+        rec_bonus = self.ent("recording", "Summertime", mbid="mbid-rec-bonus")
+        self.link(rec_sowhat, kob_orig, "track_on")
+        self.link(rec_sowhat, kob_pd, "track_on")
+        self.link(rec_bonus, kob_pd, "track_on")
+        self.link(bill, rec_sowhat, "instrument", role="piano", valid_from="1959-03-02")
+        self.link(gil, rec_bonus, "arranger")
+
+        # Posthumous original release with stated recording date + release_group first_release_date.
+        arch_rg = self.ent("release_group", "Archival Live", mbid="mbid-rg-arch")
+        arch_rel = self.ent("release", "Archival Live (2015 Reissue)", mbid="mbid-rel-arch-2015", owned=1)
+        self.db.execute(
+            "INSERT INTO release_group_facts (entity_id, primary_type, secondary_types, first_release_date) "
+            "VALUES (?, 'Album', '[\"Live\"]', ?)",
+            (arch_rg, "1998"),
+        )
+        self.db.execute("INSERT INTO release_facts (entity_id, date) VALUES (?, ?)", (arch_rel, "2015"))
+        self.link(arch_rel, arch_rg, "member_of")
+        self.link(arch_rel, miles, "release_artist")
+        rec_arch = self.ent("recording", "Live Tune", mbid="mbid-rec-arch")
+        self.link(rec_arch, arch_rel, "track_on")
+        self.link(bill, rec_arch, "instrument", role="piano", valid_from="1958-05-26")
+
+        reader = KnowledgeReader(self.db)
+        page = reader.connections_page(
+            mbid="mbid-miles", type="artist", collapse_tracks=True, include_graph=True,
+            limits=Limits(max_depth=2, max_rows=200, page_size=50),
+        )
+        self.assertEqual(page["start"]["life_span"], {"begin": "1926-05-26", "end": "1991-09-28", "ended": True})
+        hop_mbids = {h["entity"]["mbid"] for h in page["hops"]}
+        self.assertIn("mbid-bill", hop_mbids)
+        self.assertNotIn("mbid-gil", hop_mbids, "bonus-track sideman from 2009 reissue must not leak")
+
+        dates = {d["mbid"]: d for d in page["album_dates"]}
+        self.assertEqual(dates["mbid-kob-1959"]["date"], "1959-08-17")
+        self.assertEqual(dates["mbid-kob-1959"]["recorded_date"], "1959-03-02")
+        self.assertEqual(dates["mbid-rg-arch"]["date"], "1998")
+        self.assertEqual(dates["mbid-rg-arch"]["recorded_date"], "1958-05-26")
+
+        # Paths shared_albums also resolves the 2015 reissue to the release group's 1998 original date.
+        shared = shared_albums(self.db, [arch_rel])
+        self.assertEqual(shared[0]["year"], 1998)
+
 
 if __name__ == "__main__":
     unittest.main()
