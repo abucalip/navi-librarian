@@ -1,7 +1,7 @@
 """The ``top_songs`` section of the artist page (contract section 14.3).
 
-ListenBrainz top recordings for the artist's MBID come first; Deezer top tracks answer when
-ListenBrainz has none or no MBID is known. Missing Essentials can supplement these results.
+Try ListenBrainz by MBID, then Deezer and YouTube Music by artist name.
+Missing Essentials can supplement these results.
 """
 
 from __future__ import annotations

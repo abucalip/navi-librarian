@@ -341,24 +341,25 @@ def _photo_sources(ytmusic, lookup):
         return {"artwork_url": artist["photo"], "image_kind": "artist", "source": "YouTube Music",
                 "matched_artist": artist["name"]}, True
 
-    sources = [lookup_deezer_artist_photo, lookup_apple_artist_photo]
+    sources = {"deezer": lookup_deezer_artist_photo, "apple": lookup_apple_artist_photo}
     if ytmusic is not None:
-        sources.append(youtube_photo)
-    return [*sources, lookup_wikipedia_artist_photo]
+        sources["ytmusic"] = youtube_photo
+    sources["wikipedia"] = lookup_wikipedia_artist_photo
+    return sources
 
 
 def load_artist_image(get, name: str, *, ytmusic=None, lookup=None) -> Loaded:
     """Resolve an artist photo in order: Deezer -> Apple Music -> YouTube Music -> Wikipedia."""
-    any_answered = False
-    for source in _photo_sources(ytmusic, lookup):
-        match, answered = source(get, name)
-        any_answered = any_answered or answered
+    answers = {}
+    for provider, source in _photo_sources(ytmusic, lookup).items():
+        match, answers[provider] = source(get, name)
         if match is not None:
             return Loaded(match, memory_ttl=ARTWORK_CACHE_TTL, persist=True)
     result: dict[str, Any] = {"artwork_url": None, "image_kind": "artist", "source": "Deezer"}
-    if not any_answered:
+    if not any(answers.values()) or answers.get("ytmusic") is False:
         return Loaded({**result, "retryable": True})
-    return Loaded(result, memory_ttl=ARTWORK_CACHE_TTL, persist=False)
+    # An outer photo miss must not hide a refreshed artist snapshot.
+    return Loaded(result, memory_ttl=3600 if ytmusic is not None else ARTWORK_CACHE_TTL)
 
 
 def load_artist_image_options(get, name: str, *, ytmusic=None, lookup=None) -> list[dict[str, Any]]:
@@ -366,7 +367,7 @@ def load_artist_image_options(get, name: str, *, ytmusic=None, lookup=None) -> l
     cleaned = str(name or "").strip()
     if not cleaned:
         return []
-    lookups = _photo_sources(ytmusic, lookup)
+    lookups = _photo_sources(ytmusic, lookup).values()
     with ThreadPoolExecutor(max_workers=len(lookups)) as pool:
         futures = [pool.submit(fn, get, cleaned) for fn in lookups]
         raw = [future.result()[0] for future in futures]

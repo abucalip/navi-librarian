@@ -188,3 +188,37 @@ def test_prefetch_spends_one_slot_per_request_and_stops_before_browse():
     assert post.call_count == 1
     lib._metadata_cache_set.assert_not_called()
     assert prefetch_network(lib, Spend({"apple": 1})).ytmusic is None
+
+
+def test_concurrent_artist_sections_share_one_search_and_browse():
+    from concurrent.futures import ThreadPoolExecutor
+
+    started, release = threading.Event(), threading.Event()
+    client, _ = client_for()
+
+    def post(url, **kwargs):
+        if url.endswith("/search"):
+            started.set()
+            assert release.wait(2)
+            return response(search(candidate()))
+        return response(browse())
+
+    client.post.side_effect = post
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(client.artist, "Seed")
+        assert started.wait(2)
+        second = pool.submit(client.artist, "Seed")
+        release.set()
+        assert first.result()["photo"] == second.result()["photo"] == PHOTO
+    assert client.post.call_count == 2
+
+
+def test_photo_miss_never_outlives_provider_miss_or_masks_a_timeout(monkeypatch):
+    for provider in ("lookup_deezer_artist_photo", "lookup_apple_artist_photo", "lookup_wikipedia_artist_photo"):
+        monkeypatch.setattr(photos, provider, lambda *_: (None, True))
+    client = Mock()
+    client.artist.return_value = {}
+    assert photos.load_artist_image(None, "Seed", ytmusic=client).memory_ttl == 3600
+    client.artist.return_value = None
+    failure = photos.load_artist_image(None, "Seed", ytmusic=client)
+    assert failure.memory_ttl is None and failure.value["retryable"]
