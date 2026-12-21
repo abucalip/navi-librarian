@@ -449,10 +449,14 @@ class MusicBrainzSearch:
         return [c for c in _as_list(group.get("artist-credit")) if isinstance(c, dict)]
 
     def release_groups_named(self, artist: str, album: str, *, remaining, cancelled) -> list[dict[str, Any]]:
-        """Raw release-group results for an exact artist and title query (used to link an album's own page)."""
+        """Search full credit and lead in one request. Callers verify the structured credit."""
+        credit = f"artist:{lucene_phrase(artist)}"
+        lead, comma, _ = artist.partition(",")
+        if comma and lead.strip():
+            credit = f"({credit} OR artist:{lucene_phrase(lead.strip())})"
         payload = self._request(
             "/release-group",
-            {"query": f"releasegroup:{lucene_phrase(album)} AND artist:{lucene_phrase(artist)}", "limit": 5},
+            {"query": f"releasegroup:{lucene_phrase(album)} AND {credit}", "limit": 5},
             remaining=remaining,
             cancelled=cancelled,
         )
