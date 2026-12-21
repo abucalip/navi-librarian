@@ -74,5 +74,6 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Affected test selector | `scripts/select_tests.py` | `tests/test_select_tests.py` |
 | Store backup and sizing | `scripts/backup_stores.py`, `scripts/store_size_report.py` |
 | Performance probes | `scripts/efficiency_inventory.py`, `scripts/efficiency_baseline.py`, `scripts/gate_spacing_check.py` |
+| Deezer replacement benchmark | `scripts/deezer_benchmark.py` | `tests/test_deezer_benchmark.py` |
 | East owned-search baseline | `scripts/east_probe.py`, `tests/fixtures/east_gold_v1.json` | `tests/test_east_probe.py` |
 | Design sources | `docs/design/` |
