@@ -25,7 +25,7 @@ import time
 
 from app import worker_schedule
 from app.api.insights import STORE_FILE
-from app.services import local_mix_refresh, playlist_inbox_refresh
+from app.services import local_mix_refresh, playlist_inbox_refresh, worker_status
 from app.services.playlist_reconcile import PlaylistReconciler
 from app.services.radio_mix_finalize import RadioMixFinalizer
 from discovery import lens_service
@@ -37,24 +37,44 @@ logger = logging.getLogger(__name__)
 
 CHECK_SECONDS = 3600     # the old scheduler loop slept this long between passes
 PLAYLIST_SCAN_SECONDS = 300
+LIST_TITLES = {"personal": "For you", "classics": "Classics", "artist_deep_dive": "Artist deep dive",
+               "new_releases": "New releases", "listening_profile": "Listening profile"}
 LIST_NAMES = ("personal", "classics", "artist_deep_dive", "new_releases", "listening_profile")
 THREAD_NAME = "worker-schedule-discovery"
 
 
+def _report_lists(outcomes):
+    states = [outcome["status"] for outcome in outcomes]
+    refreshed = states.count("refreshed")
+    failed = states.count("read_failed") + states.count("refresh_failed")
+    if failed:
+        worker_status.outcome("partial", f"{worker_status.count(refreshed, 'list')} refreshed, {failed} failed.")
+    elif refreshed:
+        worker_status.outcome("done", f"{worker_status.count(refreshed, 'list')} refreshed.")
+    else:
+        worker_status.outcome("idle", "No list needed a refresh." if states else "Automatic refill is off.")
+
+
 def refresh_stale_lists_once(librarian):
     """One pass of the old hourly discovery scheduler; per-list failures are logged by error type only."""
+    def refresh_one(name):
+        worker_status.progress(item=LIST_TITLES.get(name, name))
+        return librarian._discovery_scheduler_refresh_one(name)
+
     try:
         enabled = settings_service.automatic_refill_enabled_value(librarian._discovery_settings_read)
         outcomes = discovery_refresh.refresh_stale_lists(
             LIST_NAMES if enabled else (),
             librarian._discovery_read_list,
-            librarian._discovery_scheduler_refresh_one,
+            refresh_one,
             now=time.time(),
             max_age_seconds=discovery_refresh.STALE_MAX_AGE_SECONDS,
         )
     except Exception as exc:
         logger.error("Discovery scheduler cycle failed (%s)", type(exc).__name__)
+        worker_status.outcome("failed", type(exc).__name__)
         return None
+    _report_lists(outcomes)
     for outcome in outcomes:
         if outcome["status"] in {"read_failed", "refresh_failed"}:
             logger.warning(
@@ -68,10 +88,17 @@ def refresh_lens_lists_once(librarian):
     """One pass of the old daily lens loop: refresh when a lens list is missing or not from today."""
     try:
         if lens_service._due(librarian):
-            return lens_service.refresh_exclusive(librarian)
+            result = lens_service.refresh_exclusive(librarian)
+            if isinstance(result, dict) and result.get("ok") is False:
+                worker_status.outcome("partial", "The lists could not be rebuilt.")
+            else:
+                worker_status.outcome("done", "Today's lists were rebuilt.")
+            return result
+        worker_status.outcome("idle", "No list needed a rebuild.")
     except Exception as exc:
         # Bounded diagnostics: the error type only, never provider details.
         logger.error("Lens list refresh failed (%s)", type(exc).__name__)
+        worker_status.outcome("failed", type(exc).__name__)
     return None
 
 
@@ -98,17 +125,20 @@ def entries(librarian):
     finalizer = RadioMixFinalizer(path, max_idle_seconds=CHECK_SECONDS)
     return (
         worker_schedule.Entry("playlist_inbox_refresh", worker_schedule.interval(CHECK_SECONDS),
-                              lambda: playlist_inbox_refresh.refresh_once(librarian, path)),
+                              lambda: playlist_inbox_refresh.refresh_once(librarian, path),
+                              every_seconds=CHECK_SECONDS),
         worker_schedule.Entry("discovery_lists", worker_schedule.interval(CHECK_SECONDS),
-                              lambda: refresh_stale_lists_once(librarian)),
+                              lambda: refresh_stale_lists_once(librarian), every_seconds=CHECK_SECONDS),
         worker_schedule.Entry("lens_lists", worker_schedule.interval(lens_service.DAILY_CHECK_SECONDS),
-                              lambda: refresh_lens_lists_once(librarian)),
+                              lambda: refresh_lens_lists_once(librarian),
+                              every_seconds=lens_service.DAILY_CHECK_SECONDS),
         worker_schedule.Entry("local_mix_refresh", worker_schedule.interval(local_mix_refresh.CADENCE_SECONDS),
-                              lambda: local_mix_refresh.refresh_once(librarian, path)),
+                              lambda: local_mix_refresh.refresh_once(librarian, path),
+                              every_seconds=local_mix_refresh.CADENCE_SECONDS),
         worker_schedule.Entry("playlist_reconcile", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),
                               lambda: reconcile_playlists_once(librarian, reconciler),
-                              retry_seconds=worker_schedule.TICK_SECONDS),
+                              retry_seconds=worker_schedule.TICK_SECONDS, every_seconds=PLAYLIST_SCAN_SECONDS),
         worker_schedule.Entry("radio_mix_finalize", worker_schedule.interval(PLAYLIST_SCAN_SECONDS),
                               lambda: finalize_radio_mixes_once(librarian, finalizer),
-                              retry_seconds=worker_schedule.TICK_SECONDS),
+                              retry_seconds=worker_schedule.TICK_SECONDS, every_seconds=PLAYLIST_SCAN_SECONDS),
     )

@@ -11,8 +11,10 @@ album inventory is read daily after midnight (server local time) as a safety net
 import logging
 import os
 import threading
+import time
 
 from app.api.insights import STORE_FILE
+from app.services.worker_status import count
 from discovery.library_snapshot import fetch_album_inventory
 from intelligence.musicbrainz import auto_fill, update_requests
 from intelligence.store import open_store
@@ -43,19 +45,30 @@ def poll_once(librarian, db, should_stop=lambda: False):
     def call(method, **params):
         return librarian.api_call(method, **params)
 
+    fetched = []
+
+    def get_album(album_id):
+        album = call("getAlbum", id=album_id).get("album")
+        if album:
+            fetched.append({"album": album.get("name"), "artist": album.get("artist")})
+        return album
+
     def newest(offset, size):
         root = call("getAlbumList2", type="newest", size=size, offset=offset)
         return librarian.items(root.get("albumList2", {}).get("album"))
 
-    return auto_fill.run_cycle(
+    summary = auto_fill.run_cycle(
         db,
         scan_status=lambda: call("getScanStatus").get("scanStatus", {}),
         newest=newest,
         full=lambda: fetch_album_inventory(librarian.api_call, librarian.items),
-        get_album=lambda album_id: call("getAlbum", id=album_id).get("album"),
+        get_album=get_album,
         get_artist=lambda artist_id: call("getArtist", id=artist_id).get("artist"),
         should_stop=should_stop,
     )
+    if summary.get("ingested") and fetched:
+        summary = {**summary, "latest": fetched[0]}    # new albums are read first; not stored with the cycle
+    return summary
 
 
 def find_artist_id(librarian, db, mbid):
@@ -100,14 +113,28 @@ def handle_requests(librarian, db, should_stop=lambda: False):
     return ran
 
 
-def run_forever(librarian, stop, environ=None):
+def _report(status, db, summary, first):
+    """Tell the worker status what this poll saw."""
+    fields = {"checked_at": time.time(), "failing": False}
+    if first or not summary.get("idle"):
+        fields["waiting"] = auto_fill.waiting(db)
+    if summary.get("latest"):
+        fields["latest"] = summary["latest"]
+        status.note("new_music", "done", f"Read {count(summary['ingested'], 'new album')}.")
+    status.watch(**fields)
+
+
+def run_forever(librarian, stop, environ=None, status=None):
     """Poll until ``stop`` (a ``threading.Event``) is set; returns at once when the loop is switched off."""
     interval = poll_seconds(environ)
     if interval is None:
         logger.info("Auto fill is switched off (%s)", POLL_ENV)
         return
+    if status is not None:
+        status.watch(enabled=True, every_seconds=interval)
     db = None
     last_error = None
+    first = True
     while not stop.is_set():
         try:
             with _LOCK:
@@ -117,6 +144,9 @@ def run_forever(librarian, stop, environ=None):
                 handle_requests(librarian, db, stop.is_set)
                 summary = poll_once(librarian, db, stop.is_set)
             last_error = None
+            if status is not None:
+                _report(status, db, summary, first)
+                first = False
             if not summary.get("idle"):
                 logger.info("Auto fill (%s): %s new, %s ingested, %s without MBID", summary.get("mode"),
                             summary.get("new"), summary.get("ingested"), summary.get("no_mbid"))
@@ -124,6 +154,8 @@ def run_forever(librarian, stop, environ=None):
             if type(exc).__name__ != last_error:  # error type only, logged once per run of the same error
                 logger.error("Auto fill failed (%s)", type(exc).__name__)
             last_error = type(exc).__name__
+            if status is not None:
+                status.watch(checked_at=time.time(), failing=True)
             if db is not None:
                 db.close()
                 db = None

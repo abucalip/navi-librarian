@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import logging
 from time import time
 
+from app.services import worker_status
 from app.worker_schedule import NOT_READY
 from discovery.listenbrainz_feedback import configured_hated_recordings
 from discovery.local_mix_inbox import save_rediscover_edition
@@ -71,5 +72,9 @@ def refresh_once(librarian, path, *, now: float | None = None):
         return NOT_READY
 
     if result.state in ("synced", "saved", "unlinked", "missing", "empty"):
+        if result.state == "empty":
+            worker_status.outcome("idle", "Not enough songs for a new mix.")
+        else:
+            worker_status.outcome("done", "This week's mix is saved.")
         return None
     return NOT_READY

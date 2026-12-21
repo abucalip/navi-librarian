@@ -12,6 +12,7 @@ refreshes (``app/services/discovery_schedule.py``, W3) are entries of a second s
 thread, so the long precompute does not delay them. Auto fill and the
 runtime-metrics save keep their own threads: auto fill must stay responsive. A heartbeat thread
 (``app/services/worker_heartbeat.py``, C3) stamps a file for the container healthcheck while both schedulers live.
+A status thread (``app/services/worker_status.py``) writes what is running for ``/api/diagnostics/worker``.
 
 Exactly one worker runs: it takes an exclusive lock on ``DATA_DIR/worker.lock`` and exits non-zero if
 another holds it. Holding the lock makes it safe to requeue ``running`` rows left by a killed worker.
@@ -29,7 +30,7 @@ from app.api.insights import STORE_FILE
 from app.api.dependencies import get_librarian
 from app import library_resync, worker_schedule
 from app.services import (artist_crosswalk_refresh, discovery_schedule, edition_identity_refresh, insights_refresh, library_enrich, owned_prefetch, prefetch_state,
-                          runtime_metrics, similar_precompute, worker_heartbeat)
+                          runtime_metrics, similar_precompute, worker_heartbeat, worker_status)
 from discovery import refresh_guard
 from intelligence.insights.provider_runtime import JOB as PROVIDER_LENSES_JOB
 from intelligence.insights.runtime import JOB as FORGOTTEN_GEMS_JOB
@@ -70,7 +71,7 @@ def _maintain(data_dir, recover=False):
             counts = recover_running(db, WORKER_JOBS, FAIL_ON_RESTART_JOBS)
             if any(counts.values()):
                 logger.info("Recovered interrupted runs: %s requeued, %s failed", counts["requeued"], counts["failed"])
-        prune_finished(db)
+        return prune_finished(db)
     finally:
         db.close()
 
@@ -79,21 +80,28 @@ def _prune_metadata_cache(librarian):
     """Drop legacy metadata-cache rows older than the cutoff (efficiency P3). No-op if the librarian has no cache."""
     cache = getattr(librarian, "_metadata_cache", None)
     if cache is None:
-        return
+        return 0
     removed = cache.prune(metadata_cache.PRUNE_AFTER_SECONDS)
     logger.info("Metadata cache prune removed %s rows", removed)
+    return removed
 
 
 def _daily_maintenance(librarian):
     # Each step is isolated: a failure in one is logged by type only and does not stop the other.
+    runs = rows = None
     try:
-        _maintain(librarian.DATA_DIR)
+        runs = _maintain(librarian.DATA_DIR)
     except Exception as exc:
         logger.error("Job history prune failed (%s)", type(exc).__name__)
     try:
-        _prune_metadata_cache(librarian)
+        rows = _prune_metadata_cache(librarian)
     except Exception as exc:
         logger.error("Metadata cache prune failed (%s)", type(exc).__name__)
+    if runs is None or rows is None:
+        worker_status.outcome("partial", "Part of the clean-up failed.")
+    else:
+        worker_status.outcome("done", f"Removed {worker_status.count(rows, 'cached row')} and "
+                                      f"{worker_status.count(runs, 'old job record')}.")
 
 
 def schedule_entries(librarian, stop):
@@ -102,11 +110,13 @@ def schedule_entries(librarian, stop):
         worker_schedule.Entry("daily_maintenance", worker_schedule.daily(), lambda: _daily_maintenance(librarian)),
         worker_schedule.Entry("insights_refresh", insights_refresh.is_due,
                               lambda: insights_refresh.refresh_once(librarian, stop=stop),
-                              legacy_key=insights_refresh.LAST_RUN_KEY),
+                              legacy_key=insights_refresh.LAST_RUN_KEY,
+                              every_seconds=insights_refresh.CHECK_SECONDS, enabled=insights_refresh.lens_on),
         # K3: off unless the owner sets daily provider caps; at most an hour a day, so it goes before the precompute.
         worker_schedule.Entry("owned_prefetch", prefetch_state.due(),
                               lambda: owned_prefetch.run_once(librarian, librarian.DATA_DIR / STORE_FILE, stop=stop),
-                              retry_seconds=owned_prefetch.RETRY_SECONDS),
+                              retry_seconds=owned_prefetch.RETRY_SECONDS,
+                              enabled=lambda: bool(prefetch_state.budgets_from_env())),
         # Last: it can run for hours (6 h budget), so the shorter jobs go first when several are due.
         worker_schedule.Entry("similar_precompute", worker_schedule.daily(),
                               lambda: similar_precompute.run_once(librarian, stop=stop),
@@ -158,17 +168,19 @@ def main(librarian=None, stop=None) -> int:
         _maintain(librarian.DATA_DIR, recover=True)   # before any thread starts, so no run is live
         refresh_guard.set_process("worker")
         refresh_guard.recover_process(librarian.DATA_DIR / STORE_FILE, "worker")
+        status = worker_status.WorkerStatus(librarian.DATA_DIR)
         schedule_thread = worker_schedule.start(schedule_entries(librarian, stop),
-                                                librarian.DATA_DIR / STORE_FILE, stop)
+                                                librarian.DATA_DIR / STORE_FILE, stop, status=status)
         # The list refreshes get their own thread, so the hours-long precompute cannot delay them (W3).
         discovery_entries = (*discovery_schedule.entries(librarian),
                              artist_crosswalk_refresh.entry(librarian, librarian.DATA_DIR / STORE_FILE, stop),
                              edition_identity_refresh.entry(librarian, librarian.DATA_DIR / STORE_FILE, stop))
         discovery_thread = worker_schedule.start(discovery_entries,
                                                  librarian.DATA_DIR / STORE_FILE, stop,
-                                                 name=discovery_schedule.THREAD_NAME)
+                                                 name=discovery_schedule.THREAD_NAME,
+                                                 status=status, queue="discovery")
         # Auto fill runs on its own thread too: switching it off must not end the worker or the other jobs.
-        enrich_thread = threading.Thread(target=library_enrich.run_forever, args=(librarian, stop),
+        enrich_thread = threading.Thread(target=library_enrich.run_forever, args=(librarian, stop, None, status),
                                          name="library-enrich", daemon=True)
         enrich_thread.start()
         metrics_thread = threading.Thread(target=_metrics_loop, args=(librarian.DATA_DIR, stop),
@@ -176,9 +188,12 @@ def main(librarian=None, stop=None) -> int:
         metrics_thread.start()
         # Liveness stamp for the container healthcheck (C3): written only while both scheduler threads are alive.
         heartbeat_thread = worker_heartbeat.start(librarian.DATA_DIR, (schedule_thread, discovery_thread), stop)
+        status_thread = worker_status.start(status, stop)
         while not stop.wait(60):
             pass
-        _wait_for_threads((schedule_thread, discovery_thread, enrich_thread, metrics_thread, heartbeat_thread))
+        _wait_for_threads((schedule_thread, discovery_thread, enrich_thread, metrics_thread, heartbeat_thread,
+                           status_thread))
+        status.write(stopped=True)
         return 0
     finally:
         lock.close()

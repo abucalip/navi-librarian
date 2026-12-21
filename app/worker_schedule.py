@@ -13,6 +13,7 @@ Rules:
 - A run that returns ``NOT_READY`` could not do its work yet (its input is unavailable): it is not recorded
   and is tried again after the entry's ``retry_seconds`` (kept in memory only; a restart makes it due again).
 - ``stop`` is checked before each entry, so shutdown never starts the next job.
+- With a ``status`` (``app/services/worker_status.py``) each run's start, end and result are reported to it.
 
 This module imports no job module: ``app/worker.py`` builds the entries, and the diagnostics route reads
 ``last_runs`` without loading worker code.
@@ -40,6 +41,8 @@ class Entry:
     run: Callable[[], object]
     legacy_key: Optional[str] = None     # meta key read when ``schedule:<name>`` is missing (upgrade path)
     retry_seconds: float = 1800.0        # wait after a ``NOT_READY`` return before trying again
+    every_seconds: Optional[float] = None    # the interval ``due`` uses, for status only; None means daily
+    enabled: Callable[[], bool] = lambda: True   # False while ``due`` can never hold, for status only
 
 
 def interval(seconds: float) -> Callable[[float, Optional[float]], bool]:
@@ -98,8 +101,9 @@ def last_runs(db) -> dict:
 class Scheduler:
     """Runs due entries in their fixed order. Last-run times are loaded once and written after each run."""
 
-    def __init__(self, entries, store_path, clock=time.time):
+    def __init__(self, entries, store_path, clock=time.time, *, status=None, queue="main"):
         self.entries = tuple(entries)
+        self.status, self.queue = status, queue
         self.store_path = store_path
         self.clock = clock
         self._last = None
@@ -111,6 +115,12 @@ class Scheduler:
             self._last = {entry.name: read_last_run(db, entry) for entry in self.entries}
         finally:
             db.close()
+        if self.status is not None:
+            self.status.register(self.queue, self.entries, self._last)
+
+    def _report(self, *args, **kwargs):
+        if self.status is not None:
+            self.status.finish(self.queue, *args, **kwargs)
 
     def _save(self, name, when):
         self._last[name] = when      # kept in memory even if the write fails, so the job does not spin
@@ -136,18 +146,27 @@ class Scheduler:
             retry_at = self._retry_at.get(entry.name)
             if retry_at is not None and 0 < retry_at - self.clock() <= entry.retry_seconds:
                 continue     # waiting to retry; a wait longer than retry_seconds means the clock stepped back
-            result = None
+            result, failure = None, None
+            if self.status is not None:
+                self.status.begin(self.queue, entry.name)
             try:
                 result = entry.run()
             except Exception as exc:
+                failure = type(exc).__name__
                 logger.error("Scheduled job %s failed (%s)", entry.name, type(exc).__name__)
             if stop.is_set():
+                self._report("interrupted", detail="")
                 break        # cut short by shutdown: not recorded, so it stays due
             if result is NOT_READY:
                 self._retry_at[entry.name] = self.clock() + entry.retry_seconds
+                self._report("retry", detail="", retry_at=self._retry_at[entry.name])
                 continue
             self._retry_at.pop(entry.name, None)
             self._save(entry.name, self.clock())
+            if failure:
+                self._report("failed", detail=failure)
+            else:
+                self._report()
             ran.append(entry.name)
         return ran
 
@@ -160,9 +179,9 @@ class Scheduler:
             stop.wait(tick)
 
 
-def start(entries, store_path, stop, name="worker-schedule"):
+def start(entries, store_path, stop, name="worker-schedule", *, status=None, queue="main"):
     """Start the scheduler on its own daemon thread and return the thread."""
-    scheduler = Scheduler(entries, store_path)
+    scheduler = Scheduler(entries, store_path, status=status, queue=queue)
     thread = threading.Thread(target=scheduler.run_forever, args=(stop,), name=name, daemon=True)
     thread.start()
     return thread

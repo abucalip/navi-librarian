@@ -49,7 +49,7 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Metadata sources and caching | `app/api/metadata.py`, `app/services/album_review_sources.py`, `app/services/apple_artist_bio.py`, `app/services/deezer_artist_bio.py`, `app/services/layered_cache.py`, `discovery/search/cache.py` | `tests/test_album_review_sources.py`, `tests/test_apple_artist_bio.py`, `tests/test_deezer_artist_bio.py` |
 | Server-side metadata & cover.jpg editor | `app/services/metadata_editor.py`, `app/services/metadata_health.py`, `app/api/metadata_edit.py` | `tests/test_metadata_editor.py`, `tests/test_metadata_health.py` |
 | Radio | `app/api/radio.py`, `integrations/radio/` (directory discovery in `explore.py`, station actions in `explore_station.py`, external metadata feeds in `metadata_feed.py` and `feed_discovery.py`) | `tests/test_api_radio_routes.py`, `tests/test_api_radio_explore.py`, `tests/test_radio_metadata_feed.py` |
-| Runtime diagnostics | `app/api/diagnostics.py`, `app/services/runtime_metrics.py`, `app/services/worker_heartbeat.py` | `tests/test_diagnostics*.py` |
+| Runtime diagnostics | `app/api/diagnostics.py`, `app/services/runtime_metrics.py`, `app/services/worker_heartbeat.py`, `app/services/worker_status.py` (live worker status) | `tests/test_runtime_metrics.py`, `tests/test_worker_status.py`, `tests/test_worker_heartbeat.py` |
 | Settings | `settings/service.py`, `settings/persistence.py`, `settings/music_paths.py`, `app/api/settings.py` | `tests/test_settings*.py` |
 | Docker updates | `app/api/docker_update.py`, `integrations/docker_release.py`, `scripts/docker_updater.py` | `tests/test_docker_update*.py` |
 | Legacy orchestration (no additions, D-016) | `navidrome_server.py` | `tests/test_app_legacy_import_boundary.py` |

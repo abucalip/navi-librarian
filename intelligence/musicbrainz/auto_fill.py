@@ -75,6 +75,12 @@ def _put(db: sqlite3.Connection, key: str, value: Any) -> None:
                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value", (key, json.dumps(value, sort_keys=True)))
 
 
+def waiting(db: sqlite3.Connection) -> int:
+    """New albums not read yet plus releases and artists still to look up (for the worker status)."""
+    queue = _get(db, QUEUE_KEY, {})
+    return len(_get(db, PENDING_KEY, [])) + len(queue.get("releases", ())) + len(queue.get("artists", ()))
+
+
 def _unfilled_releases(db: sqlite3.Connection, mbids) -> list[str]:
     """Queued releases the dump does not cover and the API has not yet answered for."""
     pending = {m for _, m in api_fill.pending_releases(db, float("inf"))}

@@ -27,7 +27,8 @@ import os
 import time
 
 from app import worker_schedule
-from app.services import album_catalog, album_page_sources, album_review_sources, prefetch_state, similar_precompute
+from app.services import (album_catalog, album_page_sources, album_review_sources, prefetch_state, similar_precompute,
+                          worker_status)
 from discovery.search.album_page import album_sections
 from discovery.search.artist_page import artist_page
 from discovery.search.index import STATE_FRESH, IndexView
@@ -196,6 +197,7 @@ def run_once(librarian, store_path, stop=None, *, clock=time.monotonic, wall=tim
     try:
         spend = prefetch_state.Spend(caps, prefetch_state.load_spent(db, date))
         if spend.exhausted():
+            worker_status.outcome("limited", "A daily request limit was already used up.")
             return {"stopped": "budget", "spent": spend.snapshot()}
         data = build_owned(librarian)
         if data is None:
@@ -248,6 +250,8 @@ def _walk(librarian, db, data, spend, date, stop, clock):
         if done[name] >= len(entries):
             continue
         entry = entries[cursor[name] % len(entries)]
+        worker_status.progress(step="Artist page" if name == "artists" else "Album page", item=entry["name"],
+                               done=sum(done.values()), total=len(artists) + len(albums))
         try:
             if name == "albums" and "apple" in spend.caps and done[name] % 100 == 0:
                 batch = [entries[(cursor[name] + i) % len(entries)] for i in range(min(100, len(entries) - done[name]))]
@@ -275,5 +279,9 @@ def _walk(librarian, db, data, spend, date, stop, clock):
         "albums": {"total": len(albums), "next": cursor["albums"], "handled": done["albums"]},
     }
     prefetch_state.save_coverage(db, coverage)
+    reason = {"budget": " Stopped at a daily request limit.", "time": " Stopped at the 1-hour limit."}.get(stopped, "")
+    worker_status.outcome("limited" if reason else "partial" if counts["failed"] else "done",
+                          f"{worker_status.count(sum(done.values()), 'page')}: {counts['complete']:,} complete, "
+                          f"{counts['partial']:,} partial, {counts['failed']:,} failed.{reason}")
     logger.info("Owned prefetch finished: %s", {k: coverage[k] for k in ("stopped", "spent", "counts")})
     return coverage

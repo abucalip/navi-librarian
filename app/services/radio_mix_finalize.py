@@ -3,6 +3,7 @@
 from contextlib import closing
 from time import monotonic, time
 
+from app.services import worker_status
 from app.worker_schedule import NOT_READY
 from discovery.radio_mixes import materialize_ready_mixes
 from discovery.search.index import SongInventoryError, build_owned_data, fetch_song_inventory
@@ -27,6 +28,7 @@ class RadioMixFinalizer:
             pending_ids = list_auto_export_preview_ids(db, navidrome.target_key)
         if not pending_ids:
             self._checkpoint = None
+            worker_status.outcome("idle", "No saved mixes are waiting.")
             return None
 
         try:
@@ -36,6 +38,7 @@ class RadioMixFinalizer:
             checkpoint = (navidrome.target_key, marker, pending_ids)
             if (not worker_refresh and checkpoint == self._checkpoint
                     and monotonic() - self._verified_at < self._max_idle_seconds):
+                worker_status.outcome("idle", "No library change since the last check.")
                 return None
 
             self._checkpoint = None
@@ -50,4 +53,5 @@ class RadioMixFinalizer:
 
         self._checkpoint = checkpoint
         self._verified_at = monotonic()
+        worker_status.outcome("done", "Checked the saved mixes against your library.")
         return None
