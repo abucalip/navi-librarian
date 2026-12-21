@@ -181,6 +181,7 @@ def artist_network(
     clock: Callable[[], float] = time.monotonic,
     deadline_seconds: float = PAGE_DEADLINE_SECONDS,
     ytmusic=None,
+    keyed=None,
     refresh_submit: Callable[[str, Callable[[], None]], bool] | None = None,
 ) -> ArtistNetwork:
     """Build the network side of one artist page: MusicBrainz identity and albums, ListenBrainz popularity, bio.
@@ -220,7 +221,10 @@ def artist_network(
     }
     if ytmusic is not None:
         sources["ytmusic"] = availability(True)
+    if keyed is not None:
+        sources.update({source: availability(True) for source in keyed.enabled})
     return ArtistNetwork(
+        keyed=keyed,
         ytmusic=YouTubeMusicSearch(ytmusic) if ytmusic is not None else None,
         musicbrainz=musicbrainz,
         popularity=popularity,

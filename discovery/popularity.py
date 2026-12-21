@@ -331,6 +331,7 @@ def build_discovery_lookups(
 ) -> DiscoveryProviderLookups:
     """Build the Classics / Deep Dives lookup bundle outside ``navidrome_server.py``."""
     from discovery.artist_tag_fallback import fallback_artist_tags, load_genre_vocabulary
+    from integrations.keyed_artists import KeyedArtists
     from integrations.ytmusic.client import ArtistClient
     from integrations.deezer.artist import related_artists as deezer_related_artists
     from integrations.deezer.artist import search_artist_id as deezer_search_artist_id
@@ -340,6 +341,7 @@ def build_discovery_lookups(
     get = http_get or httpx.get
     req_headers = dict(headers or _DEFAULT_HEADERS)
     mb_lane = lane or musicbrainz_lane()
+    keyed = KeyedArtists(get=http_get, post=http_post)
     ytmusic = ArtistClient(http_post, read=cache_get, write=cache_set)
     genre_vocab_cache: list[set[str]] = []
 
@@ -385,6 +387,9 @@ def build_discovery_lookups(
         rows = deezer_related_artists(get, cache_get, cache_set, deezer_id, limit=limit) if deezer_id else []
         if not rows and limit > 0:
             rows = (ytmusic.artist(artist) or {}).get("related", [])
+        if not rows and limit > 0 and keyed.enabled:
+            result = keyed.fetch(artist, "related")
+            rows = result[1] if result else []
         return [
             {
                 "artist": str(row["name"]).strip(),

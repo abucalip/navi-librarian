@@ -28,6 +28,7 @@ from discovery.search.index import build_owned_data, fetch_song_inventory
 from discovery.search.merge import OwnedKeys
 from discovery.search.network import artist_network
 from discovery.search.similar_precompute import run_precompute
+from integrations.keyed_artists import KeyedArtists
 from integrations.ytmusic.client import ArtistClient
 from intelligence.store.artist_crosswalk import load_crosswalk
 from settings.service import discogs_generation, discogs_token_and_source, navidrome_generation
@@ -71,6 +72,7 @@ def network_kwargs(librarian) -> dict:
         return artist.get("musicBrainzId") or None
 
     return {
+        "keyed": KeyedArtists(),
         "ytmusic": ArtistClient(read=getattr(librarian, "_metadata_cache_get", None),
                                 write=getattr(librarian, "_metadata_cache_set", None)),
         "cache_read": cache_reader(librarian),

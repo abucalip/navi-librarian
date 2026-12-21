@@ -20,6 +20,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any
 
+from integrations.keyed_artists import ATLAS, KeyedArtists
 from discovery.search.artist_facts import album_counts
 from discovery.search.box_sets import box_set_ownership_index
 from discovery.search.cache import (
@@ -81,6 +82,7 @@ class ArtistNetwork:
     # Deezer fallback for top songs and similar artists when ListenBrainz has no data or no MBID.
     deezer: DeezerSearch | None = None
     ytmusic: YouTubeMusicSearch | None = None
+    keyed: KeyedArtists | None = None
     # Discogs styles join the shared tags when a token is saved. ``discogs_generation`` keys their cache entries.
     discogs: DiscogsSearch | None = None
     discogs_generation: int = 0
@@ -507,6 +509,15 @@ def similar_items(
                 ]
             except ProviderError:
                 failed += 1
+        if not records and network.keyed and network.keyed.enabled:
+            attempted += 1
+            result = network.keyed.fetch(name, "related", lookup=owned.artist_lookup,
+                                         remaining=remaining, cancelled=cancelled, cache_only=refresh)
+            if result is None:
+                failed += 1
+            else:
+                source, rows = result
+                records = [{"source": source, **row} for row in rows]
         if attempted == 0:
             return {"section": "similar", "available": False, "complete": False,
                     "reason": "source_disabled", "items": []}
@@ -560,7 +571,10 @@ def similar_items(
     # tags are cached on their own and the ranking is recomputed on every request, so the records are
     # whole. A failed provider leaves the previous entry in place (contract 5.2). Without this, a gate
     # that keeps refusing tag lookups made every page fetch the records again (docs/plans/efficiency.md, M2).
-    if fetched and complete and remaining() > 0 and not cancelled.is_set():
+    # MusicAtlas results remain request-local pending confirmation of storage terms.
+    deferred = refresh and network.keyed and ATLAS in network.keyed.enabled
+    cacheable = records[0]["source"] != ATLAS if records else not deferred
+    if fetched and cacheable and complete and remaining() > 0 and not cancelled.is_set():
         write_cached(network.cache_write, key, records, time.time())
     if complete and not tags_hit_deadline:
         return _available("similar", "items", items)

@@ -35,6 +35,7 @@ from discovery.search.network import artist_network
 from discovery.search.providers import REQUEST_TIMEOUT
 from integrations.deezer import gate as deezer_gate
 from integrations import artist_metadata
+from integrations.keyed_artists import KeyedArtists
 from integrations.ytmusic.client import ArtistClient
 from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.popularity import fetch_release_group_popularity
@@ -89,6 +90,7 @@ def prefetch_network(librarian, spend, data=None):
             headers=request_headers(), timeout=REQUEST_TIMEOUT)
 
     shared = similar_precompute.network_kwargs(librarian)
+    shared["keyed"] = KeyedArtists(spend=spend)
     shared["ytmusic"] = _ytmusic(librarian, spend)
     # A source with no cap is switched off, as on an instance without its key: its sections say so and send nothing,
     # instead of being refused on every entity. MusicBrainz and ListenBrainz are used by both pages, so they need caps.
