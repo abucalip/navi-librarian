@@ -33,6 +33,7 @@ _HOSTS = {
     "wikidata.org": "wikidata",
     "wikipedia.org": "wikipedia",
     "deezer.com": "deezer",
+    "music.youtube.com": "ytmusic",
     "apple.com": "apple",
     "itunes.apple.com": "apple",
     "qobuz.com": "qobuz",

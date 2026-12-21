@@ -34,6 +34,7 @@ from discovery.search.index import STATE_FRESH, IndexView
 from discovery.search.network import artist_network
 from discovery.search.providers import REQUEST_TIMEOUT
 from integrations.deezer import gate as deezer_gate
+from integrations.ytmusic.client import ArtistClient
 from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.popularity import fetch_release_group_popularity
 from integrations.musicbrainz import album_year as mb_year
@@ -69,6 +70,12 @@ def order_albums(albums, artists) -> list:
     return head + rest
 
 
+def _ytmusic(librarian, spend):
+    if "ytmusic" not in spend.caps:
+        return None
+    return ArtistClient(spend.post, read=librarian._metadata_cache_get, write=librarian._metadata_cache_set)
+
+
 def prefetch_network(librarian, spend, data=None):
     """The page network the worker uses: the shared arguments, requests through ``spend``, no stale serving."""
     def popularity(mbids, can_cache):
@@ -81,6 +88,7 @@ def prefetch_network(librarian, spend, data=None):
             headers=request_headers(), timeout=REQUEST_TIMEOUT)
 
     shared = similar_precompute.network_kwargs(librarian)
+    shared["ytmusic"] = _ytmusic(librarian, spend)
     # A source with no cap is switched off, as on an instance without its key: its sections say so and send nothing,
     # instead of being refused on every entity. MusicBrainz and ListenBrainz are used by both pages, so they need caps.
     if "discogs" not in spend.caps:
@@ -141,12 +149,14 @@ def entity_extras(librarian, spend, lookup=None) -> dict:
             librarian._metadata_cache_get, librarian._metadata_cache_set, album_page_sources.counting_get(spend.get),
             a["artist"], a["name"], os.environ.get("GUARDIAN_API_KEY", "").strip(),
             refused=(prefetch_state.BudgetExhausted,), mbid=a.get("release_group_mbid") or ""))
-    if not any(name in spend.caps for name in ("deezer", "apple")):
+    if not any(name in spend.caps for name in ("deezer", "apple", "ytmusic")):
         return extras
     read, write = librarian._metadata_cache_get, librarian._metadata_cache_set
     get = album_page_sources.counting_get(spend.get)
-    if "deezer" in spend.caps:
-        extras["artists"].append(lambda a: album_page_sources.prefetch_artist_image(read, write, get, a["name"]))
+    ytmusic = _ytmusic(librarian, spend)
+    if "deezer" in spend.caps or ytmusic:
+        extras["artists"].append(lambda a: album_page_sources.prefetch_artist_image(
+            read, write, get, a["name"], ytmusic=ytmusic, lookup=lookup))
     if {"apple", "musicbrainz"} <= spend.caps.keys() and ("deezer" in spend.caps or not deezer_gate.available()):
         extras["albums"].append(lambda a: album_page_sources.prefetch_links(
             read, write, get, a["artist"], a["name"], a["release_group_mbid"] or "",

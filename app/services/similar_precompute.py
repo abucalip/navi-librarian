@@ -26,6 +26,7 @@ from discovery.library_snapshot import build_library_snapshot
 from discovery.search.index import build_owned_data, fetch_song_inventory
 from discovery.search.merge import OwnedKeys
 from discovery.search.network import artist_network
+from integrations.ytmusic.client import ArtistClient
 from discovery.search.similar_precompute import run_precompute
 from settings.service import discogs_generation, discogs_token_and_source, navidrome_generation
 
@@ -68,6 +69,8 @@ def network_kwargs(librarian) -> dict:
         return artist.get("musicBrainzId") or None
 
     return {
+        "ytmusic": ArtistClient(read=getattr(librarian, "_metadata_cache_get", None),
+                                write=getattr(librarian, "_metadata_cache_set", None)),
         "cache_read": cache_reader(librarian),
         "cache_write": librarian._discovery_write_list,
         "navidrome_mbid": navidrome_mbid,

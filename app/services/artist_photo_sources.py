@@ -1,9 +1,10 @@
-"""Artist photo lookup across Deezer, Apple Music, and Wikipedia, plus owner photo choices.
+"""Artist photo lookup across Deezer, Apple Music, YouTube Music, and Wikipedia, plus owner photo choices.
 
 Lookup order for automatic artist photos:
 1. Deezer (exact artist name, highest fan count)
 2. Apple Music (iTunes Search exact artist ID -> public artist page artwork)
-3. Wikipedia (REST page summary image, verified as a music artist via Wikidata/summary)
+3. YouTube Music (verified artist channel)
+4. Wikipedia (REST page summary image, verified as a music artist via Wikidata/summary)
 
 The owner can also pick a preferred photo for any artist (stored in ``artist_photo_choices.json``).
 """
@@ -332,11 +333,25 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
     return None, True
 
 
-def load_artist_image(get, name: str) -> Loaded:
-    """Resolve an artist photo in order: Deezer -> Apple Music -> Wikipedia."""
+def _photo_sources(ytmusic, lookup):
+    def youtube_photo(_get, name):
+        artist = ytmusic.artist(name, lookup=lookup)
+        if not artist or not is_valid_https_url(artist.get("photo") or ""):
+            return None, artist is not None
+        return {"artwork_url": artist["photo"], "image_kind": "artist", "source": "YouTube Music",
+                "matched_artist": artist["name"]}, True
+
+    sources = [lookup_deezer_artist_photo, lookup_apple_artist_photo]
+    if ytmusic is not None:
+        sources.append(youtube_photo)
+    return [*sources, lookup_wikipedia_artist_photo]
+
+
+def load_artist_image(get, name: str, *, ytmusic=None, lookup=None) -> Loaded:
+    """Resolve an artist photo in order: Deezer -> Apple Music -> YouTube Music -> Wikipedia."""
     any_answered = False
-    for lookup in (lookup_deezer_artist_photo, lookup_apple_artist_photo, lookup_wikipedia_artist_photo):
-        match, answered = lookup(get, name)
+    for source in _photo_sources(ytmusic, lookup):
+        match, answered = source(get, name)
         any_answered = any_answered or answered
         if match is not None:
             return Loaded(match, memory_ttl=ARTWORK_CACHE_TTL, persist=True)
@@ -346,12 +361,12 @@ def load_artist_image(get, name: str) -> Loaded:
     return Loaded(result, memory_ttl=ARTWORK_CACHE_TTL, persist=False)
 
 
-def load_artist_image_options(get, name: str) -> list[dict[str, Any]]:
-    """Query Deezer, Apple Music, and Wikipedia in parallel and return all unique artist photo options."""
+def load_artist_image_options(get, name: str, *, ytmusic=None, lookup=None) -> list[dict[str, Any]]:
+    """Query Deezer, Apple Music, YouTube Music, and Wikipedia in parallel and return all unique artist photo options."""
     cleaned = str(name or "").strip()
     if not cleaned:
         return []
-    lookups = (lookup_deezer_artist_photo, lookup_apple_artist_photo, lookup_wikipedia_artist_photo)
+    lookups = _photo_sources(ytmusic, lookup)
     with ThreadPoolExecutor(max_workers=len(lookups)) as pool:
         futures = [pool.submit(fn, get, cleaned) for fn in lookups]
         raw = [future.result()[0] for future in futures]

@@ -65,7 +65,7 @@ class BudgetTextTests(unittest.TestCase):
 class RecommendedCapsTests(unittest.TestCase):
     """The full cap string in ``docs/DEPLOYMENT.md`` (owner-approved, efficiency K3) switches every part 2 hook on."""
 
-    RECOMMENDED = "musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300"
+    RECOMMENDED = "musicbrainz=600,listenbrainz=300,deezer=600,ytmusic=300,apple=400,wikipedia=300"
 
     def test_direct_worker_uses_approved_caps_when_unset_or_blank(self):
         for environ in ({}, {"OWNED_PREFETCH_BUDGETS": ""}, {"OWNED_PREFETCH_BUDGETS": "  "}):
@@ -75,7 +75,7 @@ class RecommendedCapsTests(unittest.TestCase):
 
     def test_every_provider_parses(self):
         self.assertEqual(ps.parse_budgets(self.RECOMMENDED), {
-            "musicbrainz": 600, "listenbrainz": 300, "deezer": 600, "apple": 400, "wikipedia": 300})
+            "musicbrainz": 600, "listenbrainz": 300, "deezer": 600, "ytmusic": 300, "apple": 400, "wikipedia": 300})
 
     def test_compose_defaults_the_worker_to_these_caps_and_off_switches_it_off(self):
         compose = (Path(__file__).resolve().parents[1] / "compose.yaml").read_text()
@@ -92,6 +92,7 @@ class RecommendedCapsTests(unittest.TestCase):
 
     def test_each_hook_host_is_counted_under_its_named_cap(self):
         for url, provider in (("https://api.deezer.com/search/album?q=x", "deezer"),
+                              ("https://music.youtube.com/youtubei/v1/search", "ytmusic"),
                               ("https://itunes.apple.com/search", "apple"),
                               ("https://music.apple.com/us/album/x/1", "apple"),
                               ("https://en.wikipedia.org/w/rest.php/v1/search/page", "wikipedia"),

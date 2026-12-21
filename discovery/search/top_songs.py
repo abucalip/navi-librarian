@@ -13,7 +13,7 @@ from typing import Any
 from discovery.search.cache import provider_cache_key, read_or_revalidate, write_cached
 from discovery.search.index import OwnedData
 from discovery.search.normalize import normalize_key
-from discovery.search.providers import DEEZER, LISTENBRAINZ, ProviderError
+from discovery.search.providers import DEEZER, LISTENBRAINZ, YTMUSIC, ProviderError
 from discovery.search.query import playback_fields
 
 TOP_SONGS_LIMIT = 10
@@ -146,7 +146,7 @@ def _shared_top_recordings(network, mbid: str, *, remaining, cancelled) -> list[
     return _dedupe(mapped)
 
 
-def _fetch(network, name: str, mbid: str | None, *, remaining, cancelled):
+def _fetch(network, name: str, mbid: str | None, *, remaining, cancelled, lookup=None):
     """``(source, records)`` from the first source that has songs. Raises when every source failed."""
     attempted = failed = 0
     shared_fetcher = getattr(network, "top_recordings", None)
@@ -180,6 +180,14 @@ def _fetch(network, name: str, mbid: str | None, *, remaining, cancelled):
             failed += 1
         if records:
             return DEEZER, records
+    if getattr(network, "ytmusic", None) is not None:
+        attempted += 1
+        try:
+            records = network.ytmusic.fetch(name, "top", lookup=lookup, remaining=remaining, cancelled=cancelled)
+            if records:
+                return YTMUSIC, records
+        except ProviderError:
+            failed += 1
     if attempted == 0:
         return None, None
     if failed == attempted:
@@ -198,7 +206,8 @@ def top_songs(
     cancelled,
 ) -> dict[str, Any]:
     """The ``top_songs`` section object. Raises when every source that was tried failed."""
-    source, records = _fetch(network, name, mbid, remaining=remaining, cancelled=cancelled)
+    source, records = _fetch(network, name, mbid, remaining=remaining, cancelled=cancelled,
+                             lookup=getattr(owned_data, "artist_lookup", None))
     if source is None and records is None:
         return {"section": "top_songs", "available": False, "complete": False,
                 "reason": "source_disabled", "items": []}

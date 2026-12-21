@@ -48,6 +48,7 @@ class OwnedKeys:
     """
 
     def __init__(self, data: OwnedData | None):
+        self.artist_lookup = getattr(data, "artist_lookup", None)
         self._artists_by_mbid: dict[str, dict[str, Any]] = {}
         self._albums: dict[str, list[tuple[int | None, str | None]]] = {}
         self._albums_by_rg: dict[str, dict[str, Any]] = {}
