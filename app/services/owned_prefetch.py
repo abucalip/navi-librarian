@@ -34,6 +34,7 @@ from discovery.search.index import STATE_FRESH, IndexView
 from discovery.search.network import artist_network
 from discovery.search.providers import REQUEST_TIMEOUT
 from integrations.deezer import gate as deezer_gate
+from integrations import artist_metadata
 from integrations.ytmusic.client import ArtistClient
 from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.popularity import fetch_release_group_popularity
@@ -135,10 +136,10 @@ def album_page_hooks(librarian, spend, data=None) -> dict:
     return hooks
 
 
-def entity_extras(librarian, spend, lookup=None) -> dict:
+def entity_extras(librarian, spend, lookup=None, data=None) -> dict:
     """What each entity's pages ask for outside the page builders (K3 part 2), each only when its providers have caps.
 
-    Artist: the artist photo (``deezer``). Album: the album links (``apple``, ``deezer`` and ``musicbrainz``, or the
+    Artist: the artist photo. Album: the album links (``apple``, ``deezer`` and ``musicbrainz``, or the
     set could never be complete), under the strings the clients send: the album page's artist, album and
     release-group id; and the album reviews (``reviews``), stored as ``/api/album-reviews`` stores them. The year
     is not here: it comes through the page's own year hook.
@@ -149,14 +150,15 @@ def entity_extras(librarian, spend, lookup=None) -> dict:
             librarian._metadata_cache_get, librarian._metadata_cache_set, album_page_sources.counting_get(spend.get),
             a["artist"], a["name"], os.environ.get("GUARDIAN_API_KEY", "").strip(),
             refused=(prefetch_state.BudgetExhausted,), mbid=a.get("release_group_mbid") or ""))
-    if not any(name in spend.caps for name in ("deezer", "apple", "ytmusic")):
+    if not any(name in spend.caps for name in ("deezer", "apple", "ytmusic", "fanart", "theaudiodb")):
         return extras
     read, write = librarian._metadata_cache_get, librarian._metadata_cache_set
     get = album_page_sources.counting_get(spend.get)
     ytmusic = _ytmusic(librarian, spend)
-    if "deezer" in spend.caps or ytmusic:
+    if spend.caps.keys() & {"deezer", "ytmusic", "fanart", "theaudiodb"}:
         extras["artists"].append(lambda a: album_page_sources.prefetch_artist_image(
-            read, write, get, a["name"], ytmusic=ytmusic, lookup=lookup))
+            read, write, get, a["name"], ytmusic=ytmusic, lookup=lookup, caps=spend.caps,
+            mbid=artist_metadata.provider_id(data, a["name"], "mbid"), store=(read, write)))
     if {"apple", "musicbrainz"} <= spend.caps.keys() and ("deezer" in spend.caps or not deezer_gate.available()):
         extras["albums"].append(lambda a: album_page_sources.prefetch_links(
             read, write, get, a["artist"], a["name"], a["release_group_mbid"] or "",
@@ -207,7 +209,7 @@ def _walk(librarian, db, data, spend, date, stop, clock):
     view = IndexView(STATE_FRESH, data, None)
     lookup = getattr(data, "artist_lookup", None)
     network = prefetch_network(librarian, spend, data)
-    extras = entity_extras(librarian, spend, lookup)
+    extras = entity_extras(librarian, spend, lookup, data)
 
     def with_extras(name, warm):
         def run(entry):

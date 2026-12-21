@@ -35,7 +35,7 @@ COVERAGE_KEY = "prefetch:coverage"
 # network only when their providers are named (``owned_prefetch.prefetch_network``). ``reviews`` is the album
 # review outlets together (``album_review_sources``); it has no default, so reviews are prefetched only once the
 # owner names a cap for it.
-PROVIDERS = ("musicbrainz", "listenbrainz", "discogs", "deezer", "ytmusic", "apple", "wikipedia", "reviews")
+PROVIDERS = ("musicbrainz", "listenbrainz", "discogs", "deezer", "ytmusic", "fanart", "theaudiodb", "apple", "wikipedia", "reviews")
 
 
 def provider_of(url) -> str:

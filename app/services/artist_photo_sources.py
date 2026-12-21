@@ -1,13 +1,4 @@
-"""Artist photo lookup across Deezer, Apple Music, YouTube Music, and Wikipedia, plus owner photo choices.
-
-Lookup order for automatic artist photos:
-1. Deezer (exact artist name, highest fan count)
-2. Apple Music (iTunes Search exact artist ID -> public artist page artwork)
-3. YouTube Music (verified artist channel)
-4. Wikipedia (REST page summary image, verified as a music artist via Wikidata/summary)
-
-The owner can also pick a preferred photo for any artist (stored in ``artist_photo_choices.json``).
-"""
+"""Owner photo choices and identity-checked automatic artist photos."""
 
 from __future__ import annotations
 
@@ -15,12 +6,14 @@ import json
 import os
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import partial
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from integrations import artist_metadata
 from integrations.deezer import gate as deezer_gate
 from app.services import apple_artist_bio, artist_bio
 from app.services.deezer_artwork import pick_artist, select_artist_artwork
@@ -333,7 +326,11 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
     return None, True
 
 
-def _photo_sources(ytmusic, lookup):
+_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="artist-photo")
+_HEDGE = .4
+
+
+def _photo_sources(ytmusic=None, lookup=None, mbid=None, caps=None, store=None):
     def youtube_photo(_get, name):
         artist = ytmusic.artist(name, lookup=lookup)
         if not artist or not is_valid_https_url(artist.get("photo") or ""):
@@ -341,36 +338,77 @@ def _photo_sources(ytmusic, lookup):
         return {"artwork_url": artist["photo"], "image_kind": "artist", "source": "YouTube Music",
                 "matched_artist": artist["name"]}, True
 
-    sources = {"deezer": lookup_deezer_artist_photo, "apple": lookup_apple_artist_photo}
+    sources = {}
+    if mbid and os.getenv("FANART_API_KEY", "").strip():
+        sources["fanart"] = partial(artist_metadata.fanart, mbid=mbid, store=store)
+    if deezer_gate.available():
+        sources["deezer"] = lookup_deezer_artist_photo
+    sources["apple"] = lookup_apple_artist_photo
     if ytmusic is not None:
         sources["ytmusic"] = youtube_photo
+    sources["theaudiodb"] = partial(artist_metadata.audiodb, mbid=mbid, lookup=lookup, store=store)
     sources["wikipedia"] = lookup_wikipedia_artist_photo
-    return sources
+    return {key: fn for key, fn in sources.items() if caps is None or key in caps}
 
 
-def load_artist_image(get, name: str, *, ytmusic=None, lookup=None) -> Loaded:
-    """Resolve an artist photo in order: Deezer -> Apple Music -> YouTube Music -> Wikipedia."""
-    answers = {}
-    for provider, source in _photo_sources(ytmusic, lookup).items():
-        match, answers[provider] = source(get, name)
+def _race(sources, get, name):
+    """Hedge slow lookups in pairs. Resolve simultaneous answers in authority order."""
+    remaining = iter(sources.values())
+    pending = []
+    deadline = time.monotonic() + 4
+    delay = _HEDGE if deezer_gate.available() else 0
+    try:
+        pending.append(_POOL.submit(next(remaining), get, name))
+        while pending:
+            if time.monotonic() >= deadline:
+                yield None, False
+                return
+            done, _ = wait(pending, timeout=min(delay, deadline - time.monotonic()),
+                           return_when=FIRST_COMPLETED)
+            for future in pending:
+                if future in done:
+                    yield future.result()
+            pending = [future for future in pending if future not in done]
+            if not pending or not done:
+                for _ in range(2):
+                    source = next(remaining, None)
+                    if source is None:
+                        break
+                    pending.append(_POOL.submit(source, get, name))
+            delay = _HEDGE
+    finally:
+        for future in pending:
+            future.cancel()
+
+
+def load_artist_image(get, name: str, **providers) -> Loaded:
+    """Hedge interactive requests only. Worker calls finish within their own budget accounting."""
+    sources = _photo_sources(**providers)
+    if providers.get("caps") is None:
+        results = _race(sources, get, name)
+    else:
+        results = (source(get, name) for source in sources.values())
+    answered = bool(sources)
+    for match, ok in results:
         if match is not None:
             return Loaded(match, memory_ttl=ARTWORK_CACHE_TTL, persist=True)
-    result: dict[str, Any] = {"artwork_url": None, "image_kind": "artist", "source": "Deezer"}
-    if not any(answers.values()) or answers.get("ytmusic") is False:
+        answered &= ok
+    result = {"artwork_url": None, "image_kind": "artist", "source": "Deezer"}
+    if not answered:
         return Loaded({**result, "retryable": True})
-    # An outer photo miss must not hide a refreshed artist snapshot.
-    return Loaded(result, memory_ttl=3600 if ytmusic is not None else ARTWORK_CACHE_TTL)
+    return Loaded(result, memory_ttl=3600 if providers.get("ytmusic") is not None else ARTWORK_CACHE_TTL)
 
 
-def load_artist_image_options(get, name: str, *, ytmusic=None, lookup=None) -> list[dict[str, Any]]:
-    """Query Deezer, Apple Music, YouTube Music, and Wikipedia in parallel and return all unique artist photo options."""
+def load_artist_image_options(get, name: str, **providers) -> list[dict[str, Any]]:
+    """Collect unique photo options in provider priority order."""
     cleaned = str(name or "").strip()
     if not cleaned:
         return []
-    lookups = _photo_sources(ytmusic, lookup).values()
-    with ThreadPoolExecutor(max_workers=len(lookups)) as pool:
-        futures = [pool.submit(fn, get, cleaned) for fn in lookups]
-        raw = [future.result()[0] for future in futures]
+    futures = [_POOL.submit(fn, get, cleaned) for fn in _photo_sources(**providers).values()]
+    done, pending = wait(futures, timeout=4)
+    for future in pending:
+        future.cancel()
+    raw = [future.result()[0] for future in futures if future in done]
     options: list[dict[str, Any]] = []
     seen: set[str] = set()
     for item in raw:
