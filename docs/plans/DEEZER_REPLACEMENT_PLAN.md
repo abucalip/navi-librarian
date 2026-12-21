@@ -121,13 +121,11 @@ When racing or fusing multiple providers, resolve contradictions using fixed per
 
 ---
 
-## 6. Deploying API Keys to the Production Server
+## 6. Deploying API Keys to the Production Server (Owner Decision: Host `.env` + `compose.yaml`)
 
 Both the web container (`discair`) and the background worker (`worker`) call fallback providers (`discair` serves interactive artist/album pages and Artist Radio; `worker` runs daily similar-artist precompute, Deep Dives, scheduled list refreshes, and K3 owned prefetch). Both containers share the `librarian_data:/data` volume (including `provider_gate.sqlite3` for shared daily quota enforcement such as MusicAtlas's 100 req/day cap).
 
-### Option A — Host `.env` + `compose.yaml` (Recommended Primary Method)
-
-Matches how `GUARDIAN_API_KEY` and `ACOUSTID_API_KEY` are already configured in [compose.yaml](../../compose.yaml) and [.env.example](../../.env.example).
+Keys are configured strictly via environment variables (matching `GUARDIAN_API_KEY` and `ACOUSTID_API_KEY` in [compose.yaml](../../compose.yaml) and [.env.example](../../.env.example); no Settings DB/UI fields needed):
 
 1. **On the deployed host**, add the keys to the `.env` file next to your live `compose.yaml` (keep permissions `chmod 600 .env`; never commit real values):
    ```dotenv
@@ -141,7 +139,7 @@ Matches how `GUARDIAN_API_KEY` and `ACOUSTID_API_KEY` are already configured in 
    MUSICATLAS_API_KEY=<your-musicatlas-api-key>
    TASTEDIVE_API_KEY=<your-tastedive-api-key>
    ```
-2. **In `compose.yaml`**, pass these variables into **both** `services.discair.environment` and `services.worker.environment` (using a shared YAML anchor or matching entries) and document the blank keys in `.env.example`:
+2. **In `compose.yaml`**, pass these variables into **both** `services.discair.environment` and `services.worker.environment` via a shared YAML anchor, and document the blank keys in `.env.example`:
    ```yaml
    x-fallback-provider-env: &fallback-provider-env
      DEEZER_ENABLED: ${DEEZER_ENABLED:-true}
@@ -157,13 +155,6 @@ Matches how `GUARDIAN_API_KEY` and `ACOUSTID_API_KEY` are already configured in 
    docker compose config --quiet
    docker compose up -d discair worker
    ```
-
-### Option B — Settings Store Override (Optional Runtime / No-Restart Path)
-
-Matching `listenbrainz_token` in [DEPLOYMENT.md](../DEPLOYMENT.md), Slice D0/D4 can also expose optional secret fields in `settings/service.py` stored in `/data/navidrome_discovery.sqlite3` (mode `0600`, never returned in API responses, automatically included in `scripts/backup_stores.py` backups).
-
-- **Lookup precedence:** `Settings DB (if non-empty) → process environment (compose.yaml / .env) → provider disabled`.
-- Because both `discair` and `worker` mount `librarian_data:/data`, a key saved or rotated in Settings applies to both containers without a restart, while `.env` + `compose.yaml` works out of the box on headless deploys.
 
 ---
 
@@ -182,6 +173,6 @@ All new provider clients go into dedicated modules under `integrations/` and `ap
 4. **Slice D3 — Artist Photo & Bio Hardening (`TheAudioDB` + `Fanart.tv` + `Discogs` bio):**
    - Add TheAudioDB (`123`, photo-only with exact-name guard) and MBID-exact Fanart.tv (`FANART_API_KEY`) into `app/services/artist_photo_sources.py` with hedged parallel racing; add Discogs profile as bio fallback in `app/api/metadata.py`.
 5. **Slice D4 — Keyed Free-Auth Similarity Providers (`TIDAL`, `MusicAtlas`, `TasteDive`):**
-   - Wire `TIDAL_CLIENT_ID`/`TIDAL_CLIENT_SECRET`, `MUSICATLAS_API_KEY`, and `TASTEDIVE_API_KEY` (reading Settings DB override → env var); enforce shared daily quota caps (`MusicAtlas` 100/day) in `provider_gate.sqlite3`.
+   - Wire `TIDAL_CLIENT_ID`/`TIDAL_CLIENT_SECRET`, `MUSICATLAS_API_KEY`, and `TASTEDIVE_API_KEY` from process environment variables; enforce shared daily quota caps (`MusicAtlas` 100/day) in `provider_gate.sqlite3`.
 6. **Slice D5 — Pre-Cutoff A/B Decision Benchmark:**
    - Run a side-by-side comparison script (Deezer vs YouTube Music vs TIDAL/MusicAtlas/TasteDive) across Western, Arabic, Amazigh, MBID-less, and ambiguous-name artists measuring seed accuracy, top-15 neighbor utility, owned-radio hits, top-song coverage, p95 latency, and wrong-identity rate before flipping `DEEZER_ENABLED=false`.
