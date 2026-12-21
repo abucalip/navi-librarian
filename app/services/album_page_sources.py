@@ -547,7 +547,9 @@ def prefetch_links(read, write, get, artist, album, mbid, *, catalog=None) -> di
 
 # --- Artist image -----------------------------------------------------------------------------------
 
-def artist_image_store_key(name: str) -> str:
+def artist_image_store_key(name: str, mbid=None) -> str:
+    if mbid:
+        return f"artist-image:v3:{mbid}:" + name.casefold()
     return "artist-image:v2:" + name.casefold()
 
 
@@ -556,7 +558,7 @@ def has_artwork(stored) -> bool:
 
 
 def load_artist_image(get, name, **providers) -> Loaded:
-    """Resolve an artist photo (Deezer -> Apple Music -> YouTube Music -> Wikipedia); provider failure is marked retryable."""
+    """Resolve an artist photo, marking provider failures retryable."""
     from app.services import artist_photo_sources
 
     return artist_photo_sources.load_artist_image(get, name, **providers)
@@ -567,7 +569,7 @@ def prefetch_artist_image(read, write, get, name, **providers) -> dict:
     name = clean(name)
     if not name:
         return {}
-    key = artist_image_store_key(name)
+    key = artist_image_store_key(name, providers.get("mbid"))
     stored = read(key, persistent_metadata.FOUND_TTL)
     if has_artwork(stored):
         return stored

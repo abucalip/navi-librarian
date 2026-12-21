@@ -22,6 +22,7 @@ from app.services import artist_bio as artist_bio_sources
 from app.services.fallback_artwork import (
     parse_qobuz_albums, select_apple_artwork, select_qobuz_artwork,
 )
+from integrations import artist_metadata
 from integrations.deezer import gate as deezer_gate
 from integrations.ytmusic.client import ArtistClient
 from app.services.deezer_artwork import select_album_artwork
@@ -51,7 +52,7 @@ _EXTERNAL_HTTP = runtime_metrics.MeteredClient(
 )
 
 # The same provider order is used by the standalone route and artist-page sections:
-# Apple Music, Deezer, Wikidata-verified Wikipedia, then Navidrome.
+# Apple Music, Deezer, Wikidata-verified Wikipedia, Discogs, then Navidrome.
 _ARTIST_BIO_CACHE_TTL = 30 * 24 * 60 * 60
 _ARTIST_BIO_NEGATIVE_TTL = 60 * 60
 _artist_bio_cache = LayeredCache("artist-bio")
@@ -168,6 +169,16 @@ def _load_artist_bio(name, librarian=None):
         )
 
     answered = catalogs_answered and wikipedia_answered
+    token = album_catalog.token_for(librarian)
+    if token:
+        data = _artist_data(librarian)
+        profile, discogs_answered = artist_metadata.discogs_bio(
+            _EXTERNAL_HTTP.get, name, token, discogs_id=artist_metadata.provider_id(data, name, "discogs"),
+            lookup=getattr(data, "artist_lookup", None))
+        if profile:
+            return Loaded({"bio": profile, "source": "discogs"},
+                          memory_ttl=_ARTIST_BIO_NEGATIVE_TTL if answered else 60)
+        answered = answered and discogs_answered
     navidrome_bio = _navidrome_artist_bio(librarian, name) if librarian is not None else ""
     if navidrome_bio:
         # Navidrome is deliberately a final, library-only fallback; keep it in memory, not the
@@ -663,7 +674,7 @@ class ArtistPhotoChoiceBody(BaseModel):
     source: str = "Custom"
 
 
-def _photo_data(librarian):
+def _artist_data(librarian):
     from app.api.search import owned_view
 
     if hasattr(librarian, "_discovery_settings_read"):
@@ -689,7 +700,7 @@ def artist_image(
     store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
     librarian=Depends(get_librarian),
 ):
-    """Artist photo from owner choice, else Deezer -> Apple Music -> YouTube Music -> Wikipedia."""
+    """Prefer the owner choice and local portrait before remote photos."""
     name = name.strip()[:180]
     if not name:
         raise HTTPException(status_code=400, detail="name is required")
@@ -702,15 +713,17 @@ def artist_image(
             "matched_artist": name,
             "chosen": True,
         }
-    data = _photo_data(librarian)
+    data = _artist_data(librarian)
     cached_portrait = _owned_artist_portrait(data, name)
     if cached_portrait:
         portrait_url = cached_portrait.get("url")
         if isinstance(portrait_url, str) and portrait_url.startswith("/api/library/artists/"):
             return {"artwork_url": portrait_url, "image_kind": "artist", "source": "Wikimedia Commons",
                     "matched_artist": name, "source_url": cached_portrait["source_url"]}
+    providers = _photo_providers(data, name)
+    key = album_page_sources.artist_image_store_key(name, providers.get("mbid"))
     return _artist_image_cache.get_or_load(
-        name.casefold(), lambda: _load_artist_image(name, data), store_key=album_page_sources.artist_image_store_key(name),
+        key, lambda: album_page_sources.load_artist_image(_EXTERNAL_HTTP.get, name, **providers), store_key=key,
         accept_stored=_has_artwork, stored_ttl=_ARTWORK_CACHE_TTL)
 
 
@@ -720,12 +733,13 @@ def artist_image_options(
     librarian=Depends(get_librarian),
     store: artist_photo_sources.ArtistPhotoChoiceStore = Depends(_get_artist_photo_store),
 ):
-    """All available artist photo candidates across Deezer, Apple Music, YouTube Music, and Wikipedia."""
+    """All available artist photo candidates in provider priority order."""
     name = name.strip()[:180]
     if not name:
         raise HTTPException(status_code=400, detail="name is required")
     chosen = store.get(name) if isinstance(store, artist_photo_sources.ArtistPhotoChoiceStore) else None
-    options = artist_photo_sources.load_artist_image_options(_EXTERNAL_HTTP.get, name, **_photo_providers(_photo_data(librarian)))
+    options = artist_photo_sources.load_artist_image_options(
+        _EXTERNAL_HTTP.get, name, **_photo_providers(_artist_data(librarian), name))
     body = {"artist": name, "chosen": chosen, "options": options}
     return Response(
         content=json.dumps(body, ensure_ascii=False).encode("utf-8"),
@@ -779,12 +793,9 @@ def clear_artist_image_choice(
 _has_artwork = album_page_sources.has_artwork
 
 
-def _photo_providers(data):
-    return {"ytmusic": ArtistClient(_EXTERNAL_HTTP.post), "lookup": getattr(data, "artist_lookup", None)}
-
-
-def _load_artist_image(name: str, data=None):
-    return album_page_sources.load_artist_image(_EXTERNAL_HTTP.get, name, **_photo_providers(data))
+def _photo_providers(data, name):
+    return {"mbid": artist_metadata.provider_id(data, name, "mbid"),
+            "ytmusic": ArtistClient(_EXTERNAL_HTTP.post), "lookup": getattr(data, "artist_lookup", None)}
 
 
 _QUERY_PUNCTUATION = str.maketrans({
@@ -900,7 +911,8 @@ def _load_album_artwork(artist: str, album: str):
     # for a missing album made one picture appear on several albums of an artist.
     if not result["artwork_url"] and artist and not album:
         try:
-            loaded_artist = _load_artist_image(artist)
+            loaded_artist = album_page_sources.load_artist_image(
+                _EXTERNAL_HTTP.get, artist, **_photo_providers(None, artist))
             if loaded_artist.value.get("artwork_url"):
                 result = {**loaded_artist.value, "year": result.get("year")}
         except Exception:
