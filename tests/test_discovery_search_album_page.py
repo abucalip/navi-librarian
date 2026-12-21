@@ -388,6 +388,18 @@ class TracklistRaceTests(unittest.TestCase):
         self.assertEqual(sections["tracks"]["reason"], "source_failed")
         self.assertFalse(sections["tracks"]["available"])
 
+    def test_catalog_miss_does_not_hide_a_temporary_musicbrainz_failure(self):
+        def unavailable(*args, **kwargs):
+            raise RuntimeError("unavailable")
+
+        mb = FakeMusicBrainz([track(1, "Opening")])
+        network = make_network(musicbrainz=mb, deezer_tracks=lambda *_: [])
+        with patch.object(mb, "release_group_tracks", unavailable):
+            result = run(network)["tracks"]
+            self.assertFalse(result["complete"])
+            self.assertEqual(result["reason"], "source_failed")
+        self.assertEqual(run(network)["tracks"]["items"][0]["title"], "Opening")
+
     def test_nothing_found_is_a_valid_empty_list(self):
         sections = run(make_network(deezer_tracks=lambda artist, album: []), release_group_mbid=None)
         self.assertTrue(sections["tracks"]["available"])

@@ -296,7 +296,7 @@ def _race_and_store(
     try:
         priority = {pool.submit(attempt): i for i, attempt in enumerate(attempts)}
         pending = set(priority)
-        failed = 0
+        failed = False
         candidates = []
         while pending:
             done, pending = wait(pending, timeout=max(0.0, remaining()), return_when=FIRST_COMPLETED)
@@ -306,7 +306,7 @@ def _race_and_store(
                 try:
                     tracks = future.result()
                 except Exception:
-                    failed += 1
+                    failed = True
                     continue
                 if tracks:
                     candidates.append((track_score(tracks, expected_count), priority[future], tracks))
@@ -319,8 +319,9 @@ def _race_and_store(
                     payload.update(resolved_rg)
                     network.cache_write(key, payload)
                 return tracks
-        if failed == len(attempts):
-            raise RuntimeError("all tracklist sources failed")
+        if failed:
+            # An empty answer from one catalog cannot rule out tracks on a failed source.
+            raise RuntimeError("incomplete tracklist lookup")
         return []
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
