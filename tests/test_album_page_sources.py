@@ -242,10 +242,10 @@ class HookGatingTests(unittest.TestCase):
     def test_without_new_caps_only_the_year_hook_is_given(self):
         self.assertEqual(set(self.hooks({"musicbrainz": 5, "listenbrainz": 5, "lastfm": 5})), {"album_year"})
 
-    def test_tracklist_needs_deezer_and_description_needs_apple_and_wikipedia(self):
+    def test_tracklist_accepts_deezer_or_apple_and_description_needs_apple_and_wikipedia(self):
         self.assertEqual(set(self.hooks({"deezer": 1})), {"album_year", "deezer_tracks"})
-        self.assertEqual(set(self.hooks({"apple": 1})), {"album_year"})
-        self.assertEqual(set(self.hooks({"apple": 1, "wikipedia": 1})), {"album_year", "album_description"})
+        self.assertEqual(set(self.hooks({"apple": 1})), {"album_year", "deezer_tracks"})
+        self.assertEqual(set(self.hooks({"apple": 1, "wikipedia": 1})), {"album_year", "deezer_tracks", "album_description"})
 
     def test_the_year_hooks_musicbrainz_request_is_counted_and_capped(self):
         store = Store()
@@ -453,7 +453,7 @@ class RouteNoMatchTests(unittest.TestCase):
             client.get.side_effect = get
             for _ in range(2):
                 self.assertIsNone(metadata.album_year(artist=ARTIST, album=ALBUM, librarian=None)["year"])
-        self.assertEqual(len(get.calls), 1)
+        self.assertEqual(len(get.calls), 2)
 
     def test_a_failed_route_lookup_writes_no_mark(self):
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:

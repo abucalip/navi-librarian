@@ -357,15 +357,16 @@ class LinksTests(_Case):
         self.store.age("album-links:v1:a|b|m", 8 * DAY)
         self.store.set("apple-album-url:v1:a:b", "https://music.apple.com/old")
         self.store.age("apple-album-url:v1:a:b", 8 * DAY)
+        librarian = object()
         with patch.object(metadata, "_load_album_links", wraps=metadata._load_album_links) as load:
-            self.assertEqual(metadata.album_page_links("A", "B", mbid="m"),
+            self.assertEqual(metadata.album_page_links("A", "B", mbid="m", librarian=librarian),
                              {"deezer": "d", "fetched_at": layered_cache.iso_utc(self.now - 8 * DAY)})
             load.assert_not_called()
             with patch.object(metadata, "_json_or_none", return_value=None), \
                     patch.object(metadata.album_links, "deezer_url", return_value="https://deezer.com/1"), \
                     patch.object(metadata.album_links, "apple_music_url", return_value="https://music.apple.com/new"):
                 self.executor.run_all()
-            load.assert_called_once_with("A", "B", "m")
+            load.assert_called_once_with("A", "B", "m", librarian=librarian)
         stored = self.store.rows["album-links:v1:a|b|m"][0]
         self.assertEqual(stored["apple_music"], "https://music.apple.com/new")
 

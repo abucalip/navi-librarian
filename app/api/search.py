@@ -165,6 +165,15 @@ def reset_identity(kind: str, item_id: str, librarian=Depends(get_librarian)):
     return {"kind": kind, "id": item_id, "removed": bool(removed)}
 
 
+def current_album_context(artist, album):
+    """Use the already-built crosswalk without starting an index build."""
+    data = _owned_index.view().data if _owned_index else None
+    if not data:
+        return None, None
+    entry = find_album(data, normalize_key(artist), normalize_key(album), None)
+    return data.artist_lookup, (entry or {}).get("song_count")
+
+
 def owned_index_for(librarian) -> OwnedIndex:
     """Return the process-wide owned index, creating it on first use with the given service."""
     global _owned_index
@@ -336,12 +345,12 @@ def artist_network_for(librarian):
     def deezer_tracks(artist, album):
         from app.api.metadata import album_details
 
-        return album_details(artist=artist, album=album).get("tracks") or []
+        return album_details(artist=artist, album=album, librarian=librarian).get("tracks") or []
 
     def album_year(artist, album):
         from app.api.metadata import album_year as lookup
 
-        return lookup(artist=artist, album=album).get("year")
+        return lookup(artist=artist, album=album, librarian=librarian).get("year")
 
     def album_description(artist, album):
         from app.api.metadata import album_description as lookup

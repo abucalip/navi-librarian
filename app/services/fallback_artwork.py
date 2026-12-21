@@ -31,7 +31,7 @@ _BRACKETED_EDITION = re.compile(
 _LIVE_PROPS = re.compile(r'data-live-props-value="([^"]*)"')
 
 
-def _strip_edition_tags(title: str) -> str:
+def strip_edition_tags(title: str) -> str:
     """Strip safe release-edition suffixes while keeping distinct works (Live, Acoustic, Remix) intact."""
     cleaned = _EDITION_SUFFIX.sub("", title).strip()
     while True:
@@ -54,7 +54,7 @@ def select_apple_artwork(results: Iterable[dict[str, Any]], artist: str, album: 
             continue
         base_title = _EDITION_SUFFIX.sub("", raw_title)
         exact = fold_catalog_name(base_title) == album_key
-        if not exact and fold_catalog_name(_strip_edition_tags(raw_title)) != album_key:
+        if not exact and fold_catalog_name(strip_edition_tags(raw_title)) != album_key:
             continue
         shaped = {
             "artwork_url": re.sub(r"/\d+x\d+(bb)?\.(jpg|png)$", r"/600x600bb.\2", small),
@@ -98,7 +98,7 @@ def select_qobuz_artwork(albums: Iterable[dict[str, Any]], artist: str, album: s
             continue
         base_title = _EDITION_SUFFIX.sub("", raw_title)
         exact = fold_catalog_name(base_title) == album_key
-        if not exact and fold_catalog_name(_strip_edition_tags(raw_title)) != album_key:
+        if not exact and fold_catalog_name(strip_edition_tags(raw_title)) != album_key:
             continue
         shaped = {
             "artwork_url": cover,
