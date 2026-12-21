@@ -8,6 +8,7 @@ from time import time
 
 import httpx
 
+from app.services import worker_status
 from app.worker_schedule import NOT_READY
 from discovery.listenbrainz_feedback import cache_key, hated_recordings
 from discovery.playlist_sync import sync_edition
@@ -235,11 +236,13 @@ def refresh_once(librarian, path):
     try:
         username = listenbrainz_username(lambda: settings)
     except ValueError:
+        worker_status.outcome("idle", "ListenBrainz is not set up.")
         return None
     token = str(settings.get("listenbrainz_token") or "").strip() or None
     with httpx.Client() as client:
         provider = PlaylistInboxClient(client, username, token=token)
         if not provider.configured:
+            worker_status.outcome("idle", "ListenBrainz is not set up.")
             return None
         hated, feedback_failed = _refresh_feedback(librarian, provider, username)
         with closing(open_readonly(path)) as db:
@@ -257,5 +260,6 @@ def refresh_once(librarian, path):
                 retry = True
             elif cf is not None:
                 copies[f"listenbrainz:{username.casefold()}:cf"] = cf
+    worker_status.outcome("done", f"Checked {worker_status.count(len(copies), 'playlist')}.")
     sync = _sync_copies(librarian, path, copies)
     return NOT_READY if feedback_failed or retry or sync is NOT_READY else None

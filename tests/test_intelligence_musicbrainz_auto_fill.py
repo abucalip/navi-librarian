@@ -364,7 +364,7 @@ class WorkerTests(unittest.TestCase):
         self.assertIn("insights_refresh", [entry.name for entry in entries])
         self.assertEqual(store_path, lib.DATA_DIR / worker.STORE_FILE)
         self.assertIs(passed_stop, stop)
-        fill.assert_called_once_with(lib, stop)
+        fill.assert_called_once_with(lib, stop, None, mock.ANY)      # the last one is the worker status
 
     def test_switching_auto_fill_off_keeps_the_worker_and_insights_running(self):
         import threading

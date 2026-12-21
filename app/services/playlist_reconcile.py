@@ -3,6 +3,7 @@
 from contextlib import closing
 from time import monotonic, time
 
+from app.services import worker_status
 from app.worker_schedule import NOT_READY
 from discovery.playlist_sync import reconcile_linked
 from discovery.search.index import SongInventoryError, build_owned_data, fetch_song_inventory
@@ -27,6 +28,7 @@ class PlaylistReconciler:
             feeds = list_linked_feed_keys(db, navidrome.target_key)
         if not feeds:
             self._checkpoint = None
+            worker_status.outcome("idle", "No linked playlists.")
             return None
 
         try:
@@ -36,6 +38,7 @@ class PlaylistReconciler:
             checkpoint = (navidrome.target_key, marker, feeds)
             if (not worker_refresh and checkpoint == self._checkpoint
                     and monotonic() - self._verified_at < self._max_idle_seconds):
+                worker_status.outcome("idle", "No library change since the last check.")
                 return None
 
             self._checkpoint = None
@@ -50,4 +53,5 @@ class PlaylistReconciler:
 
         self._checkpoint = checkpoint
         self._verified_at = monotonic()
+        worker_status.outcome("done", "Linked playlists match your library.")
         return None

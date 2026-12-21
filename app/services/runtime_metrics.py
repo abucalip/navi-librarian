@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from integrations.context_links import PROVIDER_URL_TEMPLATES
+
 logger = logging.getLogger(__name__)
 
 WORKER_META_KEY = "runtime_metrics.worker"
@@ -55,7 +57,22 @@ _HOSTS = {
     "angrymetalguy.com": "reviews",
     "critiquebrainz.org": "reviews",
     "7iber.com": "reviews",
+    "acoustid.org": "acoustid",
+    "viaf.org": "viaf",
+    "wikimedia.org": "wikimedia",
+    "ar.wikisource.org": "ar_wikisource",
+    "marefa.org": "marefa",
+    "amar-foundation.org": "amar",
+    "elcinema.com": "elcinema",
+    "arabmusicmagazine.org": "arab_music_mag",
+    "diarmaqar.net": "diarmaqar",
 }
+# The sites the artist reference-link check probes share one label. An outlet already listed above keeps its own.
+REFERENCE_SITES = "reference_sites"
+for _template in PROVIDER_URL_TEMPLATES.values():
+    _HOSTS.setdefault(urlsplit(_template).hostname.removeprefix("www."), REFERENCE_SITES)
+# Labels that cover many hosts: their counters are also kept per host of the table above, never a raw host.
+_BY_SITE = frozenset({REFERENCE_SITES, "reviews"})
 
 PROVIDER_EXTENSION = "metrics_provider"
 _LABELS = frozenset(_HOSTS.values()) | {"navidrome"}
@@ -63,17 +80,21 @@ _LABELS = frozenset(_HOSTS.values()) | {"navidrome"}
 _lock = threading.Lock()
 _started = time.time()
 _requests: dict[tuple[str, str], list[float]] = {}   # (provider, outcome) -> [count, seconds]
+_sites: dict[tuple[str, str], dict[str, int]] = {}   # (provider, table host) -> {outcome or "refused": count}
 _gate: dict[str, list[float]] = {}                    # provider -> [reservations, refused, wait seconds]
 _store: dict[str, list[float]] = {}                   # operation -> [count, seconds, slow, locked]
 
 
-def provider_for_host(host: str | None) -> str:
+def _table_host(host: str | None) -> str | None:
+    """The ``_HOSTS`` entry covering ``host``, or None."""
     host = (host or "").lower().rstrip(".")
-    while host:
-        if host in _HOSTS:
-            return _HOSTS[host]
+    while host and host not in _HOSTS:
         host = host.partition(".")[2]
-    return "other"
+    return host or None
+
+
+def provider_for_host(host: str | None) -> str:
+    return _HOSTS.get(_table_host(host), "other")
 
 
 def provider_for_url(url) -> str:
@@ -101,11 +122,22 @@ def outcome_for_exception(exc: BaseException) -> str:
     return "timeout" if isinstance(exc, httpx.TimeoutException) else "error"
 
 
-def record_request(provider: str, outcome: str, seconds: float) -> None:
+def record_request(provider: str, outcome: str, seconds: float, *, url=None, status: int | None = None) -> None:
+    """Count one request. ``url`` only selects the fixed site name for a label that covers many hosts."""
+    site = None
+    if provider in _BY_SITE and url is not None:
+        try:
+            site = _table_host(urlsplit(str(url)).hostname)
+        except ValueError:
+            pass
     with _lock:
         entry = _requests.setdefault((provider, outcome), [0, 0.0])
         entry[0] += 1
         entry[1] += max(0.0, seconds)
+        if site:
+            counts = _sites.setdefault((provider, site), {})
+            for key in (outcome, *(("refused",) if status in (401, 403) else ())):
+                counts[key] = counts.get(key, 0) + 1
 
 
 def record_gate(provider: str, waited: float, granted: bool) -> None:
@@ -139,9 +171,11 @@ def _counted_send(request, call):
     try:
         response = call()
     except Exception as exc:
-        record_request(provider_for_request(request), outcome_for_exception(exc), time.perf_counter() - started)
+        record_request(provider_for_request(request), outcome_for_exception(exc), time.perf_counter() - started,
+                       url=request.url)
         raise
-    record_request(provider_for_request(request), outcome_for_status(response.status_code), time.perf_counter() - started)
+    record_request(provider_for_request(request), outcome_for_status(response.status_code), time.perf_counter() - started,
+                   url=request.url, status=response.status_code)
     return response
 
 
@@ -161,9 +195,11 @@ async def _patched_asend(self, request, **kwargs):
     try:
         response = await _ORIGINAL_ASEND(self, request, **kwargs)
     except Exception as exc:
-        record_request(provider_for_request(request), outcome_for_exception(exc), time.perf_counter() - started)
+        record_request(provider_for_request(request), outcome_for_exception(exc), time.perf_counter() - started,
+                       url=request.url)
         raise
-    record_request(provider_for_request(request), outcome_for_status(response.status_code), time.perf_counter() - started)
+    record_request(provider_for_request(request), outcome_for_status(response.status_code), time.perf_counter() - started,
+                   url=request.url, status=response.status_code)
     return response
 
 
@@ -177,13 +213,13 @@ def _patched_open(self, fullurl, *args, **kwargs):
     try:
         response = _ORIGINAL_OPEN(self, fullurl, *args, **kwargs)
     except urllib.error.HTTPError as exc:
-        record_request(provider, outcome_for_status(exc.code), time.perf_counter() - started)
+        record_request(provider, outcome_for_status(exc.code), time.perf_counter() - started, url=url, status=exc.code)
         raise
     except Exception as exc:
         timed_out = isinstance(exc, TimeoutError) or isinstance(getattr(exc, "reason", None), TimeoutError)
-        record_request(provider, "timeout" if timed_out else "error", time.perf_counter() - started)
+        record_request(provider, "timeout" if timed_out else "error", time.perf_counter() - started, url=url)
         raise
-    record_request(provider, outcome_for_status(getattr(response, "status", 200) or 200), time.perf_counter() - started)
+    record_request(provider, outcome_for_status(getattr(response, "status", 200) or 200), time.perf_counter() - started, url=url)
     return response
 
 
@@ -211,7 +247,12 @@ def snapshot() -> dict:
                 for p, v in sorted(_gate.items())}
         store = {op: {"count": int(v[0]), "seconds": round(v[1], 3), "slow": int(v[2]), "locked": int(v[3])}
                  for op, v in sorted(_store.items())}
-    return {"since": _started, "requests": requests, "gate": gate, "store": store}
+        sites: dict[str, dict] = {}
+        for (provider, host), counts in sorted(_sites.items()):
+            outcomes = {key: value for key, value in counts.items() if key != "refused"}
+            sites.setdefault(provider, {})[host] = {"count": sum(outcomes.values()), "refused": counts.get("refused", 0),
+                                                    "outcomes": outcomes}
+    return {"since": _started, "requests": requests, "sites": sites, "gate": gate, "store": store}
 
 
 def reset() -> None:
@@ -219,6 +260,7 @@ def reset() -> None:
     global _started
     with _lock:
         _requests.clear()
+        _sites.clear()
         _gate.clear()
         _store.clear()
         _started = time.time()

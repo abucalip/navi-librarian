@@ -21,6 +21,7 @@ import sys
 import time
 
 from app import worker_schedule
+from app.services import worker_status
 from discovery import store as discovery_store
 from discovery.identity import load_identities
 from discovery.library_snapshot import build_library_snapshot
@@ -131,16 +132,38 @@ def read_cursor(librarian) -> int:
     return position if isinstance(position, int) else 0
 
 
+def _report(counts, total):
+    left = counts.get("not_reached", 0)
+    empty = counts.get("unavailable", 0) + counts.get("failed", 0)
+    detail = (f"{worker_status.count(total - left, 'artist')}: {counts.get('complete', 0):,} complete, "
+              f"{counts.get('partial', 0):,} partial, {empty:,} without data.")
+    if left:
+        worker_status.outcome("limited", f"{detail} Stopped at the 6-hour limit.")
+    else:
+        worker_status.outcome("done", detail)
+
+
 def run_once(librarian, stop=None):
     """One precompute pass from the stored cursor; ``NOT_READY`` when the owned library cannot be read."""
     data = build_owned(librarian)
     if data is None:
         return worker_schedule.NOT_READY
+    artists = list(data.artists)
+    start = read_cursor(librarian)
+
+    def show(position):
+        if artists:
+            worker_status.progress(item=artists[position % len(artists)]["name"], done=position, total=len(artists))
+
+    def advance(position):
+        librarian._discovery_write_list(CURSOR, {"next": position})
+        show(position)
+
+    show(start)
     counts = run_precompute(
-        list(data.artists), precompute_network(librarian), OwnedKeys(data),
-        start=read_cursor(librarian),
-        on_progress=lambda position: librarian._discovery_write_list(CURSOR, {"next": position}),
-        stop=stop,
+        artists, precompute_network(librarian), OwnedKeys(data),
+        start=start, on_progress=advance, stop=stop,
     )
+    _report(counts, len(artists))
     logger.info("Similar-artist precompute finished: %s", counts)
     return counts

@@ -11,7 +11,7 @@ import time
 import httpx
 
 from app import worker_schedule
-from app.services import recording_audio
+from app.services import recording_audio, worker_status
 from app.services.similar_precompute import snapshot_lists
 from discovery.edition_identity import (
     LONG_RECORDING_SECONDS, Edition, Track, align, barcode_key, catalog_label, duration_matches, edition_score, isrc_key,
@@ -170,12 +170,14 @@ def _identify(batch, librarian, album, artists):
     if not raw_songs or len(raw_songs) != album["song_count"] or len({s.get("id") for s in raw_songs}) != len(raw_songs):
         raise OSError("Owned album track inventory changed")
     owned, songs = _owned_album(album, raw_songs, artists, batch.root)
+    worker_status.progress(step="Searching MusicBrainz")
     rows, editions, scored = _candidates(batch.provider, owned) if owned else ({}, {}, {})
     winning = select_edition(scored)
     decision = _decision(winning, scored, rows)
     decision["complete"] = _complete(winning, scored, rows)
     if decision["complete"]:
         decision["track_basis"] = store.track_basis(map(song_entry, raw_songs))
+    worker_status.progress(step="Checking fingerprints")
     try:
         hits, pending = batch.collect(songs, _wanted(owned, editions, winning)) if owned else ({}, False)
     except OSError:
@@ -220,7 +222,11 @@ def refresh_once(librarian, path, stop, *, now=time.time):
                        and scanned[album["id"]]["retry_at"] - scanned[album["id"]]["checked_at"] > _RETRY)]
         if pending and not stop.is_set():
             album = min(pending, key=lambda row: _scan_order(scanned.get(row["id"])))
+            worker_status.progress(step="Reading tags", item=f"{album['album']}, {album['artist']}",
+                                   done=len(albums) - len(pending), total=len(albums))
             _refresh_album(librarian, db, (generation, album["id"]), album, artists, root, stop, current)
+        else:
+            worker_status.outcome("idle", "Every album has been checked.")
         if (not stop.is_set() and generation == navidrome_generation(librarian._discovery_settings_read)
                 and (set(scanned) - albums.keys() or not pending)):
             store.prune(db, generation, albums)
@@ -264,13 +270,23 @@ def _refresh_album(librarian, db, key, album, artists, root, stop, now):
             decision, retry = None, now + _RETRY
     if stop.is_set() or key[0] != navidrome_generation(librarian._discovery_settings_read):
         return
+    title = album["album"]
     if decision is None:
+        worker_status.outcome("partial", f"{title} could not be checked. It will be tried again.")
         store.defer(db, key, basis, now, retry)
     else:
+        if recordings is None and retry == now:
+            detail = f"Checked some tracks of {title}. The next run continues."
+        elif decision["release_mbid"]:
+            detail = f"Matched {title} to its release."
+        else:
+            detail = f"No single release matches {title}."
+        worker_status.outcome("done", detail)
         store.save_album(db, key, basis, (now, retry), decision, recordings,
                          preserve_sleeve=retry != now + _REFRESH)
 
 
 def entry(librarian, path, stop):
     return worker_schedule.Entry("edition_identity", worker_schedule.interval(_INTERVAL),
-                                 lambda: refresh_once(librarian, path, stop), retry_seconds=_INTERVAL)
+                                 lambda: refresh_once(librarian, path, stop), retry_seconds=_INTERVAL,
+                                 every_seconds=_INTERVAL)

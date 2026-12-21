@@ -18,6 +18,7 @@ import time
 import httpx
 
 from app.api.insights import STORE_FILE, enabled_lenses
+from app.services import worker_status
 from app.worker_schedule import interval
 from discovery.library_snapshot import fetch_album_inventory
 from intelligence.ingest.navidrome import ingest_album
@@ -57,9 +58,11 @@ def _ingest_step(librarian, db, stopping=lambda: False):
     artists = [a for index in root.get("artists", {}).get("index", []) for a in librarian.items(index.get("artist"))]
     artists = [a for a in artists if a.get("musicBrainzId") and str(a.get("name", "")).strip().lower() != "various artists"]
     due = [a for a in artists if not provider_cache.is_fresh(provider_cache.get(db, "ingest", a["id"]), now, INGEST_TTL_SECONDS)]
-    for artist in due[:INGEST_ARTISTS_PER_TICK]:
+    batch = due[:INGEST_ARTISTS_PER_TICK]
+    for index, artist in enumerate(batch):
         if stopping():
             return
+        worker_status.progress(step="Reading your library", item=artist["name"], done=index, total=len(batch))
         stubs = librarian.items(librarian.api_call("getArtist", id=artist["id"]).get("artist", {}).get("album"))
         for stub in stubs:
             album = librarian.api_call("getAlbum", id=stub["id"]).get("album")
@@ -67,6 +70,7 @@ def _ingest_step(librarian, db, stopping=lambda: False):
                 album["artists"] = [{"id": artist["id"], "name": artist["name"], "musicBrainzId": artist["musicBrainzId"]}]
                 ingest_album(db, album, now=now, search=None)
         provider_cache.put(db, "ingest", artist["id"], {}, now)
+    worker_status.progress(step="Checking providers", item=None, done=None, total=None)
 
 
 def _provider_get(librarian):
@@ -97,6 +101,7 @@ def refresh_once(librarian, environ=None, stop=None):
         db = open_store(librarian.DATA_DIR / STORE_FILE)
         try:
             if gems:
+                worker_status.progress(step="Finding Forgotten Gems")
                 albums = fetch_album_inventory(librarian.api_call, librarian.items)
                 states["forgotten_gem"] = refresh_forgotten_gems(db, albums).state
             if providers and not stopping():
@@ -107,10 +112,16 @@ def refresh_once(librarian, environ=None, stop=None):
                 ).state
         finally:
             db.close()
+    if any(state == "failed" for state in states.values()):
+        worker_status.outcome("partial", "Some Insights cards could not be refreshed.")
+    elif any(state == "queued" for state in states.values()):
+        worker_status.outcome("limited", "Stopped at the request limit. The next run carries on.")
+    else:
+        worker_status.outcome("done", "Insights cards are up to date.")
     return states
 
 
-def _lens_on(environ=None):
+def lens_on(environ=None):
     enabled = enabled_lenses(environ)
     return any(kind in enabled for kind in (CARD_KIND, *PROVIDER_LENSES))
 
@@ -120,4 +131,4 @@ def is_due(now, last_run, environ=None):
 
     With no lens on nothing is due, so no run is recorded and switching a lens on starts one at the next tick.
     """
-    return _lens_on(environ) and _EVERY_CHECK(now, last_run)
+    return lens_on(environ) and _EVERY_CHECK(now, last_run)

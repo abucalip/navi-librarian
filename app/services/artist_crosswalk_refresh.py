@@ -9,6 +9,7 @@ import time
 import httpx
 
 from app import worker_schedule
+from app.services import worker_status
 from discovery.library_resync import SETTLE_SECONDS
 from app.services.album_review_sources import SOURCE_FAILURE_TTL
 from app.services.similar_precompute import snapshot_lists
@@ -51,6 +52,8 @@ class _Run:
         self.db, self.generation, self.stop, self.now = db, generation, stop, now
         self.parts = read_parts(db, generation)
         self.requests = 0
+        self.refused = 0      # link checks a site answered with neither a page nor "not found"
+        self.finished = 0     # artists completed in this batch
         self.fetched = {}
 
     def take_request(self):
@@ -287,10 +290,18 @@ def refresh_once(librarian, path, stop, *, now=time.time):
                 ) for a in active}
                 links = ArtistIdentities.resolve(evidence, read_decisions(db, generation)).canonical
                 finish_refresh(db, generation, pending, links, keep)
+            _report(run)
     except Exception as exc:
         _LOG.warning("Artist crosswalk refresh failed (%s)", type(exc).__name__)
         return worker_schedule.NOT_READY
     return None
+
+
+def _report(run):
+    detail = f"Checked {worker_status.count(run.finished, 'artist')}."
+    if run.refused:
+        detail += f" {worker_status.count(run.refused, 'reference link check')} failed."
+    worker_status.outcome("partial" if run.refused else "done", detail)
 
 
 def _refresh_batch(librarian, run, args):
@@ -304,10 +315,12 @@ def _refresh_batch(librarian, run, args):
         context_resolver = ContextLinkResolver(bounded)
         arabic_clients = (("arab_music_mag", ArabMusicMagazineClient(bounded)), ("elcinema", ElCinemaClient(bounded)))
         try:
+            worker_status.progress(step="Identifying artists", done=0, total=len(args))
             candidates = [_prepare(run, client, librarian, *item) for item in args]
             qids = _match_qids(run, client, candidates)
             for item in args:
                 ident = item[0]["id"]
+                worker_status.progress(step="Checking sources", item=item[0]["name"], done=run.finished)
                 _enrich(
                     run, client, *item, qids[ident],
                     apple_client=apple_client,
@@ -317,6 +330,7 @@ def _refresh_batch(librarian, run, args):
                     arabic_clients=arabic_clients,
                 )
                 run.attended(ident)
+                run.finished += 1
         except _BatchEnded:
             # Completed requests have already been committed. The unfinished artist resumes next time.
             pass
@@ -332,7 +346,13 @@ class _BoundedClient:
 
     def head(self, *args, **kwargs):
         self.run.take_request()
-        return self.client.head(*args, **kwargs)
+        try:
+            response = self.client.head(*args, **kwargs)
+        except httpx.HTTPError:
+            self.run.refused += 1
+            raise
+        self.run.refused += response.status_code not in (200, 404, 410)
+        return response
 
     def stream(self, *args, **kwargs):
         self.run.take_request()
@@ -352,4 +372,4 @@ def entry(librarian, path, stop):
         return interval(now, last_run)
 
     return worker_schedule.Entry("artist_crosswalk", due, lambda: refresh_once(librarian, path, stop),
-                                 retry_seconds=_INTERVAL)
+                                 retry_seconds=_INTERVAL, every_seconds=_INTERVAL)
