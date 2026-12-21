@@ -36,6 +36,7 @@ from app.services.deezer_album_details import shape_album_match
 from app.services.deezer_album_matching import exact_album_matches, exact_album_release_year
 from app.services.deezer_tracklist import shape_tracklist
 from app.services.layered_cache import Loaded
+from integrations.deezer import gate as deezer_gate
 from integrations.musicbrainz import album_year as mb_year
 
 EXTERNAL_HEADERS = {
@@ -97,15 +98,6 @@ def mark_no_match(write, provider, artist, album) -> None:
     negative_marks.mark(write, no_match_store_key(provider, artist, album))
 
 
-def deezer_albums(response) -> list:
-    """The albums of a Deezer search answer. Deezer reports quota and other errors as a 200 with an
-    ``error`` object; that raises here, so it is a failure, never a no-match."""
-    payload = response.json()
-    if not isinstance(payload, dict) or payload.get("error"):
-        raise ValueError("Deezer answered with an error")
-    return payload.get("data") or []
-
-
 def counting_get(get):
     """``get`` with the route client's User-Agent, Accept header and timeout, for a bare ``httpx.get``-style callable."""
     def send(url, **kwargs):
@@ -122,9 +114,7 @@ def fetch_album_details(get, artist, album):
     result = {"artist": artist, "album": album, "year": None, "artwork_url": None, "tracks": []}
     try:
         query = urlencode({"q": f'artist:"{artist}" album:"{album}"', "limit": 12})
-        response = get("https://api.deezer.com/search/album?" + query)
-        response.raise_for_status()
-        albums = deezer_albums(response)
+        albums = deezer_gate.search_results(get, "https://api.deezer.com/search/album?" + query)
         exact = exact_album_matches(albums, artist, album)
         if not exact:
             result["message"] = NO_MATCH_MESSAGE
@@ -137,9 +127,7 @@ def fetch_album_details(get, artist, album):
             result["message"] = "Album artwork found, but the catalog did not provide a tracklist ID."
             return result, False
 
-        detail_response = get(f"https://api.deezer.com/album/{album_id}")
-        detail_response.raise_for_status()
-        details = detail_response.json()
+        details = deezer_gate.request_json(get, f"https://api.deezer.com/album/{album_id}")
         result["tracks"] = shape_tracklist(details.get("tracks", {}).get("data") or [])
         if not result["tracks"]:
             result["message"] = "The album was found, but its tracklist is unavailable."
@@ -314,9 +302,8 @@ def deezer_year_answer(get, artist, album):
     """``(release year of an exact Deezer match or None, answered)``; ``answered`` is False when the request failed."""
     try:
         query = urlencode({"q": f'artist:"{artist}" album:"{album}"', "limit": 20})
-        response = get("https://api.deezer.com/search/album?" + query)
-        response.raise_for_status()
-        return exact_album_release_year(deezer_albums(response), artist, album), True
+        albums = deezer_gate.search_results(get, "https://api.deezer.com/search/album?" + query)
+        return exact_album_release_year(albums, artist, album), True
     except Exception:
         return None, False
 
@@ -375,6 +362,8 @@ def json_or_none(get):
     """``get`` turned into a function giving a JSON answer, or None when the request fails. Links are best effort."""
     def ask(url, **kwargs):
         try:
+            if url.startswith("https://api.deezer.com/"):
+                return deezer_gate.request_json(get, url, **kwargs)
             response = get(url, **kwargs)
             response.raise_for_status()
             return response.json()
@@ -398,9 +387,11 @@ def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, writ
             return kept
         if no_match_is_live(read, "deezer", artist, album):
             return None
+        if not deezer_gate.available():
+            return None
         data = json_get("https://api.deezer.com/search/album?" + urlencode(
             {"q": f'artist:"{artist}" album:"{album}"', "limit": 12}))
-        answered = isinstance(data, dict) and not data.get("error")  # None: a failed request
+        answered = isinstance(data, dict) and isinstance(data.get("data"), list) and not data.get("error")  # None: a failed request
         albums = (data.get("data") or []) if answered else []
         if answered and not exact_album_matches(albums, artist, album):
             mark_no_match(write, "deezer", artist, album)
@@ -434,7 +425,7 @@ def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, writ
     if group_id:
         links["musicbrainz"] = f"https://musicbrainz.org/release-group/{group_id}"
         links["listenbrainz"] = f"https://listenbrainz.org/album/{group_id}"
-    complete = "musicbrainz" in links and "apple_music" in links and "deezer" in links
+    complete = "musicbrainz" in links and "apple_music" in links and ("deezer" in links or not deezer_gate.available())
     keep = complete and not apple_stale
     return Loaded(links, memory_ttl=LINKS_MEMORY_TTL if keep else LINKS_INCOMPLETE_TTL, persist=keep)
 

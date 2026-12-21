@@ -4,6 +4,7 @@ import httpx
 
 from app.services.apple_artist_bio import normalize_artist_name
 from app.services.artist_bio import clean_biography_html
+from integrations.deezer import gate as deezer_gate
 
 _SEARCH_URL = "https://api.deezer.com/search/artist"
 _AUTH_URL = "https://auth.deezer.com/login/anonymous"
@@ -24,10 +25,8 @@ _BIO_QUERY = (
 def lookup_artist_biography(client, name: str) -> tuple[str | None, bool]:
     """Return (biography, answered), distinguishing provider errors from catalog misses."""
     try:
-        response = client.get(_SEARCH_URL, params={"q": name, "limit": 10}, timeout=_TIMEOUT)
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("error") or not isinstance(payload.get("data"), list):
+        payload = deezer_gate.request_json(client.get, _SEARCH_URL, params={"q": name, "limit": 10}, timeout=_TIMEOUT)
+        if not isinstance(payload.get("data"), list):
             return None, False
         wanted = normalize_artist_name(name)
         ids = {
@@ -41,21 +40,18 @@ def lookup_artist_biography(client, name: str) -> tuple[str | None, bool]:
         if len(ids) != 1:
             return None, True
 
-        response = client.get(_AUTH_URL, params={"jo": "p", "rto": "c", "i": "c"}, timeout=_TIMEOUT)
-        response.raise_for_status()
-        token = response.json().get("jwt")
+        auth = deezer_gate.request_json(client.get, _AUTH_URL, params={"jo": "p", "rto": "c", "i": "c"}, timeout=_TIMEOUT)
+        token = auth.get("jwt")
         if not isinstance(token, str) or not token:
             return None, False
-        response = client.post(
+        payload = deezer_gate.request_json(client.post,
             _BIO_URL,
             headers={"Authorization": f"Bearer {token}", "Accept-Language": "en",
                      "Referer": "https://www.deezer.com/"},
             json={"operationName": "ArtistBio", "variables": {"artistId": ids.pop()}, "query": _BIO_QUERY},
             timeout=_TIMEOUT,
         )
-        response.raise_for_status()
-        payload = response.json()
-        if payload.get("errors") or not isinstance(payload.get("data"), dict):
+        if not isinstance(payload.get("data"), dict):
             return None, False
         artist = payload["data"].get("artist") or {}
         bio = (artist.get("bio") or {}).get("full")
