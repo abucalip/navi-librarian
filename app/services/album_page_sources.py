@@ -555,14 +555,14 @@ def has_artwork(stored) -> bool:
     return bool(stored and stored.get("artwork_url"))
 
 
-def load_artist_image(get, name) -> Loaded:
-    """Resolve an artist photo (Deezer -> Apple Music -> Wikipedia); provider failure is marked retryable."""
+def load_artist_image(get, name, **providers) -> Loaded:
+    """Resolve an artist photo (Deezer -> Apple Music -> YouTube Music -> Wikipedia); provider failure is marked retryable."""
     from app.services import artist_photo_sources
 
-    return artist_photo_sources.load_artist_image(get, name)
+    return artist_photo_sources.load_artist_image(get, name, **providers)
 
 
-def prefetch_artist_image(read, write, get, name) -> dict:
+def prefetch_artist_image(read, write, get, name, **providers) -> dict:
     """The worker's artist photo: the stored row, else one search, stored only when a photo was found."""
     name = clean(name)
     if not name:
@@ -571,7 +571,7 @@ def prefetch_artist_image(read, write, get, name) -> dict:
     stored = read(key, persistent_metadata.FOUND_TTL)
     if has_artwork(stored):
         return stored
-    loaded = load_artist_image(get, name)
+    loaded = load_artist_image(get, name, **providers)
     if loaded.persist:
         write(key, loaded.value)
     return loaded.value

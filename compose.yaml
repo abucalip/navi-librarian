@@ -75,7 +75,7 @@ services:
       LISTENBRAINZ_USERNAME: ${LISTENBRAINZ_USERNAME:-}
       # K3 owned prefetch: daily per-provider caps; the default is the owner-approved set (docs/plans/efficiency.md, K3).
       # Set OWNED_PREFETCH_BUDGETS=off to switch it off (an empty value falls back to this default).
-      OWNED_PREFETCH_BUDGETS: ${OWNED_PREFETCH_BUDGETS:-musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300}
+      OWNED_PREFETCH_BUDGETS: ${OWNED_PREFETCH_BUDGETS:-musicbrainz=600,listenbrainz=300,deezer=600,ytmusic=300,apple=400,wikipedia=300}
     volumes:
       - librarian_data:/data
       - ${MUSIC_LIBRARY_HOST_PATH:-/media/library/music}:/music:ro

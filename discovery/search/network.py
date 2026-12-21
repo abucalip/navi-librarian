@@ -22,7 +22,7 @@ from discovery.search.events import NOT_IN_BUILD, availability
 from discovery.search.limiter import SourceLimiter
 from discovery.search.normalize import normalize_key
 from discovery.search.genre_page import GenreNetwork
-from discovery.search.providers import DeezerSearch, DiscogsSearch, ListenBrainzRadio, MusicBrainzSearch, genre_candidate
+from discovery.search.providers import DeezerSearch, DiscogsSearch, ListenBrainzRadio, MusicBrainzSearch, YouTubeMusicSearch, genre_candidate
 from discovery.search.runner import ExternalSearch, FetchRegistry, Part
 from integrations.listenbrainz.artist_radio import top_recordings as lb_top_recordings
 from integrations.listenbrainz.client import request_headers
@@ -180,6 +180,7 @@ def artist_network(
     limiter: SourceLimiter | None = None,
     clock: Callable[[], float] = time.monotonic,
     deadline_seconds: float = PAGE_DEADLINE_SECONDS,
+    ytmusic=None,
     refresh_submit: Callable[[str, Callable[[], None]], bool] | None = None,
 ) -> ArtistNetwork:
     """Build the network side of one artist page: MusicBrainz identity and albums, ListenBrainz popularity, bio.
@@ -217,7 +218,10 @@ def artist_network(
         "deezer": availability(True),
         "discogs": availability(True) if discogs is not None else availability(False, "source_disabled"),
     }
+    if ytmusic is not None:
+        sources["ytmusic"] = availability(True)
     return ArtistNetwork(
+        ytmusic=YouTubeMusicSearch(ytmusic) if ytmusic is not None else None,
         musicbrainz=musicbrainz,
         popularity=popularity,
         bio=bio,

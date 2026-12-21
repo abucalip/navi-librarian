@@ -13,6 +13,7 @@ This module also owns the parts of the artist-page network that do not need the 
 """
 from __future__ import annotations
 
+from pathlib import Path
 import logging
 import os
 import resource
@@ -27,6 +28,8 @@ from discovery.search.index import build_owned_data, fetch_song_inventory
 from discovery.search.merge import OwnedKeys
 from discovery.search.network import artist_network
 from discovery.search.similar_precompute import run_precompute
+from integrations.ytmusic.client import ArtistClient
+from intelligence.store.artist_crosswalk import load_crosswalk
 from settings.service import discogs_generation, discogs_token_and_source, navidrome_generation
 
 logger = logging.getLogger(__name__)
@@ -68,6 +71,8 @@ def network_kwargs(librarian) -> dict:
         return artist.get("musicBrainzId") or None
 
     return {
+        "ytmusic": ArtistClient(read=getattr(librarian, "_metadata_cache_get", None),
+                                write=getattr(librarian, "_metadata_cache_set", None)),
         "cache_read": cache_reader(librarian),
         "cache_write": librarian._discovery_write_list,
         "navidrome_mbid": navidrome_mbid,
@@ -100,8 +105,13 @@ def build_owned(librarian):
         identities = load_identities(
             lambda prefix: discovery_store.read_prefix(librarian.DISCOVERY_DB, prefix), generation,
         )
+        # Use the same verified spellings as the web index without running a provider refresh.
+        directory = getattr(librarian, "DATA_DIR", None)
+        crosswalk = None
+        if isinstance(directory, Path):
+            crosswalk = lambda gen: load_crosswalk(directory / "intelligence.sqlite3", gen)
         data = build_owned_data(generation=generation, built_at=time.time(), artists=artists,
-                                albums=albums, songs=songs, identities=identities)
+                                albums=albums, songs=songs, identities=identities, load_crosswalk=crosswalk)
     except Exception as exc:
         # Bounded diagnostics: the error type only, never provider details.
         logger.warning("Owned index for the precompute could not be built (%s)", type(exc).__name__)

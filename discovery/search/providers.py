@@ -28,6 +28,7 @@ MUSICBRAINZ = "musicbrainz"
 LISTENBRAINZ = "listenbrainz"
 DISCOGS = "discogs"
 DEEZER = "deezer"
+YTMUSIC = "ytmusic"
 
 MB_BASE = "https://musicbrainz.org/ws/2"
 DISCOGS_BASE = "https://api.discogs.com"
@@ -816,3 +817,26 @@ class DeezerSearch:
             for row in rows
             if row.get("name")
         ]
+
+
+class YouTubeMusicSearch:
+    """Expose the shared artist snapshot under the page deadline."""
+
+    def __init__(self, client):
+        self.client = client
+
+    def fetch(self, name, facet, *, lookup, remaining, cancelled):
+        deadline = time.monotonic() + 4
+
+        def budget():
+            return 0 if cancelled.is_set() else min(remaining(), deadline - time.monotonic())
+
+        if budget() <= 0:
+            raise ProviderError("timeout")
+        artist = self.client.artist(name, lookup=lookup, remaining=budget)
+        if artist is None:
+            raise ProviderError("failed")
+        rows = self.client.tracks(artist, budget) if facet == "top" else artist.get("related", [])
+        if rows is None:
+            raise ProviderError("failed")
+        return rows

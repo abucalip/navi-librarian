@@ -255,7 +255,7 @@ class ReviewsTests(_Case):
 
 class ArtistImageTests(_Case):
     def test_no_match_is_kept_six_hours_and_not_stored_and_a_failure_is_not_kept(self):
-        with patch.object(metadata, "_EXTERNAL_HTTP") as client:
+        with patch.object(metadata, "_photo_providers", return_value={}), patch.object(metadata, "_EXTERNAL_HTTP") as client:
             client.get.return_value = _Resp({"data": []})
             self.assertIsNone(metadata.artist_image("Nobody")["artwork_url"])
             first_calls = client.get.call_count

@@ -1,9 +1,10 @@
-"""Artist photo lookup across Deezer, Apple Music, and Wikipedia, plus owner photo choices.
+"""Artist photo lookup across Deezer, Apple Music, YouTube Music, and Wikipedia, plus owner photo choices.
 
 Lookup order for automatic artist photos:
 1. Deezer (exact artist name, highest fan count)
 2. Apple Music (iTunes Search exact artist ID -> public artist page artwork)
-3. Wikipedia (REST page summary image, verified as a music artist via Wikidata/summary)
+3. YouTube Music (verified artist channel)
+4. Wikipedia (REST page summary image, verified as a music artist via Wikidata/summary)
 
 The owner can also pick a preferred photo for any artist (stored in ``artist_photo_choices.json``).
 """
@@ -332,26 +333,41 @@ def lookup_wikipedia_artist_photo(get, name: str) -> tuple[dict[str, Any] | None
     return None, True
 
 
-def load_artist_image(get, name: str) -> Loaded:
-    """Resolve an artist photo in order: Deezer -> Apple Music -> Wikipedia."""
-    any_answered = False
-    for lookup in (lookup_deezer_artist_photo, lookup_apple_artist_photo, lookup_wikipedia_artist_photo):
-        match, answered = lookup(get, name)
-        any_answered = any_answered or answered
+def _photo_sources(ytmusic, lookup):
+    def youtube_photo(_get, name):
+        artist = ytmusic.artist(name, lookup=lookup)
+        if not artist or not is_valid_https_url(artist.get("photo") or ""):
+            return None, artist is not None
+        return {"artwork_url": artist["photo"], "image_kind": "artist", "source": "YouTube Music",
+                "matched_artist": artist["name"]}, True
+
+    sources = {"deezer": lookup_deezer_artist_photo, "apple": lookup_apple_artist_photo}
+    if ytmusic is not None:
+        sources["ytmusic"] = youtube_photo
+    sources["wikipedia"] = lookup_wikipedia_artist_photo
+    return sources
+
+
+def load_artist_image(get, name: str, *, ytmusic=None, lookup=None) -> Loaded:
+    """Resolve an artist photo in order: Deezer -> Apple Music -> YouTube Music -> Wikipedia."""
+    answers = {}
+    for provider, source in _photo_sources(ytmusic, lookup).items():
+        match, answers[provider] = source(get, name)
         if match is not None:
             return Loaded(match, memory_ttl=ARTWORK_CACHE_TTL, persist=True)
     result: dict[str, Any] = {"artwork_url": None, "image_kind": "artist", "source": "Deezer"}
-    if not any_answered:
+    if not any(answers.values()) or answers.get("ytmusic") is False:
         return Loaded({**result, "retryable": True})
-    return Loaded(result, memory_ttl=ARTWORK_CACHE_TTL, persist=False)
+    # An outer photo miss must not hide a refreshed artist snapshot.
+    return Loaded(result, memory_ttl=3600 if ytmusic is not None else ARTWORK_CACHE_TTL)
 
 
-def load_artist_image_options(get, name: str) -> list[dict[str, Any]]:
-    """Query Deezer, Apple Music, and Wikipedia in parallel and return all unique artist photo options."""
+def load_artist_image_options(get, name: str, *, ytmusic=None, lookup=None) -> list[dict[str, Any]]:
+    """Query Deezer, Apple Music, YouTube Music, and Wikipedia in parallel and return all unique artist photo options."""
     cleaned = str(name or "").strip()
     if not cleaned:
         return []
-    lookups = (lookup_deezer_artist_photo, lookup_apple_artist_photo, lookup_wikipedia_artist_photo)
+    lookups = _photo_sources(ytmusic, lookup).values()
     with ThreadPoolExecutor(max_workers=len(lookups)) as pool:
         futures = [pool.submit(fn, get, cleaned) for fn in lookups]
         raw = [future.result()[0] for future in futures]

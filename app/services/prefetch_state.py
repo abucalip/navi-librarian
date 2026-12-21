@@ -26,7 +26,7 @@ from app import worker_schedule
 from app.services.runtime_metrics import provider_for_url
 
 ENV_BUDGETS = "OWNED_PREFETCH_BUDGETS"
-DEFAULT_BUDGETS = "musicbrainz=600,listenbrainz=300,deezer=600,apple=400,wikipedia=300"
+DEFAULT_BUDGETS = "musicbrainz=600,listenbrainz=300,deezer=600,ytmusic=300,apple=400,wikipedia=300"
 SPENT_KEY = "prefetch:spent"
 CURSOR_KEY = "prefetch:cursor"
 COVERAGE_KEY = "prefetch:coverage"
@@ -35,7 +35,7 @@ COVERAGE_KEY = "prefetch:coverage"
 # network only when their providers are named (``owned_prefetch.prefetch_network``). ``reviews`` is the album
 # review outlets together (``album_review_sources``); it has no default, so reviews are prefetched only once the
 # owner names a cap for it.
-PROVIDERS = ("musicbrainz", "listenbrainz", "discogs", "deezer", "apple", "wikipedia", "reviews")
+PROVIDERS = ("musicbrainz", "listenbrainz", "discogs", "deezer", "ytmusic", "apple", "wikipedia", "reviews")
 
 
 def provider_of(url) -> str:

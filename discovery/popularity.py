@@ -325,11 +325,13 @@ def build_discovery_lookups(
     is_album_candidate: Callable[[Mapping[str, Any]], bool],
     settings_reader: Callable[[], Mapping[str, Any]] | None = None,
     http_get: Callable[..., Any] | None = None,
+    http_post: Callable[..., Any] | None = None,
     headers: Mapping[str, str] | None = None,
     lane: Any = None,
 ) -> DiscoveryProviderLookups:
     """Build the Classics / Deep Dives lookup bundle outside ``navidrome_server.py``."""
     from discovery.artist_tag_fallback import fallback_artist_tags, load_genre_vocabulary
+    from integrations.ytmusic.client import ArtistClient
     from integrations.deezer.artist import related_artists as deezer_related_artists
     from integrations.deezer.artist import search_artist_id as deezer_search_artist_id
     from integrations.listenbrainz.popularity import fetch_artist_top_release_groups
@@ -338,6 +340,7 @@ def build_discovery_lookups(
     get = http_get or httpx.get
     req_headers = dict(headers or _DEFAULT_HEADERS)
     mb_lane = lane or musicbrainz_lane()
+    ytmusic = ArtistClient(http_post, read=cache_get, write=cache_set)
     genre_vocab_cache: list[set[str]] = []
 
     def _mbid(artist: str) -> str | None:
@@ -379,9 +382,9 @@ def build_discovery_lookups(
             if lb_items:
                 return lb_items
         deezer_id = deezer_search_artist_id(get, cache_get, cache_set, artist)
-        if deezer_id is None:
-            return []
-        rows = deezer_related_artists(get, cache_get, cache_set, deezer_id, limit=limit)
+        rows = deezer_related_artists(get, cache_get, cache_set, deezer_id, limit=limit) if deezer_id else []
+        if not rows and limit > 0:
+            rows = (ytmusic.artist(artist) or {}).get("related", [])
         return [
             {
                 "artist": str(row["name"]).strip(),

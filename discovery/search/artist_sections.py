@@ -34,6 +34,8 @@ from intelligence.editions.ownership import edition_awareness_enabled, edition_m
 from discovery.search.providers import (
     DISCOGS_ATTRIBUTION,
     DeezerSearch,
+    YouTubeMusicSearch,
+    YTMUSIC,
     DiscogsSearch,
     ListenBrainzRadio,
     MusicBrainzSearch,
@@ -78,6 +80,7 @@ class ArtistNetwork:
     top_recordings: Callable[..., list[dict[str, Any]] | None] | None = None
     # Deezer fallback for top songs and similar artists when ListenBrainz has no data or no MBID.
     deezer: DeezerSearch | None = None
+    ytmusic: YouTubeMusicSearch | None = None
     # Discogs styles join the shared tags when a token is saved. ``discogs_generation`` keys their cache entries.
     discogs: DiscogsSearch | None = None
     discogs_generation: int = 0
@@ -494,8 +497,17 @@ def similar_items(
                 ]
             except Exception:
                 failed += 1
+        if not records and network.ytmusic is not None:
+            attempted += 1
+            try:
+                records += [
+                    {"source": YTMUSIC, **row}
+                    for row in network.ytmusic.fetch(name, "related", lookup=owned.artist_lookup,
+                                                     remaining=remaining, cancelled=cancelled)
+                ]
+            except ProviderError:
+                failed += 1
         if attempted == 0:
-            # No source can answer for this artist (no MBID for radio, and no Deezer fallback).
             return {"section": "similar", "available": False, "complete": False,
                     "reason": "source_disabled", "items": []}
         if failed == attempted:

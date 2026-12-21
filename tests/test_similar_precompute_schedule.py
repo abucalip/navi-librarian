@@ -93,6 +93,20 @@ class BuildOwnedTests(unittest.TestCase):
         self.assertEqual(data.artists[0]["mbid"], "m-1")     # the cache key the web reads uses this MBID
         self.assertEqual(data.artists[0]["plays"], 7)        # the owner boost uses song plays
 
+    def test_worker_reads_the_cached_crosswalk_for_the_active_generation(self):
+        from pathlib import Path
+
+        lib = self.lib()
+        lib.DATA_DIR = Path("library")
+        with mock.patch.object(sp, "navidrome_generation", return_value=3), \
+                mock.patch.object(sp, "snapshot_lists", return_value=([{"id": "ar1", "name": "Ash"}], [])), \
+                mock.patch.object(sp, "fetch_song_inventory", return_value=[]), \
+                mock.patch.object(sp, "load_identities", return_value={}), \
+                mock.patch.object(sp, "load_crosswalk", return_value=({}, {}, [])) as read:
+            data = sp.build_owned(lib)
+        read.assert_called_once_with(lib.DATA_DIR / "intelligence.sqlite3", 3)
+        self.assertEqual(data.artist_lookup.aliases["ash"], {"ar1"})
+
     def test_a_failed_library_read_returns_none(self):
         with mock.patch.object(sp, "navidrome_generation", return_value=1), \
                 mock.patch.object(sp, "snapshot_lists", side_effect=RuntimeError("down")):
