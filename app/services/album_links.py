@@ -13,6 +13,7 @@ from urllib.parse import urlsplit, urlunsplit
 from app.services.deezer_album_matching import exact_album_matches, normalize_catalog_name
 from app.services.fallback_artwork import strip_edition_tags
 from discovery.search.multilingual_norm import lookup_keys
+from discovery.search.normalize import normalize_key
 
 
 def matches(artist, album, name, title, lookup=None):
@@ -71,16 +72,44 @@ def deezer_url(albums: list[dict[str, Any]], artist: str, album: str) -> str | N
     return f"https://www.deezer.com/album/{album_id}" if album_id else None
 
 
-def musicbrainz_group_id(groups: list[dict[str, Any]], artist: str, album: str) -> str | None:
-    """The release-group ID of an exactly matching MusicBrainz result."""
-    artist_key, album_key = normalize_catalog_name(artist), normalize_catalog_name(album)
+def _credit_matches(name, part):
+    """Discogs marks alternate names with *. Allow an omitted middle name only on those aliases."""
+    key = normalize_key(name)
+    if not key:
+        return False
+    artist = part.get("artist") or {}
+    if key in (normalize_key(part.get("name")), normalize_key(artist.get("name"))):
+        return True
+    for alias in artist.get("aliases") or []:
+        candidate = normalize_key(alias.get("name"))
+        if candidate == key:
+            return True
+        words = candidate.split()
+        if name.rstrip().endswith("*") and len(words) > 2 and key == f"{words[0]} {words[-1]}":
+            return True
+    return False
+
+
+def musicbrainz_group(groups, artist, album, *, normalize=normalize_key):
+    """Prefer the full credit, otherwise require a unique title and ordered credit match."""
+    artist_key, album_key = normalize(artist), normalize(album)
+    if not artist_key or not album_key:
+        return None
+    names = artist.split(",")
+    matches_by_id = {}
     for group in groups:
-        credit = "".join(
-            str(part.get("name") or "") + str(part.get("joinphrase") or "")
-            for part in group.get("artist-credit") or []
-            if isinstance(part, dict)
-        )
-        if group.get("id") and normalize_catalog_name(group.get("title")) == album_key \
-                and normalize_catalog_name(credit) == artist_key:
-            return str(group["id"])
-    return None
+        if not group.get("id") or normalize(group.get("title")) != album_key:
+            continue
+        parts = [part for part in group.get("artist-credit") or [] if isinstance(part, dict)]
+        credit = "".join(str(p.get("name") or "") + str(p.get("joinphrase") or "") for p in parts)
+        if normalize(credit) == artist_key:
+            return group
+        if len(names) == len(parts) > 1 and all(_credit_matches(n, p) for n, p in zip(names, parts)):
+            matches_by_id[group["id"]] = group
+    return next(iter(matches_by_id.values())) if len(matches_by_id) == 1 else None
+
+
+def musicbrainz_group_id(groups: list[dict[str, Any]], artist: str, album: str) -> str | None:
+    """The release-group ID for the album link."""
+    group = musicbrainz_group(groups, artist, album, normalize=normalize_catalog_name)
+    return str(group["id"]) if group else None

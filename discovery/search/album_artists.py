@@ -7,12 +7,14 @@ Only returns 2+ artists so single artists and real bands/duos containing ``&`` o
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
+from app.services.album_links import musicbrainz_group
 from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import _VARIOUS_ARTISTS, compound_credit
 from discovery.search.artist_sections import ArtistNetwork
-from discovery.search.cache import SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate
+from discovery.search.cache import SIMILAR_TTL_SECONDS, provider_cache_key, read_or_revalidate, write_cached
 from discovery.search.disc_layout import track_order
 from discovery.search.index import OwnedData
 from discovery.search.normalize import normalize_key, normalize_mbid
@@ -173,6 +175,11 @@ def _extract_mb_credits(credits: list[dict[str, Any]]) -> list[tuple[str, str | 
     return extracted
 
 
+def credit_rows(credits):
+    parsed = _extract_mb_credits(credits)
+    return [{"name": n, "mbid": m} for n, m in parsed] if len(parsed) >= 2 else []
+
+
 def network_album_artists(
     network: ArtistNetwork,
     data: OwnedData | None,
@@ -199,21 +206,22 @@ def network_album_artists(
             raw_credits = mb.release_group_credits(release_group_mbid, remaining=rem, cancelled=canc)
         elif hasattr(mb, "release_groups_named"):
             groups = mb.release_groups_named(shown_artist, shown_name, remaining=rem, cancelled=canc)
-            for group in groups:
-                ac = group.get("artist-credit")
-                if isinstance(ac, list) and ac:
-                    raw_credits = ac
-                    break
-        parsed = _extract_mb_credits(raw_credits)
-        result = [{"name": n, "mbid": m} for n, m in parsed] if len(parsed) >= 2 else []
-        network.cache_write(key, result)
+            group = musicbrainz_group(groups, shown_artist, shown_name)
+            raw_credits = (group or {}).get("artist-credit") or []
+        result = credit_rows(raw_credits)
+        write_cached(network.cache_write, key, result, time.time())
         return result
 
     hit = read_or_revalidate(
         network.cache_read, key, submit=network.refresh_submit,
         positive_ttl=SIMILAR_TTL_SECONDS, refetch=fetch,
     )
-    rows = hit.value if hit is not None else fetch(remaining, cancelled)
+    rows = hit if hit is not None else fetch(remaining, cancelled)
+    return credited_artists(data, rows)
+
+
+def credited_artists(data, rows):
+    """Apply current library ownership to cached MusicBrainz credits."""
     if not isinstance(rows, list) or len(rows) < 2:
         return []
 

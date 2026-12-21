@@ -409,6 +409,24 @@ class TracklistRaceTests(unittest.TestCase):
         self.assertEqual([t["title"] for t in sections["tracks"]["items"]], ["From MusicBrainz"])
         self.assertEqual(seen, ["rg-match"])
 
+    def test_alternate_credit_resolves_tracks_and_artists_on_repeat_visits(self):
+        mb = FakeMusicBrainz([track(1, "Toulo"), track(2, "Dou Coula")])
+        group = {"id": "rg-selam", "title": "Visions of Selam", "artist-credit": [
+            {"name": "Arat Kilo", "joinphrase": ", "},
+            {"name": "Mamani Keïta", "joinphrase": " & ", "artist": {"aliases": [{"name": "Assitan Mama Keita"}]}},
+            {"name": "Mike Ladd"},
+        ]}
+        mb.release_groups_named = lambda *args, **kwargs: [group]
+        network = make_network(musicbrainz=mb, deezer_tracks=lambda *_: [])
+        for _ in range(2):
+            sections = run(network, release_group_mbid=None, artist="Arat Kilo, Assitan Keïta*, Mike Ladd",
+                           name="Visions Of Selam", year=2018)
+            self.assertEqual(sections["album"]["album"]["release_group_mbid"], "rg-selam")
+            self.assertEqual([t["title"] for t in sections["tracks"]["items"]], ["Toulo", "Dou Coula"])
+            self.assertEqual([a["name"] for a in sections["album_artists"]["items"]],
+                             ["Arat Kilo", "Mamani Keïta", "Mike Ladd"])
+            mb.release_groups_named = None
+
     def test_unowned_album_without_mbid_ignores_non_matching_musicbrainz_groups(self):
         mb = FakeMusicBrainz([track(1, "Wrong Album")])
         mb.release_groups_named = lambda artist, album, *, remaining, cancelled: [

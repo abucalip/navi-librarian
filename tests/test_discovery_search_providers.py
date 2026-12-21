@@ -77,6 +77,12 @@ class MusicBrainzTests(unittest.TestCase):
     def client(self, get, pause=lambda _: None):
         return MusicBrainzSearch(get=get, lane=FreeLane(), pause=pause)
 
+    def test_comma_credit_searches_full_and_lead_in_one_request(self):
+        get = ScriptedGet(FakeResponse())
+        self.client(get).release_groups_named("One, Two*", "Record", remaining=plenty, cancelled=never_cancelled())
+        self.assertEqual(get.requests[0][1]["query"], 'releasegroup:"Record" AND (artist:"One, Two*" OR artist:"One")')
+        self.assertEqual(len(get.requests), 1)
+
     def test_503_is_retried_with_backoff_and_then_succeeds(self):
         pauses = []
         get = ScriptedGet(

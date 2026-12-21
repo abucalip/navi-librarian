@@ -17,6 +17,22 @@ class PickerTests(unittest.TestCase):
                          "https://music.apple.com/us/album/maxinquaye/2")
         self.assertIsNone(album_links.apple_music_url(results, "Someone Else", "Maxinquaye"))
 
+    def test_collaboration_requires_unique_ordered_evidence_and_prefers_full_credit(self):
+        group = {"id": "alias", "title": "Record", "artist-credit": [
+            {"name": "One", "joinphrase": " & "},
+            {"name": "Two", "artist": {"aliases": [{"name": "A Middle B"}]}},
+        ]}
+        def resolve(artist, *others):
+            return album_links.musicbrainz_group_id([group, *others], artist, "Record")
+
+        self.assertEqual(resolve("One, A B*"), "alias")
+        self.assertIsNone(resolve("One, A B"))
+        self.assertIsNone(resolve("One, Other B*"))
+        self.assertIsNone(resolve("A B*, One"))
+        self.assertIsNone(resolve("One, A B*", dict(group, id="ambiguous")))
+        exact = dict(group, id="exact", **{"artist-credit": [{"name": "One, A B"}]})
+        self.assertEqual(resolve("One, A B*", exact), "exact")
+
     def test_deezer_and_musicbrainz_need_exact_matches(self):
         albums = [{"id": 7, "title": "Dummy", "artist": {"name": "Portishead"}}]
         self.assertEqual(album_links.deezer_url(albums, "Portishead", "Dummy"), "https://www.deezer.com/album/7")

@@ -17,8 +17,9 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from app.services.album_catalog import track_score
+from app.services.album_links import musicbrainz_group
 from discovery.recommendations import is_various_artists
-from discovery.search.album_artists import local_album_artists, network_album_artists
+from discovery.search.album_artists import credit_rows, credited_artists, local_album_artists, network_album_artists
 from discovery.search.artist_identity import compound_credit, primary_artist_name
 from discovery.search.artist_sections import (
     ArtistNetwork,
@@ -228,7 +229,7 @@ def _musicbrainz_tracks(
 
 def race_tracks(
     network: ArtistNetwork, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
-    on_rg_mbid=None, expected_count=None,
+    on_group=None, expected_count=None,
 ) -> list[dict[str, Any]]:
     """The first non-empty tracklist from any source; cached for a week once found.
 
@@ -242,60 +243,42 @@ def race_tracks(
             expected_count=expected_count),
     )
     if hit:
-        if on_rg_mbid is not None and not release_group_mbid:
+        if on_group is not None and not release_group_mbid:
             entry = network.cache_read(key)
             if isinstance(entry, dict) and entry.get("release_group_mbid"):
-                on_rg_mbid(entry["release_group_mbid"])
+                on_group(entry)
         return hit
     return _race_and_store(
         network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled,
-        expected_count=expected_count, on_rg_mbid=on_rg_mbid,
+        expected_count=expected_count, on_group=on_group,
     )
-
-
-def _match_release_group_id(groups: list[dict[str, Any]], artist: str, album: str) -> str | None:
-    """The release-group ID of an exact normalized artist-and-title match from MusicBrainz search."""
-    artist_key, album_key = normalize_key(artist), normalize_key(album)
-    if not artist_key or not album_key:
-        return None
-    for group in groups:
-        credit = "".join(
-            str(part.get("name") or "") + str(part.get("joinphrase") or "")
-            for part in group.get("artist-credit") or []
-            if isinstance(part, dict)
-        )
-        if group.get("id") and normalize_key(group.get("title") or "") == album_key \
-                and normalize_key(credit) == artist_key:
-            return str(group["id"])
-    return None
 
 
 def _musicbrainz_tracks_by_name(
     network: ArtistNetwork, artist: str, album: str, *, remaining, cancelled,
-    on_rg_mbid=None,
+    on_group=None,
 ) -> list[dict[str, Any]]:
     """Resolve an unowned album's release-group MBID by name and fetch its MusicBrainz tracklist."""
     groups = network.musicbrainz.release_groups_named(artist, album, remaining=remaining, cancelled=cancelled)
-    mbid = _match_release_group_id(groups, artist, album)
-    if not mbid:
+    group = musicbrainz_group(groups, artist, album)
+    if not group:
         return []
-    if on_rg_mbid is not None:
-        on_rg_mbid(mbid)
-    return network.musicbrainz.release_group_tracks(mbid, remaining=remaining, cancelled=cancelled)
+    if on_group is not None:
+        on_group({"release_group_mbid": group["id"], "credits": credit_rows(group.get("artist-credit") or [])})
+    return network.musicbrainz.release_group_tracks(group["id"], remaining=remaining, cancelled=cancelled)
 
 
 def _race_and_store(
     network: ArtistNetwork, key: str, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
-    on_rg_mbid=None, expected_count=None,
+    on_group=None, expected_count=None,
 ) -> list[dict[str, Any]]:
     """Race the tracklist sources; store the first non-empty answer that arrives in time."""
-    resolved_rg: list[str] = []
+    resolved_rg = {}
 
-    def remember_rg(mbid: str) -> None:
-        if not resolved_rg:
-            resolved_rg.append(mbid)
-        if on_rg_mbid is not None:
-            on_rg_mbid(mbid)
+    def remember_rg(group) -> None:
+        resolved_rg.update(group)
+        if on_group is not None:
+            on_group(group)
 
     attempts = []
     if network.deezer_tracks is not None:
@@ -305,7 +288,7 @@ def _race_and_store(
             release_group_mbid, remaining=remaining, cancelled=cancelled))
     elif callable(getattr(network.musicbrainz, "release_groups_named", None)):
         attempts.append(lambda: _musicbrainz_tracks_by_name(
-            network, artist, album, remaining=remaining, cancelled=cancelled, on_rg_mbid=remember_rg))
+            network, artist, album, remaining=remaining, cancelled=cancelled, on_group=remember_rg))
     if not attempts:
         raise RuntimeError("no tracklist source")
 
@@ -333,8 +316,7 @@ def _race_and_store(
                     continue
                 if remaining() > 0:
                     payload: dict[str, Any] = {"at": time.time(), "results": tracks}
-                    if resolved_rg:
-                        payload["release_group_mbid"] = resolved_rg[0]
+                    payload.update(resolved_rg)
                     network.cache_write(key, payload)
                 return tracks
         if failed == len(attempts):
@@ -538,11 +520,7 @@ def album_sections(
         found = network.album_description(shown_artist, shown_name) if network.album_description else None
         return {**_available("description", "description", found or {"paragraphs": [], "source": "Apple Music", "url": None})}
 
-    resolved_rg_holder: list[str] = []
-
-    def note_rg_mbid(found_mbid: str) -> None:
-        if found_mbid and not resolved_rg_holder:
-            resolved_rg_holder.append(found_mbid)
+    resolved_group = {}
 
     def tracks_job() -> dict[str, Any]:
         library = (
@@ -553,7 +531,7 @@ def album_sections(
         try:
             provider = race_tracks(
                 network, shown_artist, shown_name, rg_mbid, expected_count=len(library),
-                remaining=remaining, cancelled=cancelled, on_rg_mbid=note_rg_mbid if not rg_mbid else None,
+                remaining=remaining, cancelled=cancelled, on_group=resolved_group.update if not rg_mbid else None,
             )
         except Exception:
             if not library:
@@ -673,8 +651,10 @@ def album_sections(
                     result = _incomplete(section, "source_failed", _payload_key(section))
                 if section == "tracks" and early_tracks and not result.get("available"):
                     continue
-                if section == "tracks" and not rg_mbid and resolved_rg_holder:
-                    yield _available("album", "album", {**album_header, "release_group_mbid": resolved_rg_holder[0]})
+                if section == "tracks" and not rg_mbid and resolved_group:
+                    yield _available("album", "album", {**album_header, "release_group_mbid": resolved_group["release_group_mbid"]})
+                    if not (early_artists or needs_network_artists or various_artists) and resolved_group.get("credits"):
+                        yield _available("album_artists", "items", credited_artists(data, resolved_group["credits"]))
                 yield result
                 if section == "similar_artists":
                     items = result.get("items") or []

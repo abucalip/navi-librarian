@@ -44,7 +44,7 @@ def _fake_network(mb_credits=None, mb_groups=None):
 
     return SimpleNamespace(
         musicbrainz=FakeMB(),
-        cache_read=lambda key: None,
+        cache_read=cache.get,
         cache_write=lambda key, value: cache.__setitem__(key, value),
         refresh_submit=None,
         clock=lambda: 0.0,
@@ -117,6 +117,18 @@ def test_network_album_artists_resolves_unowned_collaboration_via_mb():
         ("Ali Farka Touré", True, "a1", "11111111-1111-1111-1111-111111111111"),
         ("Toumani Diabaté", False, None, "22222222-2222-2222-2222-222222222222"),
     ]
+
+
+def test_named_credits_ignore_unrelated_groups_and_reuse_cache():
+    network = _fake_network(mb_groups=[
+        {"title": "Record", "id": "wrong", "artist-credit": [{"name": "One"}, {"name": "Other"}]},
+        {"title": "Record", "id": "right", "artist-credit": [{"name": "One", "joinphrase": " & "}, {"name": "Two"}]},
+    ])
+    for _ in range(2):
+        items = network_album_artists(network, None, "One & Two", "Record", None,
+                                      remaining=lambda: 5.0, cancelled=threading.Event())
+        assert [item["name"] for item in items] == ["One", "Two"]
+        network.musicbrainz = SimpleNamespace()
 
 
 def test_network_album_artists_does_not_split_single_mb_band_credit():
