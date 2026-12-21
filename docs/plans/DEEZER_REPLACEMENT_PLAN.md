@@ -32,19 +32,19 @@ Probed live on 21 Dec 2026 against Western (`Coldplay`) and regional (`Cheb Mami
 | **ReccoBeats** (`api.reccobeats.com/v1`) | **200 OK (386–2246 ms)**; `/v1/artist?ids=...` supports **batch** lookup; `/v1/artist/{id}/track` returns tracks + Spotify IDs | Low-priority / experimental track & audio-feature fallback | Returns duplicate exact-name UUIDs (`Cheb Mami` ×2, `Fairuz` ×3) with no fan-count disambiguation; no direct artist-similarity endpoint. |
 | **Already wired primaries** | Active in `navi-librarian` | ListenBrainz (similar, top songs, popularity), MusicBrainz (tracklists, years, links), Apple storefront + Wikipedia/Wikidata (bios, photos), Qobuz web (covers) | Remain primary wherever MBID or exact match exists. |
 
-### B. Free Account / Token Required
+### B. Free Account / Token Required (Configured in Local `config.env`)
 
-Accounts cannot be created automatically (require owner email, ToS acceptance, or OAuth app registration). Add keys to workspace `config.env` when created:
+Keys are now present in workspace `config.env` for the high/medium-priority providers below (see Section 6 for deploying them to the production server):
 
-| Provider | Live Probe (No Auth) | `config.env` Keys | Free Quota / Notes | Priority |
+| Provider | Live Probe (21 Dec 2026) | `config.env` Keys | Free Quota / Notes | Priority |
 |---|---|---|---|---|
-| **Discogs API** | 401 anon → **200 OK (323 ms)** with existing token | `DISCOGS_PERSONAL_ACCESS_TOKEN` (**already configured**) | 60 req/min; ordered tracklists, master years, covers, bios, links. No similar artists/top songs. | **Ready now** |
-| **TIDAL Open API** (`developer.tidal.com`) | **401 Unauthorized** (282 ms) | `TIDAL_CLIENT_ID`, `TIDAL_CLIENT_SECRET` | Free developer app (`client_credentials` OAuth); official similar artists, top tracks, album tracklists. Verify caching & attribution rules. | **High** |
-| **Fanart.tv** (`fanart.tv/get-an-api-key/`) | **401 Unauthorized** (543 ms) | `FANARTTV_API_KEY` | Free project key; high-res artist portraits & album covers keyed by MBID (zero homonym risk). | **High (photos)** |
-| **MusicAtlas** (`musicatlas.ai/developer/docs`) | Docs **200 OK** (646 ms); API requires key | `MUSICATLAS_API_KEY` | 100 req/day free tier; ranked similar artists from name. Confirm storage/display terms before caching. | **Medium (budgeted)** |
-| **TasteDive** (`tastedive.com/read/api`) | **403 Forbidden** (300 ms) | `TASTEDIVE_API_KEY` | 300 req/hr; similar artists by name. Western-skewed; test regional coverage once keyed. | **Medium** |
-| **Bandsintown** (`artists.bandsintown.com`) | **403 Forbidden** (522–621 ms) with test `app_id` | `BANDSINTOWN_APP_ID` | Free registered `app_id`; artist photo fallback only. | **Low** |
-| **Songlink / Odesli** (`developers@song.link`) | **401 Unauthorized** (keyless retired Oct 2026) | `SONGLINK_API_KEY` | Email request required; cross-platform album/track links. | **Low** |
+| **Discogs API** | **200 OK (323 ms)** with token | `DISCOGS_PERSONAL_ACCESS_TOKEN` (**verified**) | 60 req/min; ordered tracklists, master years, covers, bios, links. No similar artists/top songs. | **Ready now** |
+| **TIDAL Open API** (`developer.tidal.com`) | OAuth token **200 OK (403 ms)** | `TIDAL_CLIENT_ID`, `TIDAL_CLIENT_SECRET` (**verified**) | Free developer app (`client_credentials` OAuth); official similar artists, top tracks, album tracklists. Verify caching & attribution rules. | **High** |
+| **Fanart.tv** (`fanart.tv`) | **200 OK (412–539 ms)**; Coldplay: 7 thumbs / 16 BGs / 86 albums; Fairuz: 0 | `FANART_API_KEY` (**verified**) | Free project key; high-res artist portraits & album covers keyed by MBID (zero homonym risk, Western-heavy). | **High (photos)** |
+| **TasteDive** (`tastedive.com/api/similar`) | **200 OK (668–726 ms)**; Coldplay & Cheb Mami both returned 5 similar artists | `TASTEDIVE_API_KEY` (**verified**) | 300 req/hr; similar artists by name. Broader pan-Arabic matches for Cheb Mami; use behind YouTube Music / TIDAL. | **Medium** |
+| **MusicAtlas** (`musicatlas.ai/developer/docs`) | Docs **200 OK**; key added (verify exact REST path in Slice D4) | `MUSICATLAS_API_KEY` (**configured**) | 100 req/day free tier; ranked similar artists from name. Confirm storage/display terms before caching. | **Medium (budgeted)** |
+| **Bandsintown** (`artists.bandsintown.com`) | **403 Forbidden** without registered `app_id` | `BANDSINTOWN_APP_ID` *(not yet created)* | Free registered `app_id`; artist photo fallback only. | **Low** |
+| **Songlink / Odesli** (`developers@song.link`) | **401 Unauthorized** (keyless retired Oct 2026) | `SONGLINK_API_KEY` *(not yet created)* | Email request required; cross-platform album/track links. | **Low** |
 | **Audiomack / KKBOX / SecondHandSongs / Setlist.fm** | **401 / 403** without key | Optional future keys | Niche or adjacent (no similar artists on Audiomack; Asia-only KKBOX; covers/setlists on SHS/Setlist.fm). Defer unless needed. | **Deferred** |
 
 ### C. Probed & Rejected Free Providers (Do Not Wire)
@@ -121,20 +121,67 @@ When racing or fusing multiple providers, resolve contradictions using fixed per
 
 ---
 
-## 6. Ordered Implementation Slices
+## 6. Deploying API Keys to the Production Server
+
+Both the web container (`discair`) and the background worker (`worker`) call fallback providers (`discair` serves interactive artist/album pages and Artist Radio; `worker` runs daily similar-artist precompute, Deep Dives, scheduled list refreshes, and K3 owned prefetch). Both containers share the `librarian_data:/data` volume (including `provider_gate.sqlite3` for shared daily quota enforcement such as MusicAtlas's 100 req/day cap).
+
+### Option A — Host `.env` + `compose.yaml` (Recommended Primary Method)
+
+Matches how `GUARDIAN_API_KEY` and `ACOUSTID_API_KEY` are already configured in [compose.yaml](../../compose.yaml) and [.env.example](../../.env.example).
+
+1. **On the deployed host**, add the keys to the `.env` file next to your live `compose.yaml` (keep permissions `chmod 600 .env`; never commit real values):
+   ```dotenv
+   # Deezer kill switch (true while Deezer responds; set false if API access ends)
+   DEEZER_ENABLED=true
+
+   # Free fallback metadata providers
+   TIDAL_CLIENT_ID=<your-tidal-client-id>
+   TIDAL_CLIENT_SECRET=<your-tidal-client-secret>
+   FANART_API_KEY=<your-fanart-api-key>
+   MUSICATLAS_API_KEY=<your-musicatlas-api-key>
+   TASTEDIVE_API_KEY=<your-tastedive-api-key>
+   ```
+2. **In `compose.yaml`**, pass these variables into **both** `services.discair.environment` and `services.worker.environment` (using a shared YAML anchor or matching entries) and document the blank keys in `.env.example`:
+   ```yaml
+   x-fallback-provider-env: &fallback-provider-env
+     DEEZER_ENABLED: ${DEEZER_ENABLED:-true}
+     TIDAL_CLIENT_ID: ${TIDAL_CLIENT_ID:-}
+     TIDAL_CLIENT_SECRET: ${TIDAL_CLIENT_SECRET:-}
+     FANART_API_KEY: ${FANART_API_KEY:-}
+     MUSICATLAS_API_KEY: ${MUSICATLAS_API_KEY:-}
+     TASTEDIVE_API_KEY: ${TASTEDIVE_API_KEY:-}
+   ```
+   Merge `<<: *fallback-provider-env` into `environment:` under both `discair` and `worker` (keep existing `OWNED_PREFETCH_BUDGETS` on `worker`; when `DEEZER_ENABLED=false`, the worker skips the `deezer` budget bucket automatically).
+3. **Apply on the host** (from the Compose directory):
+   ```sh
+   docker compose config --quiet
+   docker compose up -d discair worker
+   ```
+
+### Option B — Settings Store Override (Optional Runtime / No-Restart Path)
+
+Matching `listenbrainz_token` in [DEPLOYMENT.md](../DEPLOYMENT.md), Slice D0/D4 can also expose optional secret fields in `settings/service.py` stored in `/data/navidrome_discovery.sqlite3` (mode `0600`, never returned in API responses, automatically included in `scripts/backup_stores.py` backups).
+
+- **Lookup precedence:** `Settings DB (if non-empty) → process environment (compose.yaml / .env) → provider disabled`.
+- Because both `discair` and `worker` mount `librarian_data:/data`, a key saved or rotated in Settings applies to both containers without a restart, while `.env` + `compose.yaml` works out of the box on headless deploys.
+
+---
+
+## 7. Ordered Implementation Slices
 
 All new provider clients go into dedicated modules under `integrations/` and `app/services/` with direct-import unit tests (never adding to `navidrome_server.py` per D-016, updating `docs/ARCHITECTURE.md` in each slice).
 
 1. **Slice D0 — Deezer Kill Switch & Circuit Breaker (`integrations/deezer/gate.py`):**
    - Add `DEEZER_ENABLED` setting + automatic 401/403/410 circuit breaker shared across all Deezer call sites (`integrations/deezer/artist.py`, `app/services/album_page_sources.py`, `app/services/artist_photo_sources.py`, `app/services/deezer_artist_bio.py`, `app/api/metadata.py`, `app/services/owned_prefetch.py`).
+   - Wire `DEEZER_ENABLED` and the fallback provider env vars into `compose.yaml` (both `discair` and `worker`) and `.env.example`.
    - Update `album_page_sources.py` so `links` completeness does not require `"deezer"` when Deezer is disabled/tripped.
 2. **Slice D1 — Album Tracklists, Years & Links Fallback (Zero-Auth + Already-Keyed):**
    - Wire **iTunes `search` + `lookup?entity=song`** (plus batch `lookup?id=...&entity=album` for prefetch) and **Discogs** master/release fallback behind Deezer in `app/services/album_page_sources.py` and `app/services/album_links.py`, with hedged racing and year/tracklist conflict resolution.
 3. **Slice D2 — YouTube Music Fallback for Similar Artists, Top Songs & Photos (Zero-Auth):**
    - Add `integrations/ytmusic/client.py` (lightweight Innertube client or pinned `ytmusicapi`, paced and cached 30d/1h) with multi-facet caching (1 browse call → related + top songs + photo), strict artist-channel/homonym guards, and fallback wiring in `discovery/popularity.py`, `discovery/search/providers.py`, and `app/services/artist_photo_sources.py`.
 4. **Slice D3 — Artist Photo & Bio Hardening (`TheAudioDB` + `Fanart.tv` + `Discogs` bio):**
-   - Add TheAudioDB (`123`, photo-only with exact-name guard) and optional MBID-exact Fanart.tv (active when `FANARTTV_API_KEY` is set) into `app/services/artist_photo_sources.py` with hedged parallel racing; add Discogs profile as bio fallback in `app/api/metadata.py`.
-5. **Slice D4 — Optional Free-Auth Similarity Providers (`TIDAL`, `MusicAtlas`, `TasteDive`):**
-   - Activate behind `config.env` keys once the owner registers desired free accounts; enforce daily quota caps (`MusicAtlas` 100/day) in `provider_gate.py`.
+   - Add TheAudioDB (`123`, photo-only with exact-name guard) and MBID-exact Fanart.tv (`FANART_API_KEY`) into `app/services/artist_photo_sources.py` with hedged parallel racing; add Discogs profile as bio fallback in `app/api/metadata.py`.
+5. **Slice D4 — Keyed Free-Auth Similarity Providers (`TIDAL`, `MusicAtlas`, `TasteDive`):**
+   - Wire `TIDAL_CLIENT_ID`/`TIDAL_CLIENT_SECRET`, `MUSICATLAS_API_KEY`, and `TASTEDIVE_API_KEY` (reading Settings DB override → env var); enforce shared daily quota caps (`MusicAtlas` 100/day) in `provider_gate.sqlite3`.
 6. **Slice D5 — Pre-Cutoff A/B Decision Benchmark:**
-   - Run a side-by-side comparison script (Deezer vs YouTube Music vs TIDAL/MusicAtlas) across Western, Arabic, Amazigh, MBID-less, and ambiguous-name artists measuring seed accuracy, top-15 neighbor utility, owned-radio hits, top-song coverage, p95 latency, and wrong-identity rate before flipping `DEEZER_ENABLED=false`.
+   - Run a side-by-side comparison script (Deezer vs YouTube Music vs TIDAL/MusicAtlas/TasteDive) across Western, Arabic, Amazigh, MBID-less, and ambiguous-name artists measuring seed accuracy, top-15 neighbor utility, owned-radio hits, top-song coverage, p95 latency, and wrong-identity rate before flipping `DEEZER_ENABLED=false`.
