@@ -33,6 +33,7 @@ from discovery.search.artist_page import artist_page
 from discovery.search.index import STATE_FRESH, IndexView
 from discovery.search.network import artist_network
 from discovery.search.providers import REQUEST_TIMEOUT
+from integrations.deezer import gate as deezer_gate
 from integrations.listenbrainz.client import request_headers
 from integrations.listenbrainz.popularity import fetch_release_group_popularity
 from integrations.musicbrainz import album_year as mb_year
@@ -136,7 +137,7 @@ def entity_extras(librarian, spend) -> dict:
     get = album_page_sources.counting_get(spend.get)
     if "deezer" in spend.caps:
         extras["artists"].append(lambda a: album_page_sources.prefetch_artist_image(read, write, get, a["name"]))
-    if all(name in spend.caps for name in ("apple", "deezer", "musicbrainz")):
+    if {"apple", "musicbrainz"} <= spend.caps.keys() and ("deezer" in spend.caps or not deezer_gate.available()):
         extras["albums"].append(lambda a: album_page_sources.prefetch_links(
             read, write, get, a["artist"], a["name"], a["release_group_mbid"] or ""))
     return extras
@@ -160,6 +161,8 @@ def run_once(librarian, store_path, stop=None, *, clock=time.monotonic, wall=tim
              build_owned=similar_precompute.build_owned):
     """One bounded pass; ``NOT_READY`` when the owned library cannot be read; ``None`` when no cap is set."""
     caps = prefetch_state.budgets_from_env(environ)
+    if not deezer_gate.available(environ):
+        caps.pop("deezer", None)
     if not caps:
         return None
     date = prefetch_state.local_date(wall())

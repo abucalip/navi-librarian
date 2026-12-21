@@ -22,6 +22,7 @@ from app.services import artist_bio as artist_bio_sources
 from app.services.fallback_artwork import (
     parse_qobuz_albums, select_apple_artwork, select_qobuz_artwork,
 )
+from integrations.deezer import gate as deezer_gate
 from app.services.deezer_artwork import select_album_artwork
 from app.services import runtime_metrics
 from app.services import (
@@ -330,12 +331,7 @@ _ALBUM_LINKS_TTL = 24 * 60 * 60
 
 def _json_or_none(url, **kwargs):
     """A JSON answer from a music service, or None when it fails. Links are best effort."""
-    try:
-        response = _EXTERNAL_HTTP.get(url, **kwargs)
-        response.raise_for_status()
-        return response.json()
-    except Exception:
-        return None
+    return album_page_sources.json_or_none(_EXTERNAL_HTTP.get)(url, **kwargs)
 
 
 _apple_url_cache = LayeredCache("apple-album-url")
@@ -848,9 +844,7 @@ def _load_archive_front(rgid: str) -> Loaded:
 
 def _search_deezer_artwork(term: str):
     query = urlencode({"q": term, "limit": 12})
-    response = _EXTERNAL_HTTP.get("https://api.deezer.com/search/album?" + query)
-    response.raise_for_status()
-    return album_page_sources.deezer_albums(response)
+    return deezer_gate.search_results(_EXTERNAL_HTTP.get, "https://api.deezer.com/search/album?" + query)
 
 
 def _load_album_artwork(artist: str, album: str):

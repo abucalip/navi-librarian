@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 from urllib.parse import urlencode
+from integrations.deezer import gate as deezer_gate
 
 DEEZER_API_BASE = "https://api.deezer.com"
 DEEZER_SPACING_SECONDS = 0.15
@@ -107,18 +108,13 @@ def _get_data_list(
     timeout: float,
 ) -> list[Any] | None:
     """Perform one paced GET and return ``body["data"]``, or None on HTTP/API failure."""
+    if not deezer_gate.available():
+        return None
     (pacer or _DEFAULT_PACER).wait()
     try:
-        response = get(url, timeout=timeout)
-        if getattr(response, "status_code", None) != 200:
-            return None
-        body = response.json()
+        return deezer_gate.search_results(get, url, timeout=timeout)
     except Exception:
         return None
-    if not isinstance(body, dict) or body.get("error"):
-        return None
-    data = body.get("data")
-    return data if isinstance(data, list) else None
 
 
 def _pick_exact_artist(items: list[Any], target_name: str) -> dict[str, Any] | None:

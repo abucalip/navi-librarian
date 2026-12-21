@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
 
+from integrations.deezer import gate as deezer_gate
 from app.services import apple_artist_bio, artist_bio
 from app.services.deezer_artwork import pick_artist, select_artist_artwork
 from app.services.layered_cache import Loaded
@@ -170,9 +171,8 @@ def parse_apple_artist_photo(page: str, artist: str, artist_id: int | None = Non
 def lookup_deezer_artist_photo(get, name: str) -> tuple[dict[str, Any] | None, bool]:
     """Look up an artist photo on Deezer. Returns ``(result_or_none, answered)``."""
     try:
-        response = get("https://api.deezer.com/search/artist?" + urlencode({"q": name, "limit": 8}))
-        response.raise_for_status()
-        artists = response.json().get("data") or []
+        artists = deezer_gate.search_results(
+            get, "https://api.deezer.com/search/artist?" + urlencode({"q": name, "limit": 8}))
         match = select_artist_artwork(artists, name)
         if match is not None:
             photo = (pick_artist(artists, name) or {}).get("picture_xl")

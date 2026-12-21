@@ -52,6 +52,7 @@ class MetadataRoutesTests(unittest.TestCase):
     def test_artist_image_returns_the_large_deezer_photo_for_an_exact_name(self):
         metadata._artist_image_cache.clear()
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:
+            client.get.return_value.status_code = 200
             client.get.return_value.json.return_value = {"data": [
                 {"name": "Other", "picture_xl": "http://x/other.jpg"},
                 {"name": "Portishead", "picture_big": "http://x/big.jpg", "picture_xl": "http://x/xl.jpg"},
@@ -65,6 +66,7 @@ class MetadataRoutesTests(unittest.TestCase):
         metadata._artist_image_cache.clear()
         with patch.object(metadata, "_EXTERNAL_HTTP") as client, patch.object(metadata.persistent_metadata, "read", return_value=None), \
              patch.object(metadata.persistent_metadata, "write"):
+            client.get.return_value.status_code = 200
             client.get.return_value.json.return_value = {"data": [
                 {"name": "Adele", "nb_fan": 497, "picture_big": "http://x/label_big.jpg", "picture_xl": "http://x/label_xl.jpg"},
                 {"name": "Adele", "nb_fan": 15510953, "picture_big": "http://x/real_big.jpg", "picture_xl": "http://x/real_xl.jpg"},
