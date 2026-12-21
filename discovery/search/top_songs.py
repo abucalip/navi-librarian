@@ -188,6 +188,14 @@ def _fetch(network, name: str, mbid: str | None, *, remaining, cancelled, lookup
                 return YTMUSIC, records
         except ProviderError:
             failed += 1
+    keyed = getattr(network, "keyed", None)
+    if keyed and "tidal" in keyed.enabled:
+        attempted += 1
+        result = keyed.fetch(name, "top", lookup=lookup, remaining=remaining, cancelled=cancelled)
+        if result is None:
+            failed += 1
+        elif result[1]:
+            return result
     if attempted == 0:
         return None, None
     if failed == attempted:

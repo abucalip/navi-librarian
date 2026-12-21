@@ -21,7 +21,9 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 GATE_FILE = "provider_gate.sqlite3"
-INTERVALS = {"musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "discogs": 1.0, "itunes": 1.0, "apple_music": 1.0, "amar": 0.5,
+_QUOTAS = {"musicatlas": (100, 86400), "tastedive": (300, 3600)}
+INTERVALS = {"tidal": 0.4, "musicatlas": 1.0, "tastedive": 1.0,
+             "musicbrainz": 1.1, "acoustid": 1.0, "coverartarchive": 1.0, "discogs": 1.0, "itunes": 1.0, "apple_music": 1.0, "amar": 0.5,
              "fanart": 1.0, "theaudiodb": 1.0, "ytmusic": 0.4, "marefa": 0.4, "ar_wikisource": 0.3, "diarmaqar": 0.3,
              "arab_music_mag": 0.5, "elcinema": 0.5, "7iber": 0.35}
 MAX_FUTURE_SLOT = 60.0  # a next_at further ahead than this is a clock step, not a queue
@@ -68,7 +70,8 @@ class ProviderGate:
             wait = self._reserve_shared(provider, max_wait)
         except (sqlite3.Error, OSError) as exc:
             self._warn(exc)
-            wait = self._reserve_memory(provider, max_wait)
+            # Per-process counters cannot enforce a shared quota. Fail closed.
+            wait = None if provider in _QUOTAS else self._reserve_memory(provider, max_wait)
         if wait is None:
             self._observe(provider, 0.0, False)
             return False
@@ -162,6 +165,18 @@ class ProviderGate:
             "SELECT next_at, blocked_until, day, day_count FROM gate WHERE provider=?",
             (provider,)).fetchone()
 
+    @staticmethod
+    def _take_quota(conn, provider, start):
+        """Reserve inside the spacing transaction, across midnight and process restarts."""
+        limit, window = _QUOTAS[provider]
+        conn.execute("CREATE TABLE IF NOT EXISTS quota (provider TEXT, starts REAL)")
+        conn.execute("DELETE FROM quota WHERE provider=? AND starts<=?", (provider, start - window))
+        used = conn.execute("SELECT COUNT(*) FROM quota WHERE provider=?", (provider,)).fetchone()[0]
+        if used >= limit:
+            return False
+        conn.execute("INSERT INTO quota VALUES (?, ?)", (provider, start))
+        return True
+
     def _reserve_shared(self, provider, max_wait):
         interval = self.interval(provider)
         conn = self._conn()
@@ -171,7 +186,8 @@ class ProviderGate:
             next_at, blocked, day, count = self._row(conn, provider, now)
             next_at, blocked = _clamp(now, next_at, blocked)
             start = max(now, next_at, blocked)
-            if start - now > max_wait:
+            if start - now > max_wait or (
+                    provider in _QUOTAS and not self._take_quota(conn, provider, start)):
                 conn.execute("ROLLBACK")
                 return None
             today = time.strftime("%Y-%m-%d", time.localtime(now))

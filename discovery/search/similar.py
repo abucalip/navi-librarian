@@ -16,6 +16,7 @@ import math
 from collections.abc import Collection, Iterable, Mapping
 from typing import Any
 
+from integrations.keyed_artists import ATLAS, TASTE, TIDAL
 from discovery.search.merge import OwnedKeys, same_entity
 from discovery.search.normalize import normalize_key
 from discovery.search.providers import DISCOGS_ATTRIBUTION, YTMUSIC
@@ -30,6 +31,9 @@ REASONS = {
     LISTENBRAINZ: "ListenBrainz similar artist",
     DEEZER: "Deezer similar artist",
     YTMUSIC: "YouTube Music similar artist",
+    TIDAL: "TIDAL similar artist",
+    ATLAS: "MusicAtlas similar artist",
+    TASTE: "TasteDive similar artist",
 }
 # Shared tags add TAG_WEIGHT times the Jaccard overlap of the two tag sets (0 to 1).
 TAG_WEIGHT = 0.5
@@ -78,7 +82,7 @@ def fuse_similar(
         candidate = _artist(str(record["name"]), record.get("mbid"))
         if same_entity(candidate, seed):
             continue
-        if source in (LISTENBRAINZ, DEEZER, YTMUSIC):
+        if source in (LISTENBRAINZ, DEEZER, YTMUSIC, TIDAL, ATLAS, TASTE):
             # Position within this source's own list; the seed was already removed upstream.
             position = positions.get(source, 0)
             positions[source] = position + 1
