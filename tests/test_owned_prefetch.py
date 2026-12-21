@@ -180,7 +180,7 @@ class RunTests(StoreCase):
                 return (warm or (lambda *_: True))(kind, entry, network)
             return run
 
-        with mock.patch.object(op, "prefetch_network", side_effect=lambda lib, spend: spend), \
+        with mock.patch.object(op, "prefetch_network", side_effect=lambda lib, spend, lookup: spend), \
                 mock.patch.object(op, "_warm_artist", side_effect=fake_warm("artist")), \
                 mock.patch.object(op, "_warm_album", side_effect=fake_warm("album")):
             result = op.run_once(SimpleNamespace(), self.path, stop, environ=environ, wall=lambda: wall,

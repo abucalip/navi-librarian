@@ -1,4 +1,4 @@
-"""The Deezer, Apple Music, Wikipedia and MusicBrainz-year loaders behind the album and artist pages (efficiency K3 part 2).
+"""The Deezer, iTunes, Discogs, Wikipedia and MusicBrainz loaders behind the album and artist pages (efficiency K3 part 2).
 
 The metadata routes (``app/api/metadata.py``) and the worker's owned-entity prefetch
 (``app/services/owned_prefetch.py``) must fill the same stored rows, so what each namespace asks, how an answer
@@ -26,11 +26,11 @@ with no matching article is remembered for an hour (``no_match_store_key("wikipe
 writes neither.
 """
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from time import monotonic
 from urllib.parse import quote, urlencode
 
-from app.services import album_links, album_reviews, album_wikipedia, negative_marks, persistent_metadata
+from app.services import album_catalog, album_links, album_reviews, album_wikipedia, negative_marks, persistent_metadata
 from app.services.apple_description import parse_editorial_notes
 from app.services.deezer_album_details import shape_album_match
 from app.services.deezer_album_matching import exact_album_matches, exact_album_release_year
@@ -148,6 +148,94 @@ def fetch_album_details_remembered(read, write, get, artist, album):
     return result, definitive_miss
 
 
+def _hedge(catalog, primary, useful, tracks):
+    """Start Apple after 400 ms or a miss. Workers spend sequentially. Never join a slow loser."""
+    answers = {}
+    jobs = {}
+    if catalog.enabled("deezer") and deezer_gate.available():
+        jobs["Deezer"] = primary
+    if catalog.enabled("apple"):
+        jobs["iTunes"] = lambda: catalog.load("apple", tracks)
+    if catalog.enabled("discogs"):
+        jobs["Discogs"] = lambda: catalog.load("discogs", tracks)
+    if catalog.caps is not None:
+        for name, job in jobs.items():
+            answers[name] = job()
+            if useful(answers[name]):
+                break
+        return answers
+
+    pool = ThreadPoolExecutor(max_workers=3)
+    end = monotonic() + 4
+    pending = {}
+    try:
+        while jobs or pending:
+            if jobs:
+                name = next(iter(jobs))
+                pending[pool.submit(jobs.pop(name))] = name
+            while pending:
+                left = end - monotonic()
+                if left <= 0:
+                    return answers
+                done, _ = wait(pending, timeout=min(.4, left) if jobs else left, return_when=FIRST_COMPLETED)
+                if not done:
+                    break
+                for future in done:
+                    answers[pending.pop(future)] = future.result()
+                if any(useful(answer) for answer in answers.values()):
+                    return answers
+                if jobs:
+                    break
+        return answers
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def resolved_year(catalog, answers):
+    candidates = []
+    for name, provider in (("Discogs", "discogs"), ("iTunes", "apple"), ("Deezer", None)):
+        item = answers.get(name) or (catalog.cached(provider) if provider else None) or {}
+        candidates.append((name, item.get("year")))
+    return album_catalog.best_year(candidates)
+
+
+def fallback_year(catalog):
+    def primary():
+        return {"year": deezer_year_remembered(catalog.read, catalog.write, catalog.get,
+                                               catalog.artist, catalog.album)}
+
+    answers = _hedge(catalog, primary, lambda r: r and album_catalog.year_of(r.get("year")), False)
+    return resolved_year(catalog, answers)
+
+
+def catalog_details(catalog):
+    artist, album = catalog.artist, catalog.album
+
+    def primary():
+        value, miss = fetch_album_details_remembered(catalog.read, catalog.write, catalog.get, artist, album)
+        return {} if miss else value
+
+    def useful(row):
+        return row and row.get("tracks") and album_catalog.track_score(row["tracks"], catalog.count) == (
+            bool(catalog.count), 1)
+
+    answers = _hedge(catalog, primary, useful, True)
+    rows = [answers[name] for name in ("Deezer", "iTunes", "Discogs") if answers.get(name)]
+    result = {"artist": artist, "album": album, "tracks": [], "artwork_url": None}
+    if rows:
+        winner = max(rows, key=lambda row: album_catalog.track_score(row["tracks"], catalog.count))
+        result.update({k: v for k, v in winner.items() if k != "url"})
+        result["artwork_url"] = next((r["artwork_url"] for r in rows if r.get("artwork_url")), None)
+    stored = catalog.read(year_store_key(artist, album), YEAR_STORE_TTL)
+    result["year"] = album_catalog.best_year([("stored", stored), ("catalog", resolved_year(catalog, answers)[0])])[0]
+    expected = sum(catalog.enabled(name) for name in ("deezer", "apple", "discogs"))
+    miss = bool(answers) and len(answers) == expected and all(r == {} for r in answers.values())
+    if not result["tracks"]:
+        result.setdefault("message", NO_MATCH_MESSAGE if answers.get("Deezer") == {} or miss
+                          else "The album tracklist is temporarily unavailable.")
+    return result, miss
+
+
 def details_loaded(result, definitive_miss) -> Loaded:
     """A complete answer is kept (memory and store); a definite no-match for an hour; a failure not at all."""
     if result["tracks"]:
@@ -155,8 +243,8 @@ def details_loaded(result, definitive_miss) -> Loaded:
     return Loaded(result, memory_ttl=DETAILS_MISS_TTL if definitive_miss else None)
 
 
-def prefetch_tracks(read, write, get, artist, album) -> list:
-    """The worker's Deezer tracklist: the stored row if there is one, else one fetch, stored only when complete."""
+def prefetch_tracks(read, write, get, artist, album, *, catalog=None) -> list:
+    """The worker's catalog tracklist: the stored row if there is one, else one fetch, stored only when complete."""
     artist, album = clean(artist), clean(album)
     if not artist or not album:
         return []
@@ -164,7 +252,8 @@ def prefetch_tracks(read, write, get, artist, album) -> list:
     stored = read(key, persistent_metadata.FOUND_TTL)
     if stored:
         return stored.get("tracks") or []
-    loaded = details_loaded(*fetch_album_details_remembered(read, write, get, artist, album))
+    answer = catalog_details(catalog) if catalog else fetch_album_details_remembered(read, write, get, artist, album)
+    loaded = details_loaded(*answer)
     if loaded.persist:
         write(key, loaded.value)
     return loaded.value.get("tracks") or []
@@ -181,7 +270,9 @@ def apple_search_url(get, artist, album):
         data = response.json()
     except Exception:
         return None, False
-    return album_links.apple_music_url((data or {}).get("results") or [], artist, album), True
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        return None, False
+    return album_links.apple_music_url(data["results"], artist, album), True
 
 
 def apple_search_url_remembered(read, write, artist, album, search):
@@ -326,8 +417,8 @@ def deezer_year_remembered(read, write, get, artist, album):
     return year
 
 
-def prefetch_year(read, write, mb_fetch, deezer_get, artist, album):
-    """The worker's album year: the stored row, else one counted MusicBrainz lookup (then Deezer, when given).
+def prefetch_year(read, write, mb_fetch, deezer_get, artist, album, *, catalog=None):
+    """The worker's album year: the stored row, else MusicBrainz and capped fallbacks.
 
     Only a found year is stored. A MusicBrainz lookup that failed or was refused ends with nothing stored and no
     Deezer fallback, so a refusal never changes which source a year comes from.
@@ -336,16 +427,16 @@ def prefetch_year(read, write, mb_fetch, deezer_get, artist, album):
     if not artist or not album:
         return None
     key = year_store_key(artist, album)
-    try:
-        stored = read(key, YEAR_STORE_TTL)
-        if stored:
-            return int(stored)
-    except (TypeError, ValueError):
-        pass
+    stored = album_catalog.year_of(read(key, YEAR_STORE_TTL))
+    if stored:
+        return stored
     year, answered = mb_year.lookup_album_year_counted(artist, album, mb_fetch)
     if not answered:
         return None
-    if not year and deezer_get is not None:
+    year = album_catalog.year_of(year)
+    if not year and catalog:
+        year = fallback_year(catalog)[0]
+    elif not year and deezer_get is not None:
         year = deezer_year_remembered(read, write, deezer_get, artist, album)
     if year:
         write(key, int(year))
@@ -372,7 +463,7 @@ def json_or_none(get):
     return ask
 
 
-def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, write) -> Loaded:
+def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, write, catalog=None) -> Loaded:
     """The album's page on each service that matched exactly, as a `Loaded`.
 
     ``apple()`` returns ``(page address or None, stale)``; ``json_get(url, **kw)`` a JSON answer or None;
@@ -381,13 +472,13 @@ def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, writ
     minutes and not stored, so a no-match is remembered for its hour only, never for the links' week.
     """
     def deezer():
+        if not deezer_gate.available():
+            return None
         page_key = deezer_url_store_key(artist, album)
         kept = read(page_key, persistent_metadata.LINKS_TTL)
         if kept:
             return kept
         if no_match_is_live(read, "deezer", artist, album):
-            return None
-        if not deezer_gate.available():
             return None
         data = json_get("https://api.deezer.com/search/album?" + urlencode(
             {"q": f'artist:"{artist}" album:"{album}"', "limit": 12}))
@@ -413,24 +504,28 @@ def load_album_links(artist, album, mbid, *, apple, json_get, mb_get, read, writ
             return None
         return album_links.musicbrainz_group_id(groups, artist, album)
 
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        discogs = pool.submit(catalog.load, "discogs", False) if catalog and catalog.enabled("discogs") else None
         apple_future, deezer_future, mb_future = pool.submit(apple), pool.submit(deezer), pool.submit(musicbrainz)
         (apple_url, apple_stale), deezer_page, group_id = apple_future.result(), deezer_future.result(), mb_future.result()
 
     links = {}
     if apple_url:
         links["apple_music"] = apple_url
+    release = discogs.result() if discogs else None
+    if release and release.get("url"):
+        links["discogs"] = release["url"]
     if deezer_page:
         links["deezer"] = deezer_page
     if group_id:
         links["musicbrainz"] = f"https://musicbrainz.org/release-group/{group_id}"
         links["listenbrainz"] = f"https://listenbrainz.org/album/{group_id}"
     complete = "musicbrainz" in links and "apple_music" in links and ("deezer" in links or not deezer_gate.available())
-    keep = complete and not apple_stale
+    keep = complete and not apple_stale and (discogs is None or "discogs" in links)
     return Loaded(links, memory_ttl=LINKS_MEMORY_TTL if keep else LINKS_INCOMPLETE_TTL, persist=keep)
 
 
-def prefetch_links(read, write, get, artist, album, mbid) -> dict:
+def prefetch_links(read, write, get, artist, album, mbid, *, catalog=None) -> dict:
     """The worker's album links: the stored row, else one lookup, stored only when complete.
 
     Keyed by the strings the clients send: the album page's artist and album, and its release-group id or "".
@@ -444,7 +539,7 @@ def prefetch_links(read, write, get, artist, album, mbid) -> dict:
         return stored
     loaded = load_album_links(
         artist, album, mbid, apple=lambda: (apple_page_url(read, write, get, artist, album)[0], False),
-        json_get=json_or_none(get), mb_get=get, read=read, write=write)
+        json_get=json_or_none(get), mb_get=get, read=read, write=write, catalog=catalog)
     if loaded.persist:
         write(key, loaded.value)
     return loaded.value

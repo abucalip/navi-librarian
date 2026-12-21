@@ -27,7 +27,7 @@ import os
 import time
 
 from app import worker_schedule
-from app.services import album_page_sources, album_review_sources, prefetch_state, similar_precompute
+from app.services import album_catalog, album_page_sources, album_review_sources, prefetch_state, similar_precompute
 from discovery.search.album_page import album_sections
 from discovery.search.artist_page import artist_page
 from discovery.search.index import STATE_FRESH, IndexView
@@ -69,7 +69,7 @@ def order_albums(albums, artists) -> list:
     return head + rest
 
 
-def prefetch_network(librarian, spend):
+def prefetch_network(librarian, spend, data=None):
     """The page network the worker uses: the shared arguments, requests through ``spend``, no stale serving."""
     def popularity(mbids, can_cache):
         def cache_set(key, value):
@@ -85,39 +85,49 @@ def prefetch_network(librarian, spend):
     # instead of being refused on every entity. MusicBrainz and ListenBrainz are used by both pages, so they need caps.
     if "discogs" not in spend.caps:
         shared["discogs_token"] = ""
-    hooks = album_page_hooks(librarian, spend)
+    hooks = album_page_hooks(librarian, spend, data)
     return artist_network(
         popularity=popularity, bio=lambda name: None, http_get=spend.get, deadline_seconds=ENTITY_SECONDS,
         **hooks, **shared)
 
 
-def album_page_hooks(librarian, spend) -> dict:
-    """The album page's Deezer tracklist and description hooks (K3 part 2), each only when its providers have caps.
+def album_page_hooks(librarian, spend, data=None) -> dict:
+    """The album page's catalog tracklist and description hooks (K3 part 2), each only when its providers have caps.
 
     They read and write the metadata store under the route's own keys (``app.services.album_page_sources``), so a
     first view finds the row. The description needs Apple and Wikipedia both: without either, its hook is left out
     and the page's section stays for the first view. The year hook is asked only for an album with no library year;
-    its MusicBrainz request is counted through ``spend`` (and Deezer's fallback only with a ``deezer`` cap).
+    its MusicBrainz request is counted through ``spend`` along with each capped fallback.
     """
     read, write = librarian._metadata_cache_get, librarian._metadata_cache_set
     get = album_page_sources.counting_get(spend.get)
     hooks = {}
+    token = album_catalog.token_for(librarian) if "discogs" in spend.caps else ""
+
+    lookup = getattr(data, "artist_lookup", None)
+    counts = {(a["artist"], a["name"]): a.get("song_count") for a in getattr(data, "albums", ())}
+
+    def catalog(artist, album):
+        return album_catalog.Catalog(read, write, get, artist, album, caps=spend.caps, token=token,
+                                     lookup=lookup, count=counts.get((artist, album)))
 
     def mb_fetch(query, limit):
         spend.take(mb_year.RELEASE_GROUP_URL)
         return mb_year.fetch_release_groups(query, limit)
 
     hooks["album_year"] = lambda artist, album: album_page_sources.prefetch_year(
-        read, write, mb_fetch, get if "deezer" in spend.caps else None, artist, album)
-    if "deezer" in spend.caps:
-        hooks["deezer_tracks"] = lambda artist, album: album_page_sources.prefetch_tracks(read, write, get, artist, album)
+        read, write, mb_fetch, get if "deezer" in spend.caps else None, artist, album,
+        catalog=catalog(artist, album))
+    if "deezer" in spend.caps or "apple" in spend.caps or token:
+        hooks["deezer_tracks"] = lambda artist, album: album_page_sources.prefetch_tracks(
+            read, write, get, artist, album, catalog=catalog(artist, album))
     if "apple" in spend.caps and "wikipedia" in spend.caps:
         hooks["album_description"] = lambda artist, album: album_page_sources.prefetch_description(
             read, write, get, artist, album)
     return hooks
 
 
-def entity_extras(librarian, spend) -> dict:
+def entity_extras(librarian, spend, lookup=None) -> dict:
     """What each entity's pages ask for outside the page builders (K3 part 2), each only when its providers have caps.
 
     Artist: the artist photo (``deezer``). Album: the album links (``apple``, ``deezer`` and ``musicbrainz``, or the
@@ -139,7 +149,9 @@ def entity_extras(librarian, spend) -> dict:
         extras["artists"].append(lambda a: album_page_sources.prefetch_artist_image(read, write, get, a["name"]))
     if {"apple", "musicbrainz"} <= spend.caps.keys() and ("deezer" in spend.caps or not deezer_gate.available()):
         extras["albums"].append(lambda a: album_page_sources.prefetch_links(
-            read, write, get, a["artist"], a["name"], a["release_group_mbid"] or ""))
+            read, write, get, a["artist"], a["name"], a["release_group_mbid"] or "",
+            catalog=album_catalog.Catalog(read, write, get, a["artist"], a["name"], caps=spend.caps,
+                                          token=album_catalog.token_for(librarian), lookup=lookup)))
     return extras
 
 
@@ -183,8 +195,9 @@ def _walk(librarian, db, data, spend, date, stop, clock):
     artists = order_artists(data.artists)
     albums = order_albums(data.albums, data.artists)
     view = IndexView(STATE_FRESH, data, None)
-    network = prefetch_network(librarian, spend)
-    extras = entity_extras(librarian, spend)
+    lookup = getattr(data, "artist_lookup", None)
+    network = prefetch_network(librarian, spend, data)
+    extras = entity_extras(librarian, spend, lookup)
 
     def with_extras(name, warm):
         def run(entry):
@@ -222,6 +235,10 @@ def _walk(librarian, db, data, spend, date, stop, clock):
             continue
         entry = entries[cursor[name] % len(entries)]
         try:
+            if name == "albums" and "apple" in spend.caps and done[name] % 100 == 0:
+                batch = [entries[(cursor[name] + i) % len(entries)] for i in range(min(100, len(entries) - done[name]))]
+                album_catalog.batch_apple(librarian._metadata_cache_get, librarian._metadata_cache_set,
+                                          album_page_sources.counting_get(spend.get), batch, lookup)
             finished = warm(entry)
         except Exception as exc:
             logger.warning("Prefetch of one %s failed (%s)", name[:-1], type(exc).__name__)

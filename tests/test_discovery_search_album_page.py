@@ -1,9 +1,10 @@
 """Album page sections: owned tracks, the tracklist race, and similar albums."""
+import threading
 import time
 import unittest
 from unittest.mock import patch
 
-from discovery.search.album_page import album_sections, find_album, mark_owned_tracks, owned_tracks
+from discovery.search.album_page import album_sections, find_album, mark_owned_tracks, owned_tracks, race_tracks
 from discovery.search.artist_sections import ArtistNetwork
 from discovery.search.index import build_owned_data
 from discovery.search.providers import album_candidate, artist_candidate
@@ -355,6 +356,14 @@ class DescriptionTests(unittest.TestCase):
 
 
 class TracklistRaceTests(unittest.TestCase):
+    def test_known_owned_count_beats_a_fast_partial_tracklist(self):
+        expected = [track(1, "One"), track(2, "Two")]
+        network = make_network(musicbrainz=FakeMusicBrainz(expected, delay=0.03),
+                               deezer_tracks=lambda *_: [track(1, "Partial")])
+        result = race_tracks(network, "A", "B", "rg", remaining=lambda: 1, cancelled=threading.Event(),
+                             expected_count=2)
+        self.assertEqual(result, expected)
+
     def test_fastest_non_empty_source_wins_and_is_cached(self):
         network = make_network(
             musicbrainz=FakeMusicBrainz([track(1, "Slow")], delay=0.5),

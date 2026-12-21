@@ -341,7 +341,8 @@ class MetadataRoutesTests(unittest.TestCase):
             result = metadata.album_details("Artist", "Album")
         self.assertEqual(result["tracks"], [])
         self.assertIn("No exact catalog match", result["message"])
-        client.get.assert_called_once()
+        self.assertEqual(client.get.call_count, 2)
+        self.assertIn("itunes.apple.com", client.get.call_args.args[0])
 
 
     def test_artwork_uses_extracted_album_selection_and_preserves_payload(self):

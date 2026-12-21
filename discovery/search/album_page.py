@@ -1,8 +1,7 @@
 """Album page sections: ``album``, ``year``, ``genre``, ``description``, ``tracks``, ``similar_artists`` and ``similar_albums``.
 
-Verified complete editions use only their library tracks. Otherwise the tracklist comes from a race between the providers that can supply one (Deezer,
-MusicBrainz): the first non-empty answer wins, so the page waits for the fastest source rather
-than the best one. Each track is marked ``owned`` against the library's songs for that album
+Verified complete editions use only their library tracks. Otherwise MusicBrainz and catalog tracks race.
+When both are available, prefer the owned count, then completeness, then MusicBrainz. Each track is marked ``owned`` against the library's songs for that album
 (by title, by track number and length, or by track number and a near-identical title), and library songs the provider does not list are
 appended as owned. When no provider answers, an owned album falls back to the library's own
 tracklist. Sections are yielded as they finish, so the album header never waits for the network.
@@ -17,6 +16,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from difflib import SequenceMatcher
 from typing import Any
 
+from app.services.album_catalog import track_score
 from discovery.recommendations import is_various_artists
 from discovery.search.album_artists import local_album_artists, network_album_artists
 from discovery.search.artist_identity import compound_credit, primary_artist_name
@@ -228,7 +228,7 @@ def _musicbrainz_tracks(
 
 def race_tracks(
     network: ArtistNetwork, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
-    on_rg_mbid=None,
+    on_rg_mbid=None, expected_count=None,
 ) -> list[dict[str, Any]]:
     """The first non-empty tracklist from any source; cached for a week once found.
 
@@ -238,7 +238,8 @@ def race_tracks(
     hit = read_or_revalidate(
         network.cache_read, key, submit=network.refresh_submit, positive_ttl=SIMILAR_TTL_SECONDS,
         refetch=lambda remaining, cancelled: _race_and_store(
-            network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled),
+            network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled,
+            expected_count=expected_count),
     )
     if hit:
         if on_rg_mbid is not None and not release_group_mbid:
@@ -248,7 +249,7 @@ def race_tracks(
         return hit
     return _race_and_store(
         network, key, artist, album, release_group_mbid, remaining=remaining, cancelled=cancelled,
-        on_rg_mbid=on_rg_mbid,
+        expected_count=expected_count, on_rg_mbid=on_rg_mbid,
     )
 
 
@@ -285,7 +286,7 @@ def _musicbrainz_tracks_by_name(
 
 def _race_and_store(
     network: ArtistNetwork, key: str, artist: str, album: str, release_group_mbid: str | None, *, remaining, cancelled,
-    on_rg_mbid=None,
+    on_rg_mbid=None, expected_count=None,
 ) -> list[dict[str, Any]]:
     """Race the tracklist sources; store the first non-empty answer that arrives in time."""
     resolved_rg: list[str] = []
@@ -310,11 +311,13 @@ def _race_and_store(
 
     pool = ThreadPoolExecutor(max_workers=len(attempts))
     try:
-        pending = {pool.submit(attempt) for attempt in attempts}
+        priority = {pool.submit(attempt): i for i, attempt in enumerate(attempts)}
+        pending = set(priority)
         failed = 0
+        candidates = []
         while pending:
             done, pending = wait(pending, timeout=max(0.0, remaining()), return_when=FIRST_COMPLETED)
-            if not done:
+            if not done and not candidates:
                 raise TimeoutError("deadline")
             for future in done:
                 try:
@@ -323,12 +326,17 @@ def _race_and_store(
                     failed += 1
                     continue
                 if tracks:
-                    if remaining() > 0:
-                        payload: dict[str, Any] = {"at": time.time(), "results": tracks}
-                        if resolved_rg:
-                            payload["release_group_mbid"] = resolved_rg[0]
-                        network.cache_write(key, payload)
-                    return tracks
+                    candidates.append((track_score(tracks, expected_count), priority[future], tracks))
+            if candidates:
+                score, _, tracks = max(candidates)
+                if done and pending and score != (bool(expected_count), 1):
+                    continue
+                if remaining() > 0:
+                    payload: dict[str, Any] = {"at": time.time(), "results": tracks}
+                    if resolved_rg:
+                        payload["release_group_mbid"] = resolved_rg[0]
+                    network.cache_write(key, payload)
+                return tracks
         if failed == len(attempts):
             raise RuntimeError("all tracklist sources failed")
         return []
@@ -544,7 +552,7 @@ def album_sections(
         )
         try:
             provider = race_tracks(
-                network, shown_artist, shown_name, rg_mbid,
+                network, shown_artist, shown_name, rg_mbid, expected_count=len(library),
                 remaining=remaining, cancelled=cancelled, on_rg_mbid=note_rg_mbid if not rg_mbid else None,
             )
         except Exception:

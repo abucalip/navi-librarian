@@ -26,7 +26,7 @@ from integrations.deezer import gate as deezer_gate
 from app.services.deezer_artwork import select_album_artwork
 from app.services import runtime_metrics
 from app.services import (
-    album_links, album_page_sources, album_review_sources, persistent_metadata, stale_refresh,
+    album_catalog, album_links, album_page_sources, album_review_sources, persistent_metadata, stale_refresh,
 )
 from app.services.layered_cache import LayeredCache, Loaded, with_fetched_at
 from app.services.deezer_album_matching import exact_artist_matches, release_year
@@ -224,7 +224,7 @@ def _stored_year(librarian, artist, album):
     reader = getattr(librarian, "_metadata_cache_get", None) or persistent_metadata.read
     try:
         value = reader(_year_store_key(artist, album), _YEAR_STORE_TTL)
-        return int(value) if value else None
+        return album_catalog.year_of(value) if value else None
     except Exception:
         return None
 
@@ -256,7 +256,7 @@ def album_years(body: AlbumYearsRequest, librarian=Depends(get_librarian)):
     years = {pair: year for pair, year in stored.items() if year}
     missing = [pair for pair in pairs if pair not in years]
     if missing:
-        found = _lookup_musicbrainz_album_years(missing)
+        found = {pair: album_catalog.year_of(value) for pair, value in _lookup_musicbrainz_album_years(missing).items()}
         for pair, year in found.items():
             _store_year(librarian, pair[0], pair[1], year)
         years.update(found)
@@ -278,27 +278,32 @@ def album_year(artist: str = "", album: str = "", librarian=Depends(get_libraria
     if stored:
         return {"artist": artist, "album": album, "year": stored, "source": "cache"}
 
-    year = _musicbrainz_album_year(artist, album)
+    year = album_catalog.year_of(_musicbrainz_album_year(artist, album))
     source = "MusicBrainz" if year else None
 
-    # MusicBrainz is primary. Deezer is a fallback only for an exact normalized
-    # artist AND album match; fuzzy or artist-only results are never trusted.
     if not year:
-        year = album_page_sources.deezer_year_remembered(
-            persistent_metadata.read, persistent_metadata.write, _EXTERNAL_HTTP.get, artist, album)
-        if year is not None:
-            source = "Deezer"
+        year, source = album_page_sources.fallback_year(_catalog(artist, album, librarian))
 
     _store_year(librarian, artist, album, year)
     return {"artist": artist, "album": album, "year": year, "source": source}
+
+
+def _catalog(artist, album, librarian):
+    from app.api.search import current_album_context
+
+    lookup, count = current_album_context(artist, album)
+
+    return album_catalog.Catalog(
+        persistent_metadata.read, persistent_metadata.write, _EXTERNAL_HTTP.get, artist, album,
+        token=album_catalog.token_for(librarian), lookup=lookup, count=count)
 
 
 _album_details_cache = LayeredCache("album-details")
 
 
 @router.get("/api/album-details")
-def album_details(artist: str = "", album: str = ""):
-    """Return a carefully matched Deezer album and its tracklist for the card popup.
+def album_details(artist: str = "", album: str = "", librarian=Depends(get_librarian)):
+    """Return a carefully matched catalog album and its tracklist for the card popup.
 
     A complete answer (with a tracklist) is kept for a month, in memory and on disk; an album the
     catalog definitely does not have is remembered for an hour, in memory and as a store mark (K5) that
@@ -312,16 +317,14 @@ def album_details(artist: str = "", album: str = ""):
     key = (artist.casefold(), album.casefold())
 
     def load():
-        return album_page_sources.details_loaded(*_fetch_album_details(artist, album))
+        return album_page_sources.details_loaded(*_fetch_album_details(artist, album, librarian))
 
     return _album_details_cache.get_or_load(
         key, load, store_key=album_page_sources.details_store_key(artist, album), stored_ttl=_ARTWORK_CACHE_TTL)
 
 
-def _fetch_album_details(artist, album):
-    """The Deezer answer and whether an empty one is final (no exact catalog match)."""
-    return album_page_sources.fetch_album_details_remembered(
-        persistent_metadata.read, persistent_metadata.write, _EXTERNAL_HTTP.get, artist, album)
+def _fetch_album_details(artist, album, librarian=None):
+    return album_page_sources.catalog_details(_catalog(artist, album, librarian))
 
 
 _artist_image_cache = LayeredCache("artist-image")
@@ -344,7 +347,8 @@ def _apple_search(artist: str, album: str):
     """``(exactly matching Apple Music page or None, answered)``; ``answered`` is False when the search failed."""
     data = _json_or_none("https://itunes.apple.com/search", params={
         "term": f"{artist} {album}", "entity": "album", "limit": 10})
-    return album_links.apple_music_url((data or {}).get("results") or [], artist, album), data is not None
+    answered = isinstance(data, dict) and isinstance(data.get("results"), list)
+    return album_links.apple_music_url(data["results"] if answered else [], artist, album), answered
 
 
 def _apple_album_url(artist: str, album: str, allow_stale=False):
@@ -612,7 +616,7 @@ def album_reviews_route(artist: str = "", album: str = "", mbid: str = ""):
 
 
 @router.get("/api/album-links")
-def album_page_links(artist: str = "", album: str = "", mbid: str = ""):
+def album_page_links(artist: str = "", album: str = "", mbid: str = "", librarian=Depends(get_librarian)):
     """The album's own page on each music service that could be matched exactly.
 
     A service that is missing from the answer had no exact match (or did not answer); the page keeps
@@ -623,19 +627,19 @@ def album_page_links(artist: str = "", album: str = "", mbid: str = ""):
         raise HTTPException(status_code=400, detail="artist and album are required")
     key = (artist.casefold(), album.casefold(), mbid)
     return _album_links_cache.get_or_load(
-        key, lambda: _load_album_links(artist, album, mbid, allow_stale=True),
+        key, lambda: _load_album_links(artist, album, mbid, allow_stale=True, librarian=librarian),
         store_key="album-links:v1:" + "|".join(key),
         store_ttl=persistent_metadata.LINKS_TTL, stored_ttl=_ALBUM_LINKS_TTL,
-        max_stale=_LINKS_MAX_STALE, refresh=lambda: _load_album_links(artist, album, mbid),
+        max_stale=_LINKS_MAX_STALE, refresh=lambda: _load_album_links(artist, album, mbid, librarian=librarian),
         stale_fetched_at=True)
 
 
-def _load_album_links(artist: str, album: str, mbid: str, allow_stale=False):
+def _load_album_links(artist: str, album: str, mbid: str, allow_stale=False, librarian=None):
     """The links as a `Loaded`. A set that used a stale Apple page is kept for minutes and not stored."""
     return album_page_sources.load_album_links(
         artist, album, mbid, apple=lambda: _apple_album_url_state(artist, album, allow_stale),
         json_get=lambda *a, **k: _json_or_none(*a, **k), mb_get=lambda *a, **k: _EXTERNAL_HTTP.get(*a, **k),
-        read=persistent_metadata.read, write=persistent_metadata.write)
+        read=persistent_metadata.read, write=persistent_metadata.write, catalog=_catalog(artist, album, librarian))
 
 
 _ARTIST_PHOTO_STORES: dict[str, artist_photo_sources.ArtistPhotoChoiceStore] = {}
@@ -786,6 +790,10 @@ def _search_query_text(value: str) -> str:
 
 def _fallback_album_artwork(artist: str, album: str) -> tuple[dict | None, bool]:
     """An exact-match cover from Apple Music, else Qobuz. Returns ``(result, had_error)``."""
+    cached = _catalog(artist, album, None).cached("apple")
+    if cached and cached.get("artwork_url"):
+        return {**{k: v for k, v in cached.items() if k != "tracks"}, "image_kind": "album",
+                "source": "Apple Music"}, False
     had_error = False
     query = f"{_search_query_text(artist)} {_search_query_text(album)}".strip()
     try:

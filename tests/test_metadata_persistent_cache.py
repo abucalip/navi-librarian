@@ -73,14 +73,14 @@ class PersistentMetadataCacheTests(unittest.TestCase):
 
     def test_a_definite_catalog_miss_is_kept_in_memory_and_only_as_a_no_match_mark(self):
         with patch.object(metadata, "_EXTERNAL_HTTP") as client:
-            self._deezer(client, [{"data": []}])
+            self._deezer(client, [{"data": []}, {"results": []}])
             metadata.album_details(artist="A", album="B")
             metadata.album_details(artist="A", album="B")
-            self.assertEqual(client.get.call_count, 1)
-            self.assertEqual(list(self.store.data), ["album-no-match:v1:deezer:a:b"], "no answer row (K5)")
+            self.assertEqual(client.get.call_count, 2)
+            self.assertEqual(list(self.store.data), ["album-no-match:v1:deezer:a:b", "album-no-match:v1:apple:a:b"], "no answer row (K5)")
             metadata._album_details_cache.clear()
             metadata.album_details(artist="A", album="B")
-            self.assertEqual(client.get.call_count, 1, "a restart within the hour reads the mark")
+            self.assertEqual(client.get.call_count, 2, "a restart within the hour reads the mark")
 
     def test_found_artist_bio_survives_a_restart_and_a_missing_one_is_not_stored(self):
         metadata._artist_bio_cache.clear()
