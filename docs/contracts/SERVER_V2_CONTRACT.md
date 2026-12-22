@@ -395,6 +395,19 @@ scrobbling. Missing metadata is null, with `disc_number` defaulting to 1.
 Each item also carries `release_group_mbid`, the MusicBrainz release group the owned index knows for the album, or null.
 `GET /api/artwork/index` takes it, so a client can open the booklet of an album the owner has.
 
+## GET /api/library/shuffle
+
+Authenticated random draw of owned songs, for "Shuffle everything". `count` defaults to 200 and accepts 1-500.
+Each call draws again; a song appears once. `items` have the shape of `GET /api/library/songs`, in the order to play.
+With no index (`building` or `unavailable`) `items` is empty and `snapshot_at` is null; that is never an empty library.
+It makes no provider request.
+
+## GET /api/dashboard/albums/{shelf}
+
+`shelf` is `newest`, `recent` or `frequent`. Each item also carries `last_played`: when Navidrome last saw a song of the
+album played (ISO 8601), or null when it gives no time. `play_count` on `recent` counts listens to its songs in the last
+seven days, not plays of the whole album.
+
 ## GET /api/library/summary
 
 Authenticated counts for the clients' "Your library" card, read from the owned index. It makes no provider request.
