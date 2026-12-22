@@ -1,6 +1,7 @@
 """Direct-import regressions for dashboard and health route injection."""
 import json
 import unittest
+from datetime import datetime
 from unittest.mock import patch
 
 from fastapi import FastAPI
@@ -8,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dashboard import router
 from app.api.dependencies import get_librarian
+from discovery.lens_storage import lens_day
 
 
 class FakeLibrarian:
@@ -89,8 +91,6 @@ class DashboardRoutesTests(unittest.TestCase):
         self.assertNotIn("sensitive", response.text)
 
     def test_picks_come_only_from_the_weeks_current_tastes_lists(self):
-        from datetime import datetime
-        from discovery.lens_storage import lens_day
         today = lens_day(datetime.now())
         self.fake.store["lens:current_tastes"] = lens_payload(today, ("Artist A", "Album A"), ("Artist B", "Album B"))
         self.fake.store["lens:deep_cuts"] = lens_payload(today, ("Other", "Not a pick"))
@@ -103,8 +103,6 @@ class DashboardRoutesTests(unittest.TestCase):
         self.assertIn(("write", f"lens_week:current_tastes:{today}"), self.fake.calls)
 
     def test_picks_reshuffle_on_every_request_and_skip_owned_albums(self):
-        from datetime import datetime
-        from discovery.lens_storage import lens_day
         today = lens_day(datetime.now())
         self.fake.store["lens:current_tastes"] = lens_payload(today, ("A", "1"), ("B", "2"), ("C", "3"))
         self.fake.owned = {("C", "3")}
@@ -118,6 +116,19 @@ class DashboardRoutesTests(unittest.TestCase):
         self.assertEqual([i["artist"] for i in first["items"]], ["B", "A"])
         self.assertEqual(first, second)
         self.assertEqual(first["pool_size"], 2)
+
+    def test_picks_count_unique_valid_albums_before_limiting_results(self):
+        self.fake.store["lens:current_tastes"] = lens_payload(
+            lens_day(datetime.now()), ("A", "One"), ("a", "ONE"), ("", "Missing artist"),
+            ("B", "Two"), ("C", "Three"),
+        )
+        with patch("app.api.dashboard.random.shuffle", side_effect=lambda values: None):
+            response = self.client.get("/api/dashboard-picks?count=2")
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["pool_size"], 3)
+        self.assertEqual(payload["count"], 2)
+        self.assertEqual([item["album"] for item in payload["items"]], ["One", "Two"])
 
     def test_no_list_means_no_picks(self):
         response = self.client.get("/api/dashboard-picks?count=5")
