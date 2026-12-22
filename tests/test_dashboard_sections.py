@@ -41,7 +41,8 @@ class AlbumShelfTests(unittest.TestCase):
         def api_call(method, **params):
             calls.append((method, params))
             return {"albumList2": {"album": [
-                {"id": "a1", "name": "One", "artist": "A", "artistId": "x", "year": 1999, "coverArt": "al-a1"},
+                {"id": "a1", "name": "One", "artist": "A", "artistId": "x", "year": 1999, "coverArt": "al-a1",
+                 "played": "2026-12-22T08:10:00Z"},
                 {"id": "a2", "name": "Two", "artist": "B", "year": 0},
                 {"id": "", "name": "Skipped"},
             ]}}
@@ -52,6 +53,7 @@ class AlbumShelfTests(unittest.TestCase):
         self.assertEqual(albums[0]["artwork_url"], "/api/owned/artwork/al-a1")
         self.assertEqual(albums[1]["artwork_url"], "/api/owned/artwork/a2")
         self.assertIsNone(albums[1]["year"])
+        self.assertEqual([a["last_played"] for a in albums], ["2026-12-22T08:10:00Z", None])
         self.assertTrue(all(a["owned"] for a in albums))
 
 

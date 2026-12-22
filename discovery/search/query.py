@@ -333,11 +333,12 @@ def library_songs_page(
     total = len(matching)
     end = offset + limit
     albums = {album["id"]: album for album in data.albums}
-    items = [_library_song(song, data, albums.get(song["album_id"])) for song in matching[offset:end]]
+    items = [library_song_item(song, data, albums.get(song["album_id"])) for song in matching[offset:end]]
     return items, end if end < total else None, total
 
 
-def _library_song(song: dict, data: OwnedData, album: dict | None) -> dict[str, Any]:
+def library_song_item(song: dict, data: OwnedData, album: dict | None) -> dict[str, Any]:
+    """One owned song as the library routes serve it, with its playback fields."""
     artist_id = data.artist_identities.canonical.get(song["artist_id"], song["artist_id"])
     artist = data.artists_by_id.get(artist_id)
     added = song.get("added")

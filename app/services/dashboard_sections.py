@@ -75,5 +75,7 @@ def album_shelf(api_call: Callable[..., Any], shelf: str, count: int) -> list[di
             "year": year if isinstance(year, int) and year > 0 else None,
             "artwork_url": f"{ARTWORK_PATH}{cover_id}",
             "owned": True,
+            # When a song of it was last played, as Navidrome gives it; null when it has no time.
+            "last_played": str(album.get("played") or "") or None,
         })
     return albums
