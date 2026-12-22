@@ -426,3 +426,36 @@ def test_instrumental_performance_omits_lyricist_without_affecting_vocal_recordi
     ]
     assert [c["role"] for c in inst_loaded["recordings"]["song-inst"]["works"][0]["credits"]] == ["composer"]
     assert "instrumental" not in inst_loaded["recordings"]["song-inst"]["works"][0]
+
+
+def test_refresh_once_handles_navidrome_missing_tracks_without_retrying_forever(tmp_path, monkeypatch):
+    partial_album = {"id": "alb-partial", "album": "Greatest Hits", "artist": _ARTIST, "artist_id": "a",
+                     "release_mbid": None, "song_count": 16}
+    empty_album = {"id": "alb-empty", "album": "Empty Album", "artist": _ARTIST, "artist_id": "a",
+                   "release_mbid": None, "song_count": 5}
+    changed_album = {"id": "alb-changed", "album": "Changed Album", "artist": _ARTIST, "artist_id": "a",
+                     "release_mbid": None, "song_count": 5}
+    responses = {
+        "alb-partial": {"id": "alb-partial", "songCount": 16, "song": [
+            {"id": "s1", "artist": _ARTIST, "title": "Only Surviving Track", "track": 13, "discNumber": 1, "duration": 200},
+        ]},
+        "alb-empty": {"id": "alb-empty", "songCount": 5, "song": []},
+        "alb-changed": {"id": "alb-changed", "songCount": 4, "song": [
+            {"id": "s2", "artist": _ARTIST, "title": "Track", "track": 1, "discNumber": 1, "duration": 200},
+        ]},
+    }
+    lib = SimpleNamespace(
+        MUSIC_DIR=tmp_path, _discovery_settings_read=lambda: {},
+        api_call=lambda method, id: {"album": responses[id]}, items=list,
+    )
+    monkeypatch.setattr(refresh, "snapshot_lists", lambda *_: ([{"id": "a"}], [partial_album, empty_album, changed_album]))
+    monkeypatch.setattr(IdentityProvider, "releases", lambda self, _album: [])
+    db_path = tmp_path / "knowledge.db"
+    ensure_store(db_path)
+    for current in (1000, 1060, 1120):
+        refresh.refresh_once(lib, db_path, Event(), now=lambda: current)
+    with closing(open_writer(db_path)) as db:
+        schedule = store.schedule(db, 0)
+    assert schedule["alb-partial"]["retry_at"] == 1000 + refresh._REFRESH
+    assert schedule["alb-empty"]["retry_at"] == 1060 + refresh._REFRESH
+    assert schedule["alb-changed"]["retry_at"] == 1120 + refresh._RETRY

@@ -14,7 +14,7 @@ from discovery.library_resync import SETTLE_SECONDS
 from app.services.album_review_sources import SOURCE_FAILURE_TTL
 from app.services.similar_precompute import snapshot_lists
 from discovery import store as discovery_store
-from discovery.context_links import eligible_context_providers
+from discovery.context_links import CONTEXT_LINK_SPECS, eligible_context_providers
 from discovery.identity import load_identities
 from discovery.recommendations import is_various_artists
 from discovery.search.artist_identity import (
@@ -114,7 +114,7 @@ def _scope(artists, by_artist, parts):
             "portrait", "amar", "marefa", "arab_music_mag", "elcinema", "elcinema_details",
             *(f"bio:{lang}" for lang in LANGUAGES),
             *(f"apple_bio:{lang}" for lang in APPLE_BIO_LANGUAGES),
-            *(f"context_link:{provider}" for provider in CONTEXT_LINK_PROVIDERS),
+            *(f"context_link:{provider}" for provider in CONTEXT_LINK_SPECS),
         }
     return editions, keep
 

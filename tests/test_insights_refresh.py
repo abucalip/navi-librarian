@@ -169,3 +169,21 @@ class SeriesWiring(unittest.TestCase):
             with mock.patch.object(insights_refresh, "refresh_provider_lenses", fake_refresh):
                 insights_refresh.refresh_once(FakeLibrarian(tmp.name, []), {insight_routes.LENSES_ENV: lenses})
             self.assertEqual(seen["series"], expected)
+
+    def test_provider_get_follows_musicbrainz_redirects_but_not_listenbrainz(self):
+        from unittest import mock
+        calls = []
+
+        def fake_get(url, **kw):
+            calls.append((url, kw))
+            return object()
+
+        lib = type("L", (), {"_discovery_settings_read": lambda self: {"listenbrainz_token": "tok"}})()
+        get = insights_refresh._provider_get(lib)
+        with mock.patch.object(insights_refresh.httpx, "get", fake_get):
+            get("https://musicbrainz.org/ws/2/release", timeout=30)
+            get("https://api.listenbrainz.org/1/user/test/listens", timeout=30)
+        self.assertIs(calls[0][1]["follow_redirects"], True)
+        self.assertNotIn("Authorization", calls[0][1].get("headers", {}))
+        self.assertIs(calls[1][1]["follow_redirects"], False)
+        self.assertEqual(calls[1][1]["headers"]["Authorization"], "Token tok")
