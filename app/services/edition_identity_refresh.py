@@ -167,8 +167,17 @@ def _identify(batch, librarian, album, artists):
     if not raw or raw.get("id") != album["id"]:
         raise OSError("Owned album unavailable")
     raw_songs = librarian.items(raw.get("song"))
-    if not raw_songs or len(raw_songs) != album["song_count"] or len({s.get("id") for s in raw_songs}) != len(raw_songs):
+    reported_count = raw.get("songCount")
+    if reported_count is not None and reported_count != album["song_count"]:
         raise OSError("Owned album track inventory changed")
+    if len(raw_songs) > album["song_count"] or len({s.get("id") for s in raw_songs}) != len(raw_songs):
+        raise OSError("Owned album track inventory changed")
+    if not raw_songs:
+        if reported_count is None:
+            raise OSError("Owned album track inventory changed")
+        decision = _decision(None, {}, {})
+        decision["complete"] = False
+        return decision, {}, batch.now + _REFRESH
     owned, songs = _owned_album(album, raw_songs, artists, batch.root)
     worker_status.progress(step="Searching MusicBrainz")
     rows, editions, scored = _candidates(batch.provider, owned) if owned else ({}, {}, {})

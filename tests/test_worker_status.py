@@ -186,12 +186,12 @@ class Report(Case):
         rm.record_request("musicbrainz", "ok", 0.5)
         rm.record_gate("musicbrainz", 1.5, True)
         for _ in range(2):
-            rm.record_request("reference_sites", "error", 0.1, url="https://www.britannica.com/x", status=403)
+            rm.record_request("reference_sites", "error", 0.1, url="https://www.universalis.fr/x", status=403)
         self.fresh()
         gate = {"musicbrainz": {"blocked_until": self.clock.now + 60}, "reference_sites": {"blocked_until": 5}}
         rows = self.report(gate=gate)["providers"]
         self.assertEqual([row["name"] for row in rows], ["reference_sites", "musicbrainz"])
-        self.assertEqual(rows[0]["sites"], [{"host": "britannica.com", "count": 2, "refused": 2, "outcomes": {"error": 2}}])
+        self.assertEqual(rows[0]["sites"], [{"host": "universalis.fr", "count": 2, "refused": 2, "outcomes": {"error": 2}}])
         self.assertIsNone(rows[0]["blocked_until"])
         self.assertEqual((rows[1]["wait_seconds"], rows[1]["blocked_until"]), (1.5, self.clock.now + 60))
 

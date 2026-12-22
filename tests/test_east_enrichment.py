@@ -256,7 +256,7 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 def test_context_link_resolver_and_eligibility():
     assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar", "marefa_catalog", "arab_music_mag", "elcinema"}
-    assert len(CONTEXT_LINK_PROVIDERS) == 27
+    assert len(CONTEXT_LINK_PROVIDERS) == 25
     assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
         "archive", "encyclopedia", "database", "editorial",
     }
@@ -315,8 +315,6 @@ def test_context_link_resolver_and_eligibility():
         "https://www.musicinafrica.net/directory/mulatu-astatke": 503,
         "https://www.musicinafrica.net/directory/bach": (200, "https://musicinafrica.net/fr/directory/bachirou-diagne/"),
         "https://www.musicinafrica.net/directory/cheb-khaled": (200, "https://musicinafrica.net/fr/directory/cheb-khaled/"),
-        "https://www.britannica.com/biography/miles-davis": (200, "https://www.britannica.com/biography/Miles-Davis"),
-        "https://www.britannica.com/topic/radiohead": (200, "https://www.britannica.com/topic/Radiohead"),
         "https://trouserpress.com/reviews/radiohead/": 200,
         "https://trouserpress.com/reviews/unknown-artist/": (200, "https://trouserpress.com/reviews/"),
         "https://www.treccani.it/enciclopedia/lucio-battisti/": 200,
@@ -342,16 +340,20 @@ def test_context_link_resolver_and_eligibility():
     }
     assert resolver.resolve("radio_france", ("unknown-artist",)) == {}
     assert resolver.resolve("music_in_africa", ("mulatu-astatke",)) is None
-    # Britannica routes Person -> /biography/, Group -> /topic/, unknown -> tries both.
-    assert resolver.resolve("britannica", ("miles-davis",), artist_type="Person") == {
-        "url": "https://www.britannica.com/biography/Miles-Davis",
-    }
-    assert resolver.resolve("britannica", ("radiohead",), artist_type="Group") == {
-        "url": "https://www.britannica.com/topic/Radiohead",
-    }
-    assert resolver.resolve("britannica", ("radiohead",)) == {
-        "url": "https://www.britannica.com/topic/Radiohead",
-    }
+    # Cloudflare-blocked sites are retired and not probed.
+    assert "britannica" not in eligible_context_providers(artist_name="Miles Davis")
+    assert "concert_archives" not in eligible_context_providers(artist_name="Miles Davis")
+    assert resolver.resolve("britannica", ("miles-davis",)) == {}
+    assert resolver.resolve("concert_archives", ("miles-davis",)) == {}
+    # A 403 refusal short-circuits that provider for the rest of the batch.
+    blocked_client = _FakeHeadClient({
+        "https://www.radiofrance.fr/personnes/first-artist": 403,
+        "https://www.radiofrance.fr/personnes/second-artist": 200,
+    })
+    blocked_resolver = ContextLinkResolver(blocked_client)
+    assert blocked_resolver.resolve("radio_france", ("first-artist", "alt-slug")) is None
+    assert blocked_resolver.resolve("radio_france", ("second-artist",)) is None
+    assert blocked_client.calls == ["https://www.radiofrance.fr/personnes/first-artist"]
     # Trouser Press & Treccani reject redirects to parent index pages.
     assert resolver.resolve("trouser_press", ("radiohead",)) == {"url": "https://trouserpress.com/reviews/radiohead/"}
     assert resolver.resolve("trouser_press", ("unknown-artist",)) == {}
@@ -374,12 +376,12 @@ def test_context_link_resolver_and_eligibility():
     links = artist_context_links(resolved_links={
         "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
         "radio_france": "https://www.radiofrance.fr/personnes/oum-kalthoum",
-        "britannica": "https://www.britannica.com/biography/Miles-Davis",
+        "universalis": "https://www.universalis.fr/encyclopedie/miles-davis/",
         "genius": "https://genius.com/artists/Miles-Davis",
         "the_quietus": "https://thequietus.com/artist/miles-davis/",
         "buda_musique": "https://www.budamusique.com/",
     })
-    assert [item["id"] for item in links] == ["amar", "radio_france", "britannica", "genius", "the_quietus"]
+    assert [item["id"] for item in links] == ["amar", "radio_france", "universalis", "genius", "the_quietus"]
     assert [item["category"] for item in links] == ["archive", "archive", "encyclopedia", "database", "editorial"]
     assert links[0]["url"] == "https://www.amar-foundation.org/ar/umm-kulthum/"
     assert artist_context_links(resolved_links={}) == []

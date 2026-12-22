@@ -74,12 +74,14 @@ def _ingest_step(librarian, db, stopping=lambda: False):
 
 
 def _provider_get(librarian):
-    """requests.get that adds the saved ListenBrainz token to ListenBrainz URLs only."""
+    """GET wrapper that adds the saved ListenBrainz token to ListenBrainz URLs only."""
     def get(url, **kwargs):
-        if "listenbrainz" in url:
+        is_listenbrainz = "listenbrainz" in url
+        if is_listenbrainz:
             token = str(librarian._discovery_settings_read().get("listenbrainz_token") or "")
             if token:
                 kwargs["headers"] = {**kwargs.get("headers", {}), "Authorization": f"Token {token}"}
+        kwargs.setdefault("follow_redirects", not is_listenbrainz)
         return httpx.get(url, **kwargs)
     return get
 

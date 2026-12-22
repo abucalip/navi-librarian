@@ -21,7 +21,6 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
     "nts_shows": "https://www.nts.live/shows/{slug}",
     "imslp": "https://imslp.org/wiki/Category:{slug}",
     # Encyclopedias
-    "britannica": "https://www.britannica.com/biography/{slug}",
     "universalis": "https://www.universalis.fr/encyclopedie/{slug}/",
     "treccani": "https://www.treccani.it/enciclopedia/{slug}/",
     "music_in_africa": "https://www.musicinafrica.net/directory/{slug}",
@@ -32,7 +31,6 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
     "rock_com_ar": "https://rock.com.ar/artistas/{slug}/",
     # Databases
     "genius": "https://genius.com/artists/{slug}",
-    "concert_archives": "https://www.concertarchives.org/bands/{slug}",
     "songfacts": "https://www.songfacts.com/facts/{slug}",
     "mubi_cast": "https://mubi.com/en/cast/{slug}",
     # Criticism & Press
@@ -47,7 +45,6 @@ PROVIDER_URL_TEMPLATES: dict[str, str] = {
     "consequence": "https://consequence.net/artist/{slug}/",
 }
 
-_BRITANNICA_TOPIC_TEMPLATE = "https://www.britannica.com/topic/{slug}"
 _THE_QUIETUS_TAG_TEMPLATE = "https://thequietus.com/tag/{slug}/"
 
 CONTEXT_LINK_PROVIDERS: tuple[str, ...] = tuple(PROVIDER_URL_TEMPLATES.keys())
@@ -105,15 +102,6 @@ def _slug_targets(
             return []
         imslp_slug = format_imslp_slug(slug)
         return [(imslp_slug, template.format(slug=imslp_slug))] if imslp_slug else []
-    if provider_id == "britannica":
-        if kind == "group":
-            return [(slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug))]
-        if kind == "person":
-            return [(slug, template.format(slug=slug))]
-        return [
-            (slug, template.format(slug=slug)),
-            (slug, _BRITANNICA_TOPIC_TEMPLATE.format(slug=slug)),
-        ]
     if provider_id == "the_quietus":
         return [
             (slug, template.format(slug=slug)),
@@ -163,6 +151,7 @@ class ContextLinkResolver:
     def __init__(self, client, *, timeout: float = 6.0):
         self.client = client
         self.timeout = timeout
+        self._blocked: set[str] = set()
 
     def resolve(
         self,
@@ -172,6 +161,8 @@ class ContextLinkResolver:
         artist_type: str | None = None,
     ) -> dict[str, str] | None:
         """Return ``{"url": ...}`` on 200, ``{}`` on confirmed 404/410, or ``None`` on transient error."""
+        if provider_id in self._blocked:
+            return None
         targets = _probe_targets(provider_id, slugs, artist_type)
         if not targets:
             return {}
@@ -192,6 +183,9 @@ class ContextLinkResolver:
                 if not _final_url_matches(provider_id, expected_slug, final_url):
                     continue
                 return {"url": final_url}
+            if response.status_code == 403:
+                self._blocked.add(provider_id)
+                return None
             if response.status_code not in (404, 410):
                 had_error = True
         return None if had_error else {}
