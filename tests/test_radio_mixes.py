@@ -267,6 +267,23 @@ def test_api_auth_validation_preview_download_and_save(mix, client):
     assert client.post(f'{URL}/{"0" * 32}/save').status_code == 404
 
 
+@pytest.mark.parametrize('familiarity', ['familiar', 'explore', 'deep_cuts', 'lineage'])
+def test_artist_preview_accepts_every_familiarity_of_artist_radio(mix, client, monkeypatch, familiarity):
+    sign_in(client)
+    asked = []
+
+    def radio(response, *, familiarity, **_):
+        asked.append(familiarity)
+        return {'state': 'empty', 'tracks': []}
+
+    monkeypatch.setattr(api, 'artist_radio', radio)
+    result = client.post(URL + '/preview', json={'kind': 'artist', 'artist_mbid': FIRST, 'familiarity': familiarity})
+    assert result.status_code == 200 and result.json()['state'] == 'empty'
+    assert asked == [familiarity]
+    refused = client.post(URL + '/preview', json={'kind': 'artist', 'artist_mbid': FIRST, 'familiarity': 'unknown'})
+    assert refused.status_code == 422
+
+
 def test_preview_states_and_unknown_ownership(mix, client, monkeypatch):
     sign_in(client)
     monkeypatch.setattr(api, 'discovery_mix', lambda *a, **kw: {'state': 'unconfigured', 'tracks': []})

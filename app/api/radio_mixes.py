@@ -38,7 +38,7 @@ class PreviewRequest(BaseModel):
     kind: Literal["artist", "discovery"]
     artist_mbid: UUID | None = None
     tag: str | None = Field(default=None, min_length=1, max_length=80)
-    familiarity: Literal["familiar", "explore", "deep_cuts"] = "familiar"
+    familiarity: Literal["familiar", "explore", "deep_cuts", "lineage"] = "familiar"
     mode: Literal["easy", "medium", "hard"] = "easy"
 
 
