@@ -45,6 +45,10 @@ Short queue of open or parked **server and web** work. GitHub `main` is authorit
 - The artist taste dimension, recent and rediscover API, play-count sort, and macOS tab are merged. [Plan and mockup](plans/artiststab.md).
 - Check portrait loading and scroll responsiveness on a library with 1,000+ artists, and verify the album-count fallback without ListenBrainz configured.
 
+## 2x. Glass: macOS redesign — accepted, not started
+
+- Plan: [`GLASS_MACOS_REDESIGN.md`](plans/GLASS_MACOS_REDESIGN.md), [checklist](plans/GLASS_MACOS_CHECKLIST.md), [mockups](design/macos-glass/). Ten macOS slices plus song favourites (F1 server, F2 Mac). **Next:** slice 1 in `discair-macos`. F1 is the only server work.
+
 ## 3. Recommendation engine — gated
 
 - `CF_MAX_PAGES` stays 4; `recommendation_selection_policy = family_coverage` is backend-only opt-in (PR #573, default `quota`, genre-tag lookups 120/135). Plan: [`engine2.md`](plans/engine2.md).
