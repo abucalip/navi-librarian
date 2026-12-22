@@ -344,6 +344,7 @@ def page_identity(graph, canonical_id, originals):
     return {
         "arabic_context": {provider: list(links.values()) for provider, links in arabic_context.items()},
         "canonical_id": canonical_id, "navidrome_ids": list(members),
+        "library_entries": [{"id": ident, "name": originals[ident]["name"]} for ident in ordered],
         "credited_spellings": list(spellings.values()), "biographies": biographies,
         "context_links": context_links, "amar_posts": list(amar_posts.values()), "amar_era": amar_era,
         "portrait": portrait, "neighbors": list(neighbors.values()),

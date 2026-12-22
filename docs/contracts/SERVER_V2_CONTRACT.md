@@ -400,6 +400,9 @@ Each item also carries `release_group_mbid`, the MusicBrainz release group the o
 Authenticated random draw of owned songs, for "Shuffle everything". `count` defaults to 200 and accepts 1-500.
 Each call draws again; a song appears once. `items` have the shape of `GET /api/library/songs`, in the order to play.
 With no index (`building` or `unavailable`) `items` is empty and `snapshot_at` is null; that is never an empty library.
+`genre` (optional, at most 100 characters) keeps the draw to the songs of the owned albums that `GET /api/genres/{tag}`
+lists for that tag. The answer repeats the normalized tag in `genre`, null without one; a client checks it, because a
+server older than this parameter ignores it and draws from the whole library. A blank genre is 422.
 It makes no provider request.
 
 ## GET /api/library/albums/{album_id}/marks

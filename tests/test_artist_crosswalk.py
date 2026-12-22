@@ -145,6 +145,7 @@ def test_offline_json_sse_search_redirect_and_undo(tmp_path, monkeypatch):
     artist = sections["artist"]["artist"]
     assert artist["id"] == artist["canonical_id"] == "a"
     assert artist["navidrome_ids"] == ["a", "b"]
+    assert artist["library_entries"] == [{"id": item["id"], "name": item["name"]} for item in ARTISTS[:2]]
     assert sections["bio"]["bio"]["text"] == "Un texte en français."
     assert artist["portrait"] == PORTRAIT
     assert any(row["credited_release_id"] == RELEASE for row in artist["credited_spellings"])
