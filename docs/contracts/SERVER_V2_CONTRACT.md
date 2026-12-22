@@ -390,6 +390,17 @@ Use `album_artist_key` and `album_key` with `id=album_id` for indexed album deta
 fields and units as local detail tracks above, including `navidrome_id` for streaming and
 scrobbling. Missing metadata is null, with `disc_number` defaulting to 1.
 
+## GET /api/library/summary
+
+Authenticated counts for the clients' "Your library" card, read from the owned index. It makes no provider request.
+Fixture: `tests/fixtures/library_summary.json`.
+
+- Body: `summary`, `index_state`, `snapshot_at` (UTC, when the index was built). With no index (`building` or
+  `unavailable`), `summary` and `snapshot_at` are null; that is never an empty library.
+- `summary`: `albums`, `artists`, `added_30_days`, `not_played_for_year` (played, the last time more than 365 days ago),
+  `never_played` (the same rule as the `unplayed` album filter) and `last_played_unknown` (played, but Navidrome gives no
+  time). An album is in at most one of the last three. Plays are Navidrome's own.
+
 ## GET /api/library/genres
 
 Authenticated, unpaginated genre list from Navidrome. Returns `items` ordered by `tag`.
