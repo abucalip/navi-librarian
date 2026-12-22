@@ -309,6 +309,7 @@ def library_albums_page(
             "artist_key": a["artist_key"],
             "year": a["year"],
             "added": a["added"],
+            "release_group_mbid": a["release_group_mbid"],
             "song_count": a["song_count"],
             "artwork_url": artwork_url(a["id"]),
         }

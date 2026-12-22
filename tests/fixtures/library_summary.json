@@ -1,0 +1,12 @@
+{
+  "summary": {
+    "albums": 3,
+    "artists": 1,
+    "added_30_days": 1,
+    "not_played_for_year": 1,
+    "never_played": 1,
+    "last_played_unknown": 0
+  },
+  "index_state": "fresh",
+  "snapshot_at": "2026-12-22T12:00:00Z"
+}

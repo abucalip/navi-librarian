@@ -46,6 +46,7 @@ from app.api.knowledge_update import router as knowledge_update_router
 from app.api.waveform import router as waveform_router
 from app.api.sonic import router as sonic_router
 from app.api.library import router as library_router
+from app.api.library_summary import router as library_summary_router
 from app.api.artist_radio import router as artist_radio_router
 from app.api.lb_radio import router as lb_radio_router
 from app.api.fresh_releases import router as fresh_releases_router
@@ -242,6 +243,7 @@ app.include_router(radio_mixes_router)
 app.include_router(discovery_router)
 app.include_router(search_router)
 app.include_router(library_router)
+app.include_router(library_summary_router)
 app.include_router(playlist_inbox_router)
 app.include_router(artist_radio_router)
 app.include_router(feedback_router)
