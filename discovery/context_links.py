@@ -83,6 +83,13 @@ CONTEXT_LINK_SPECS: dict[str, ContextLinkSpec] = {
         description="Petrucci Music Library: public-domain scores, recordings, and work catalogues.",
     ),
     # Encyclopedias
+    "britannica": ContextLinkSpec(
+        id="britannica",
+        title="Encyclopædia Britannica",
+        category="encyclopedia",
+        region="global",
+        description="Authoritative biography, historical eras, and career overview.",
+    ),
     "universalis": ContextLinkSpec(
         id="universalis",
         title="Encyclopædia Universalis",
@@ -146,6 +153,13 @@ CONTEXT_LINK_SPECS: dict[str, ContextLinkSpec] = {
         category="database",
         region="global",
         description="Annotated lyrics, song credits, and artist biography.",
+    ),
+    "concert_archives": ContextLinkSpec(
+        id="concert_archives",
+        title="Concert Archives",
+        category="database",
+        region="global",
+        description="Live tour history, venues, setlists, and concert posters.",
     ),
     "songfacts": ContextLinkSpec(
         id="songfacts",

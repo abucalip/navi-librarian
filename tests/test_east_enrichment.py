@@ -255,7 +255,9 @@ def test_apple_bio_language_mismatch_guard_and_priority(tmp_path):
 
 
 def test_context_link_resolver_and_eligibility():
-    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {"amar", "marefa_catalog", "arab_music_mag", "elcinema"}
+    assert set(CONTEXT_LINK_PROVIDERS) == set(CONTEXT_LINK_SPECS) - {
+        "amar", "marefa_catalog", "arab_music_mag", "elcinema", "britannica", "concert_archives",
+    }
     assert len(CONTEXT_LINK_PROVIDERS) == 25
     assert {spec.category for spec in CONTEXT_LINK_SPECS.values()} == {
         "archive", "encyclopedia", "database", "editorial",
@@ -373,16 +375,25 @@ def test_context_link_resolver_and_eligibility():
     }
     assert resolver.resolve("jazztimes", ("unknown-artist",)) == {}
 
+    # Cached links from retired providers are still served (and kept in scope), never re-probed.
     links = artist_context_links(resolved_links={
         "amar": "https://www.amar-foundation.org/ar/umm-kulthum/",
         "radio_france": "https://www.radiofrance.fr/personnes/oum-kalthoum",
-        "universalis": "https://www.universalis.fr/encyclopedie/miles-davis/",
+        "britannica": "https://www.britannica.com/biography/Miles-Davis",
+        "concert_archives": "https://www.concertarchives.org/bands/miles-davis",
         "genius": "https://genius.com/artists/Miles-Davis",
         "the_quietus": "https://thequietus.com/artist/miles-davis/",
         "buda_musique": "https://www.budamusique.com/",
     })
-    assert [item["id"] for item in links] == ["amar", "radio_france", "universalis", "genius", "the_quietus"]
-    assert [item["category"] for item in links] == ["archive", "archive", "encyclopedia", "database", "editorial"]
+    assert [item["id"] for item in links] == [
+        "amar", "radio_france", "britannica", "genius", "concert_archives", "the_quietus",
+    ]
+    assert [item["category"] for item in links] == [
+        "archive", "archive", "encyclopedia", "database", "database", "editorial",
+    ]
+    _, keep = refresh._scope([{"id": "a"}], {"a": []}, {"a": {}})
+    assert "context_link:britannica" in keep["a"]
+    assert "context_link:concert_archives" in keep["a"]
     assert links[0]["url"] == "https://www.amar-foundation.org/ar/umm-kulthum/"
     assert artist_context_links(resolved_links={}) == []
 
