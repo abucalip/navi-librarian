@@ -51,9 +51,31 @@ def test_route(client, monkeypatch):
     assert client.get("/api/library/shuffle?count=501").status_code == 422
 
 
+def _genres():
+    return build_owned_data(
+        generation=1, built_at=0, artists=[{"id": "ar1", "name": "The Band"}],
+        albums=[{"id": "al1", "artist": "The Band", "artist_id": "ar1", "album": "One", "genre": "Spiritual  Jazz"},
+                {"id": "al2", "artist": "The Band", "artist_id": "ar1", "album": "Two", "genre": "Dub"},
+                {"id": "al3", "artist": "The Band", "artist_id": "ar1", "album": "Three"}],
+        songs=[{"id": f"{album}-{n}", "title": f"Song {n}", "artist": "The Band", "albumId": album, "track": n}
+               for album in ("al1", "al2", "al3") for n in range(4)],
+    )
+
+
+def test_a_genre_draws_only_from_its_own_albums_and_says_which(client, monkeypatch):
+    monkeypatch.setattr(route, "owned_view", lambda _: IndexView("fresh", _genres(), None))
+    body = client.get("/api/library/shuffle", params={"genre": "spiritual JAZZ"}).json()
+    assert ({s["id"] for s in body["items"]}, body["genre"]) == ({f"al1-{n}" for n in range(4)}, "spiritual jazz")
+    none = client.get("/api/library/shuffle", params={"genre": "polka"}).json()
+    assert (none["items"], none["genre"], none["index_state"]) == ([], "polka", "fresh")
+    assert client.get("/api/library/shuffle").json()["genre"] is None
+    assert client.get("/api/library/shuffle", params={"genre": "  "}).status_code == 422
+    assert client.get("/api/library/shuffle", params={"genre": "a" * 101}).status_code == 422
+
+
 def test_missing_index_is_not_an_empty_library(client, monkeypatch):
     monkeypatch.setattr(route, "owned_view", lambda _: IndexView("building", None, None))
-    assert client.get("/api/library/shuffle").json() == {"items": [], "index_state": "building", "snapshot_at": None}
+    assert client.get("/api/library/shuffle").json() == {"items": [], "index_state": "building", "genre": None, "snapshot_at": None}
 
 
 def test_the_app_serves_the_route():
