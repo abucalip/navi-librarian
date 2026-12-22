@@ -402,6 +402,19 @@ Each call draws again; a song appears once. `items` have the shape of `GET /api/
 With no index (`building` or `unavailable`) `items` is empty and `snapshot_at` is null; that is never an empty library.
 It makes no provider request.
 
+## GET /api/library/albums/{album_id}/marks
+
+Authenticated. What the owner marked on an owned album: `id`, `favourite` (the album's star in Navidrome) and `ratings`,
+a map of song id to 1-5. A song with no rating is left out. `album_id` is the Navidrome album id. Read live from Navidrome
+with one `getAlbum` call, never from the owned index. 404 for an unknown album, 502 when Navidrome does not answer.
+
+## PUT /api/library/albums/{album_id}/favourite
+
+Authenticated. Body `{"favourite": true|false}`; answers `{"id", "favourite"}` only after Navidrome confirmed it. Repeating
+a call is safe. 404 for an unknown album, 422 for a body that is not a boolean, 502 when Navidrome does not confirm. A
+starred album also counts as a seed for recommendations, as one starred in Navidrome does, once the starred list is read
+again (at most six hours later).
+
 ## GET /api/dashboard/albums/{shelf}
 
 `shelf` is `newest`, `recent` or `frequent`. Each item also carries `last_played`: when Navidrome last saw a song of the
