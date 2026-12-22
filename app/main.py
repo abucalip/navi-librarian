@@ -46,6 +46,7 @@ from app.api.knowledge_update import router as knowledge_update_router
 from app.api.waveform import router as waveform_router
 from app.api.sonic import router as sonic_router
 from app.api.album_marks import router as album_marks_router
+from app.api.song_favourite import router as song_favourite_router
 from app.api.library import router as library_router
 from app.api.library_shuffle import router as library_shuffle_router
 from app.api.library_summary import router as library_summary_router
@@ -246,6 +247,7 @@ app.include_router(discovery_router)
 app.include_router(search_router)
 app.include_router(library_router)
 app.include_router(album_marks_router)
+app.include_router(song_favourite_router)
 app.include_router(library_summary_router)
 app.include_router(library_shuffle_router)
 app.include_router(playlist_inbox_router)

@@ -75,6 +75,8 @@ Keep the current design: same four views, layouts, spacing, selection behaviour 
 
 What exists (checked on `main`, 2026-12-22): Navidrome stores stars. The server's song index already reads them (**server** `discovery/search/index.py`, `song_entry`, `starred`), and gem and rediscovery ranking use them. No route sets a song's star, song rows do not return it, and the index would show the old value until its next refresh. Station favourites (`PUT /api/radio/stations/{id}/favourite`) are separate and do not change.
 
+**Built so far (2026-12-22, for the heart of the Android Crate player):** item 1, with a `GET` of the same path that reads one song's star, in `app/api/song_favourite.py`. Items 2 and 3 (song rows, the index at once) are open.
+
 **F1, server, one PR:**
 
 1. `PUT /api/library/songs/{song_id}/favourite` with `{"favourite": true|false}`, answering `{"id", "favourite"}`. Same authentication as the other library writes. It calls Navidrome's `star` or `unstar`; repeating a call is safe. Errors: 400 for a body that is not a boolean, 404 for an unknown song, 502 when Navidrome does not confirm. Never report success that Navidrome did not confirm.

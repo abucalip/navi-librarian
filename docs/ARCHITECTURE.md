@@ -16,6 +16,7 @@ Paths are relative to the repository root. Use this map to jump directly to sour
 | Library summary counts | `app/api/library_summary.py`, `discovery/search/library_summary.py` | `tests/test_api_library_summary.py` |
 | Library shuffle (random owned songs, all or of one genre) | `app/api/library_shuffle.py`, `discovery/search/library_shuffle.py` | `tests/test_api_library_shuffle.py` |
 | Album marks (favourite, song ratings; live from Navidrome) | `app/api/album_marks.py` | `tests/test_api_album_marks.py` |
+| One song's favourite (live from Navidrome) | `app/api/song_favourite.py` | `tests/test_api_song_favourite.py` |
 | Genre artwork from the owned index | `app/services/genre_covers.py`, `discovery/search/genre_page.py` | `tests/test_genre_covers.py`, `tests/test_api_genre_routes.py` |
 | Artist crosswalk, scoped refresh, and owner merge decisions | `integrations/artist_crosswalk.py`, `integrations/amar.py`, `integrations/arabic_mediawiki.py`, `integrations/apple_storefront.py`, `integrations/context_links.py`, `app/services/artist_crosswalk_refresh.py`, `intelligence/store/artist_crosswalk.py`, `discovery/search/artist_identity.py`, `discovery/context_links.py` | `tests/test_artist_crosswalk.py`, `tests/test_amar_provider.py`, `tests/test_arabic_mediawiki.py`, `tests/test_east_enrichment.py` |
 | Arabic editorial and soundtrack context | `integrations/arab_music_mag.py`, `integrations/elcinema.py`, `app/services/album_review_sources.py` | `tests/test_arabic_editorial_providers.py` |
