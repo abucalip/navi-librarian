@@ -11,6 +11,7 @@ from app.api import library_summary as route
 from app.api.dependencies import get_librarian
 from discovery.search.index import IndexView, build_owned_data
 from discovery.search.library_summary import DAY_SECONDS, library_summary
+from discovery.search.query import library_albums_page
 
 NOW = datetime(2026, 12, 22, 12, tzinfo=timezone.utc).timestamp()
 FIXTURE = Path(__file__).parent / "fixtures" / "library_summary.json"
@@ -77,3 +78,15 @@ def test_missing_index_is_not_an_empty_library(client, monkeypatch, state):
 def test_the_app_serves_the_route():
     from app.main import app  # pylint: disable=import-outside-toplevel
     assert "/api/library/summary" in app.openapi()["paths"]
+
+
+def test_library_album_rows_carry_the_release_group():
+    """A client needs it to open the booklet of an owned album; an unknown one is null."""
+    group = "11111111-1111-1111-1111-111111111111"
+    data = build_owned_data(
+        generation=1, built_at=NOW, artists=[],
+        albums=[{"id": "al1", "artist": "A", "album": "One"}, {"id": "al2", "artist": "A", "album": "Two"}],
+        songs=[], identities={"album:al1": {"release_group_mbid": group}},
+    )
+    items, _, _ = library_albums_page(data, query="", sort="name", offset=0, limit=10, order="asc")
+    assert [item["release_group_mbid"] for item in items] == [group, None]
