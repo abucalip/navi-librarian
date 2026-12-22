@@ -3,7 +3,7 @@
 `GET /api/artist-radio` uses the existing API authentication. It returns `Cache-Control: no-store` and performs no playback, acquisition, playlist or library mutations.
 
 - `artist_mbid`: required artist UUID. Must identify exactly one artist in the current owned index; unknown or ambiguous seeds return `empty`.
-- `familiarity`: `familiar` (default), `explore`, or `deep_cuts`.
+- `familiarity`: `familiar` (default), `explore`, `deep_cuts`, or `lineage` (artists from the stored influence graph).
 - `count`: integer 25–50, default 40. Invalid parameters return `422`; unauthenticated requests return `401`.
 
 Response fields:
