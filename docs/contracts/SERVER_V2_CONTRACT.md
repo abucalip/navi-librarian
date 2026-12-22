@@ -418,6 +418,14 @@ a call is safe. 404 for an unknown album, 422 for a body that is not a boolean, 
 starred album also counts as a seed for recommendations, as one starred in Navidrome does, once the starred list is read
 again (at most six hours later).
 
+## GET and PUT /api/library/songs/{song_id}/favourite
+
+Authenticated. Both answer `{"id", "favourite"}`: the song's star in Navidrome, read live and never from the owned index.
+`song_id` is the Navidrome song id. PUT takes `{"favourite": true|false}` and answers only after Navidrome confirmed it;
+repeating a call is safe. 404 for an unknown song, 400 when `favourite` is not a boolean, 502 when Navidrome does not
+answer or confirm. The owned index sees a change at its next refresh, so gem and rediscovery ranking follow then.
+Fixture: `tests/fixtures/song_favourite.json`.
+
 ## GET /api/dashboard/albums/{shelf}
 
 `shelf` is `newest`, `recent` or `frequent`. Each item also carries `last_played`: when Navidrome last saw a song of the
