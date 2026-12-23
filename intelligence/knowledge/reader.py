@@ -30,6 +30,9 @@ SLICE_SOURCE = "musicbrainz_dump"
 SLICE_META_PREFIX = "musicbrainz_slice."
 PROFILE_RELATIONSHIPS = 50
 ALBUM_TYPES = ("release", "release_group")
+_PERSON_TYPES = ("artist", "person", "group")
+_REL_APPEARS_ON = "appears_on"
+_ARTIST_CREDIT_RELS = ("credited_to", "release_artist")
 _PRECISION = {4: "year", 7: "month", 10: "day"}
 
 
@@ -331,14 +334,41 @@ class KnowledgeReader:
                    limit: int = 200) -> dict[str, Any] | None:
         """One-line facts about a recording, its album and its artist; None when the recording is unknown.
 
-        An album or artist the store does not know is left out rather than failing the call."""
+        An album or artist the store does not know is left out rather than failing the call. When
+        ``album_mbid`` or ``artist_mbid`` is omitted, the recording's linked release and credited artist
+        from the store are used when present."""
         from .song_facts import song_facts_page
         recording = self.entity("recording", mbid=mbid, navidrome_id=navidrome_id)
         if recording is None:
             return None
-        album = self.entity(album_type, mbid=album_mbid) if album_mbid else None
-        artist = self.entity(artist_type, mbid=artist_mbid) if artist_mbid else None
+        album = self.entity(album_type, mbid=album_mbid) if album_mbid else self._recording_album(recording["id"])
+        if artist_mbid:
+            artist = self.entity(artist_type, mbid=artist_mbid)
+        else:
+            artist = self._recording_artist(recording["id"], album["id"] if album is not None else None)
         return public(song_facts_page(self, recording, album=album, artist=artist, limit=limit))
+
+    def _recording_album(self, recording_id: int) -> dict[str, Any] | None:
+        releases = [
+            entity
+            for edge in repo.edges_from(self._db, recording_id, _REL_APPEARS_ON)
+            if (entity := repo.get_entity(self._db, edge["to_id"])) is not None and entity["type"] in ALBUM_TYPES
+        ]
+        return min(releases, key=lambda e: (not e.get("owned"), e["id"])) if releases else None
+
+    def _recording_artist(self, recording_id: int, album_id: int | None) -> dict[str, Any] | None:
+        for source_id in (album_id, recording_id):
+            if source_id is None:
+                continue
+            for rel in _ARTIST_CREDIT_RELS:
+                artists = [
+                    entity
+                    for edge in repo.edges_from(self._db, source_id, rel)
+                    if (entity := repo.get_entity(self._db, edge["to_id"])) is not None and entity["type"] in _PERSON_TYPES
+                ]
+                if artists:
+                    return min(artists, key=lambda e: (not e.get("owned"), e["id"]))
+        return None
 
     # ---------------------------------------------------------------- helpers
     def _hop(self, hop: Hop, *, folded_editions: dict[int, tuple[int, ...]] | None = None) -> dict[str, Any]:
