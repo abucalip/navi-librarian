@@ -79,6 +79,26 @@ class SongFacts(unittest.TestCase):
         self.assertEqual(self.client.get("/api/knowledge/song-facts", params={"mbid": "r-gid", "album_type": "x"}).status_code, 400)
         self.assertEqual(self.facts(album_mbid="unknown")["recording"]["mbid"], "r-gid")
 
+    def test_navidrome_id_only_resolves_linked_album_and_artist_facts(self):
+        db = open_store(Path(self.tmp.name) / STORE_FILE)
+        rec = repo.upsert_entity(db, "recording", "Owned Track", mbid="r-owned", navidrome_id="nv-song-1", owned=True)[0]
+        rel = repo.upsert_entity(db, "release", "Owned Album", mbid="rel-owned", owned=True)[0]
+        label = repo.upsert_entity(db, "label", "4AD", mbid="lbl-1")[0]
+        band = repo.upsert_entity(db, "artist", "The Band", mbid="band")[0]
+        repo.add_edge(db, rec, rel, "appears_on", role="1/1", **SRC)
+        repo.add_edge(db, rel, band, "credited_to", **SRC)
+        repo.add_edge(db, rel, label, "released_on", **SRC)
+        db.commit()
+        db.close()
+
+        r = self.client.get("/api/knowledge/song-facts", params={"navidrome_id": "nv-song-1"})
+        self.assertEqual(r.status_code, 200, r.text)
+        facts = {f["kind"]: f for f in r.json()["facts"]}
+        self.assertEqual(facts["label"]["scope"], "album")
+        self.assertEqual(facts["label"]["text"], "Released on 4AD")
+        self.assertEqual(facts["life_span"]["scope"], "artist")
+        self.assertEqual(facts["life_span"]["text"], "Together from 1981 until 1992")
+
 
 if __name__ == "__main__":
     unittest.main()
