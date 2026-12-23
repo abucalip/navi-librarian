@@ -46,8 +46,17 @@ def test_counts_each_album_once():
     )
     assert library_summary(data, now=NOW) == {
         "albums": 5, "artists": 1, "added_30_days": 2,
+        "played_30_days": 1, "played_6_months": 0, "played_year": 1,
         "not_played_for_year": 1, "never_played": 1, "last_played_unknown": 1,
     }
+
+
+def test_the_shelf_counts_meet_at_their_limits_and_add_up():
+    days = (0, 30, 30.5, 182, 182.5, 365, 365.5)
+    counts = library_summary(_owned(*((900, [(1, day)]) for day in days), (900, [(0, None)]), (900, [(2, None)])), now=NOW)
+    shelf = [counts[name] for name in ("played_30_days", "played_6_months", "played_year", "not_played_for_year")]
+    assert shelf == [2, 2, 2, 1]
+    assert sum(shelf) + counts["never_played"] + counts["last_played_unknown"] == counts["albums"]
 
 
 @pytest.fixture
