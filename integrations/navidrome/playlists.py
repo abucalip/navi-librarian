@@ -112,6 +112,9 @@ class PlaylistClient:
     def rename(self, playlist_id, name):
         self._call("updatePlaylist", playlistId=playlist_id, name=name)
 
+    def set_public(self, playlist_id, public):
+        self._call("updatePlaylist", playlistId=playlist_id, public="true" if public else "false")
+
     def delete(self, playlist_id):
         self._call("deletePlaylist", id=playlist_id)
 

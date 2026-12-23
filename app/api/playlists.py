@@ -5,7 +5,7 @@ from threading import Lock
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
 from app.api.dependencies import get_librarian
 from discovery.search.index import song_entry
@@ -31,11 +31,12 @@ class EditPlaylist(BaseModel):
 
     name: PlaylistName | None = None
     track_ids: list[TrackID] | None = None
+    public: StrictBool | None = None
 
     @model_validator(mode="after")
     def validate_edit(self):
         if not self.model_fields_set or any(getattr(self, key) is None for key in self.model_fields_set):
-            raise ValueError("Supply a name, track_ids, or both.")
+            raise ValueError("Supply a name, track_ids, public, or several of them.")
         return self
 
 
@@ -138,6 +139,11 @@ def edit_playlist(playlist_id: str, body: EditPlaylist, response: Response, clie
             playlist = _get(client, playlist_id)
             if playlist.name != body.name:
                 raise PlaylistProviderError("Navidrome did not confirm the playlist name.")
+        if body.public is not None and body.public != playlist.public:
+            client.set_public(playlist_id, body.public)
+            playlist = _get(client, playlist_id)
+            if playlist.public != body.public:
+                raise PlaylistProviderError("Navidrome did not confirm who can see the playlist.")
         return _detail(playlist)
 
 

@@ -102,12 +102,12 @@ Authenticated endpoints backed by the configured Navidrome account. Playlist sum
 | GET | `/api/playlists` | `200 {items: [summary, ...]}` for all playlists visible to the account |
 | GET | `/api/playlists/{id}` | `200` summary with `tracks` in playlist order |
 | POST | `/api/playlists` | `201` detail. Body has `name` and optional `track_ids` (default empty) |
-| PATCH | `/api/playlists/{id}` | `200` detail. Body has `name`, `track_ids`, or both |
+| PATCH | `/api/playlists/{id}` | `200` detail. Body has one or more of `name`, `track_ids` and `public` |
 | DELETE | `/api/playlists/{id}` | `204` |
 
 Each track includes `id` (same as `navidrome_id`), `title`, `artist`, `album`, `album_id`, `duration`, `bit_rate`, `suffix`, `sampling_rate`, `bit_depth`, `track_number`, `disc_number`, and `artwork_url`. Optional metadata may be null. Downloading or streaming uses the original `navidrome_id`.
 
-Names are trimmed and must be nonblank. `track_ids` is the full desired sequence of Navidrome song IDs, including repeats. Omit it to preserve tracks or send `[]` to clear them. A combined PATCH applies tracks before renaming in separate Navidrome calls. If the second call fails, the track changes may already be saved. After a provider error, reload to check the saved state before retrying a write.
+Names are trimmed and must be nonblank. `track_ids` is the full desired sequence of Navidrome song IDs, including repeats. Omit it to preserve tracks or send `[]` to clear them. A combined PATCH applies tracks before renaming in separate Navidrome calls. `public` is a JSON boolean: `true` lets every Navidrome account see the playlist, `false` only its owner. It is applied last, in its own Navidrome call, and read back. If a later call fails, the earlier changes may already be saved. After a provider error, reload to check the saved state before retrying a write.
 
 Missing playlists return `404`, edits or deletion of another account's playlist return `403`, invalid bodies return `422`, unconfigured Navidrome returns `503`, and provider errors return `502`. Existing Inbox and smart-playlist routes take precedence.
 

@@ -43,6 +43,7 @@ class Navidrome:
         self.songs = {"one": TRACK, "two": {"id": "two", "title": "Two"}}
         self.calls = []
         self.unavailable = False
+        self.keeps_visibility = False
 
     def handle(self, request):
         assert request.method == "POST"
@@ -82,6 +83,8 @@ class Navidrome:
         assert method == "updatePlaylist"
         if "name" in params:
             row["name"] = params["name"][0]
+        if "public" in params and not self.keeps_visibility:
+            row["public"] = params["public"][0] == "true"
         if "songIndexToRemove" in params:
             indices = {int(index) for index in params["songIndexToRemove"]}
             entries = [entry for index, entry in enumerate(row["entry"]) if index not in indices]
@@ -157,6 +160,21 @@ def test_patch_renames_replaces_and_clears_tracks(playlist_api):
     assert [method for method, _ in server.calls] == ["getPlaylist"]
 
 
+def test_patch_changes_who_can_see_a_playlist_and_nothing_else(playlist_api):
+    client, server = playlist_api
+    path = f"{URL}/existing"
+    before = client.get(path).json()
+    shared = client.patch(path, json={"public": True})
+    assert shared.status_code == 200
+    assert shared.json() == {**before, "public": True}
+    server.calls.clear()
+    assert client.patch(path, json={"public": True}).status_code == 200
+    assert [method for method, _ in server.calls] == ["getPlaylist"]
+    assert client.patch(path, json={"public": False}).json() == before
+    server.keeps_visibility = True
+    assert client.patch(path, json={"public": True}).status_code == 502
+
+
 def test_delete_removes_owned_playlist(playlist_api):
     client, _ = playlist_api
     path = f"{URL}/existing"
@@ -174,11 +192,13 @@ def test_foreign_playlist_can_be_read_but_not_modified(playlist_api):
     path = f"{URL}/existing"
     assert client.get(path).status_code == 200
     assert client.patch(path, json={"track_ids": []}).status_code == 403
+    assert client.patch(path, json={"public": False}).status_code == 403
     assert client.delete(path).status_code == 403
     assert all(method == "getPlaylist" for method, _ in server.calls)
 
 
-@pytest.mark.parametrize("body", [{}, {"name": " "}, {"name": None}, {"track_ids": None}, {"track_ids": [""]}])
+@pytest.mark.parametrize("body", [{}, {"name": " "}, {"name": None}, {"track_ids": None}, {"track_ids": [""]},
+                                  {"public": None}, {"public": "yes"}])
 def test_invalid_patch_never_reaches_navidrome(playlist_api, body):
     client, server = playlist_api
     assert client.patch(f"{URL}/existing", json=body).status_code == 422
