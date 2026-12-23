@@ -3,6 +3,9 @@
     "albums": 3,
     "artists": 1,
     "added_30_days": 1,
+    "played_30_days": 1,
+    "played_6_months": 0,
+    "played_year": 0,
     "not_played_for_year": 1,
     "never_played": 1,
     "last_played_unknown": 0

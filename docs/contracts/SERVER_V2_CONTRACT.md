@@ -442,6 +442,9 @@ Fixture: `tests/fixtures/library_summary.json`.
 - `summary`: `albums`, `artists`, `added_30_days`, `not_played_for_year` (played, the last time more than 365 days ago),
   `never_played` (the same rule as the `unplayed` album filter) and `last_played_unknown` (played, but Navidrome gives no
   time). An album is in at most one of the last three. Plays are Navidrome's own.
+- `summary` also splits the other played albums by their last play: `played_30_days` (at most 30 days ago),
+  `played_6_months` (31 to 182 days) and `played_year` (183 to 365 days). These three and the last three above add up to
+  `albums`. An older server does not send them; a client then says that it does not know.
 
 ## GET /api/library/genres
 
