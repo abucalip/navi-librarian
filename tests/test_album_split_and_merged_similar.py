@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from discovery.search.album_artists import local_album_artists
 from discovery.search.album_page import album_sections, find_album, owned_tracks
 from discovery.search.artist_identity import ArtistIdentities
 from discovery.search.artist_sections import ArtistNetwork
@@ -169,3 +170,115 @@ def test_album_page_resolves_merged_artist_for_similar_sections():
     assert lb.calls == ["67f0c7ca-14e8-47a3-be0e-bd2f2ffe25bb"]
     assert [a["name"] for a in sections["similar_artists"]["items"]] == ["Hailu Mergia"]
     assert [a["name"] for a in sections["similar_albums"]["items"]] == ["Wede Harer Guzo"]
+
+
+def test_split_album_merges_across_artist_id_spelling_variants():
+    """Chalaba-style split: two Navidrome artist IDs with same normalized artist_key and disjoint tracks."""
+    data = build_owned_data(
+        generation=1,
+        built_at=100.0,
+        artists=[
+            {"id": "ar-amp", "name": "Joachim Kühn, Majid Bekkas & Ramon Lopez", "album_count": 1},
+            {"id": "ar-dash", "name": "Joachim Kühn - Majid Bekkas - Ramon Lopez", "album_count": 1},
+            {"id": "ar-jk", "name": "Joachim Kühn", "album_count": 1},
+        ],
+        albums=[
+            {
+                "id": "al-mp3", "artist_id": "ar-amp",
+                "artist": "Joachim Kühn, Majid Bekkas & Ramon Lopez", "album": "Chalaba",
+                "year": 2011, "song_count": 2, "created": "2026-12-25T00:30:10Z",
+                "genre": "contemporary jazz",
+            },
+            {
+                "id": "al-flac", "artist_id": "ar-dash",
+                "artist": "Joachim Kühn - Majid Bekkas - Ramon Lopez", "album": "Chalaba",
+                "year": 2011, "song_count": 1, "created": "2026-12-25T12:43:27Z",
+                "genre": "Jazz",
+            },
+        ],
+        songs=[
+            {
+                "id": "s1", "artistId": "ar-amp", "artist": "Joachim Kühn & Majid Bekkas",
+                "albumId": "al-mp3", "album": "Chalaba", "title": "Enjoy", "track": 1,
+                "discNumber": 1, "duration": 313, "suffix": "mp3", "bitRate": 320,
+            },
+            {
+                "id": "s2", "artistId": "ar-amp", "artist": "Majid Bekkas",
+                "albumId": "al-mp3", "album": "Chalaba", "title": "Asmaa", "track": 2,
+                "discNumber": 1, "duration": 424, "suffix": "mp3", "bitRate": 320,
+            },
+            {
+                "id": "s3", "artistId": "ar-dash",
+                "artist": "Joachim Kühn - Majid Bekkas - Ramon Lopez",
+                "albumId": "al-flac", "album": "Chalaba", "title": "Back To Normal", "track": 3,
+                "discNumber": 1, "duration": 277, "suffix": "flac", "bitDepth": 16,
+                "samplingRate": 44100,
+            },
+        ],
+        identities={
+            "album:al-mp3": {"release_group_mbid": "2ef92898-6eb4-4bd8-973f-c50f3f2d94d6"},
+        },
+    )
+
+    assert len(data.albums) == 1
+    album = data.albums[0]
+    assert album["id"] == "al-mp3"
+    assert album["song_count"] == 3
+    assert data.album_id_map == {"al-flac": "al-mp3"}
+    assert [t["title"] for t in owned_tracks(data, "al-mp3")] == ["Enjoy", "Asmaa", "Back To Normal"]
+    assert find_album(data, "joachim kuhn majid bekkas ramon lopez", "chalaba", "al-flac")["id"] == "al-mp3"
+    # Merged spelling-variant artist IDs must not be returned as two separate collaborators.
+    artists = local_album_artists(data, album, album["artist"])
+    assert [a["name"] for a in artists] == ["Joachim Kühn", "Majid Bekkas", "Ramon Lopez"]
+
+
+def test_split_album_merges_mismatched_year_when_release_group_matches():
+    data = build_owned_data(
+        generation=1,
+        built_at=100.0,
+        artists=[{"id": "ar1", "name": "Doudou N'Diaye Rose", "album_count": 2}],
+        albums=[
+            {"id": "al-main", "artist_id": "ar1", "artist": "Doudou N'Diaye Rose", "album": "Djabote",
+             "year": 1994, "song_count": 2},
+            {"id": "al-split", "artist_id": "ar1", "artist": "Doudou N'diaye Rose", "album": "Djabote",
+             "year": 1992, "song_count": 1},
+        ],
+        songs=[
+            {"id": "s1", "artistId": "ar1", "artist": "Doudou N'Diaye Rose", "albumId": "al-main",
+             "album": "Djabote", "title": "Lingueyou Ndeye", "track": 1, "discNumber": 1, "duration": 200},
+            {"id": "s2", "artistId": "ar1", "artist": "Doudou N'Diaye Rose", "albumId": "al-main",
+             "album": "Djabote", "title": "Cheikh Anta Diop", "track": 2, "discNumber": 1, "duration": 210},
+            {"id": "s3", "artistId": "ar1", "artist": "Doudou N'diaye Rose", "albumId": "al-split",
+             "album": "Djabote", "title": "Rose Rhythm", "track": 3, "discNumber": 1, "duration": 220},
+        ],
+        identities={
+            "album:al-main": {"release_group_mbid": "789e9e8f-aa00-4a0c-a470-b657a5032bfe"},
+            "album:al-split": {"release_group_mbid": "789e9e8f-aa00-4a0c-a470-b657a5032bfe"},
+        },
+    )
+
+    assert len(data.albums) == 1
+    assert data.albums[0]["song_count"] == 3
+    assert data.album_id_map == {"al-split": "al-main"}
+
+
+def test_different_years_without_matching_release_group_stay_separate():
+    data = build_owned_data(
+        generation=1,
+        built_at=100.0,
+        artists=[{"id": "ar1", "name": "Peter Gabriel", "album_count": 2}],
+        albums=[
+            {"id": "al-1", "artist_id": "ar1", "artist": "Peter Gabriel", "album": "Peter Gabriel",
+             "year": 1977, "song_count": 1},
+            {"id": "al-2", "artist_id": "ar1", "artist": "Peter Gabriel", "album": "Peter Gabriel",
+             "year": 1980, "song_count": 1},
+        ],
+        songs=[
+            {"id": "s1", "artistId": "ar1", "artist": "Peter Gabriel", "albumId": "al-1",
+             "album": "Peter Gabriel", "title": "Moribund the Burgermeister", "track": 1, "discNumber": 1},
+            {"id": "s2", "artistId": "ar1", "artist": "Peter Gabriel", "albumId": "al-2",
+             "album": "Peter Gabriel", "title": "Games Without Frontiers", "track": 5, "discNumber": 1},
+        ],
+    )
+
+    assert len(data.albums) == 2

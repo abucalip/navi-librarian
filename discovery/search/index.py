@@ -269,49 +269,76 @@ def _merge_split_albums(
     canonical_artists: Mapping[str, str],
 ) -> tuple[tuple[dict[str, Any], ...], dict[str, str]]:
     """Collapse Navidrome albums split across IDs by mismatched tags on disjoint tracks."""
-    groups: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
     for album in album_entries:
         if not album["name_key"] or not songs_by_album.get(album["id"]):
             continue
-        artist_id = canonical_artists.get(album["artist_id"], album["artist_id"])
-        groups.setdefault((artist_id, album["name_key"]), []).append(album)
+        groups.setdefault(album["name_key"], []).append(album)
 
     album_id_map: dict[str, str] = {}
     for members in groups.values():
         if len(members) < 2:
             continue
         ordered = sorted(members, key=lambda a: (-len(songs_by_album[a["id"]]), a["id"]))
-        kept: list[dict[str, Any]] = []
+        kept: list[tuple[dict[str, Any], set[str], set[str]]] = []
         for candidate in ordered:
             cand_songs = songs_by_album[candidate["id"]]
+            cand_artist_id = canonical_artists.get(candidate["artist_id"], candidate["artist_id"])
+            cand_artist_key = candidate.get("artist_key") or ""
             target = None
-            for primary in kept:
-                year_ok = primary["year"] is None or candidate["year"] is None or primary["year"] == candidate["year"]
+            for primary, primary_artist_ids, primary_artist_keys in kept:
+                artist_ok = (
+                    (bool(cand_artist_id) and cand_artist_id in primary_artist_ids)
+                    or (bool(cand_artist_key) and cand_artist_key in primary_artist_keys)
+                )
+                if not artist_ok:
+                    continue
+                same_rg = bool(
+                    primary["release_group_mbid"]
+                    and primary["release_group_mbid"] == candidate["release_group_mbid"]
+                )
+                year_ok = (
+                    same_rg
+                    or primary["year"] is None
+                    or candidate["year"] is None
+                    or primary["year"] == candidate["year"]
+                )
                 rg_ok = (
                     primary["release_group_mbid"] is None
                     or candidate["release_group_mbid"] is None
-                    or primary["release_group_mbid"] == candidate["release_group_mbid"]
+                    or same_rg
                 )
                 if year_ok and rg_ok and _tracks_disjoint(songs_by_album[primary["id"]], cand_songs):
-                    target = primary
+                    target = (primary, primary_artist_ids, primary_artist_keys)
                     break
             if target is None:
-                kept.append(candidate)
+                kept.append((
+                    candidate,
+                    {cand_artist_id} if cand_artist_id else set(),
+                    {cand_artist_key} if cand_artist_key else set(),
+                ))
                 continue
-            album_id_map[candidate["id"]] = target["id"]
-            songs_by_album[target["id"]].extend(cand_songs)
-            target["song_count"] = len(songs_by_album[target["id"]])
-            target["plays"] += candidate["plays"]
-            if target["year"] is None:
-                target["year"] = candidate["year"]
-            if not target["genre"]:
-                target["genre"] = candidate["genre"]
-            if not target["release_group_mbid"]:
-                target["release_group_mbid"] = candidate["release_group_mbid"]
-            added_vals = [v for v in (target["added"], candidate["added"]) if v]
-            target["added"] = max(added_vals) if added_vals else None
-            target["quality"] = album_quality_label(songs_by_album[target["id"]])
-            target["artist_ids"] = tuple(dict.fromkeys((*target["artist_ids"], *candidate["artist_ids"])))
+            primary, primary_artist_ids, primary_artist_keys = target
+            if cand_artist_id:
+                primary_artist_ids.add(cand_artist_id)
+            if cand_artist_key:
+                primary_artist_keys.add(cand_artist_key)
+            album_id_map[candidate["id"]] = primary["id"]
+            songs_by_album[primary["id"]].extend(cand_songs)
+            primary["song_count"] = len(songs_by_album[primary["id"]])
+            primary["plays"] += candidate["plays"]
+            if primary["year"] is None:
+                primary["year"] = candidate["year"]
+            if not primary["genre"]:
+                primary["genre"] = candidate["genre"]
+            if not primary["release_mbid"]:
+                primary["release_mbid"] = candidate["release_mbid"]
+            if not primary["release_group_mbid"]:
+                primary["release_group_mbid"] = candidate["release_group_mbid"]
+            added_vals = [v for v in (primary["added"], candidate["added"]) if v]
+            primary["added"] = max(added_vals) if added_vals else None
+            primary["quality"] = album_quality_label(songs_by_album[primary["id"]])
+            primary["artist_ids"] = tuple(dict.fromkeys((*primary["artist_ids"], *candidate["artist_ids"])))
 
     if not album_id_map:
         return album_entries, album_id_map

@@ -119,6 +119,7 @@ def local_album_artists(
         canonical = data.artist_identities.canonical
         resolved: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
+        seen_keys: set[str] = set()
         for aid in album.get("artist_ids") or ():
             target = canonical.get(aid, aid)
             if target in seen_ids:
@@ -127,6 +128,11 @@ def local_album_artists(
             if entry is None or is_various_artists(entry["name"]):
                 continue
             seen_ids.add(target)
+            key = entry.get("key") or normalize_key(entry["name"])
+            if key and key in seen_keys:
+                continue
+            if key:
+                seen_keys.add(key)
             resolved.append(_artist_item(entry, entry["name"]))
         if len(resolved) >= 2:
             return resolved
